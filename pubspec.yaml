@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.1.0
+  gpt_markdown: ^1.4.1
 
 dev_dependencies:
   flutter_lints: ^4.0.0

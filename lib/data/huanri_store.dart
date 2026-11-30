@@ -9,6 +9,9 @@ class HuanriStore extends ChangeNotifier {
   final List<StudyRule> rules = <StudyRule>[];
   final List<StudyCard> cards = <StudyCard>[];
 
+  /// 助手 LLM 配置（LlmConfig 的 JSON），随应用状态一并持久化。
+  String llmConfigJson = '';
+
   int reviewedToday = 0;
   int streakDays = 0;
   String _reviewedDate = '';
@@ -95,6 +98,8 @@ class HuanriStore extends ChangeNotifier {
       cards.addAll(_additionalStarterCards(greatestExistingId + 1));
     }
     _reviewedDate = rawReviewedDate;
+    final Object? rawLlmConfig = decoded['llmConfig'];
+    llmConfigJson = rawLlmConfig is String ? rawLlmConfig : '';
     final String today = _dateKey(DateTime.now());
     final String yesterday =
         _dateKey(DateTime.now().subtract(const Duration(days: 1)));
@@ -385,6 +390,7 @@ class HuanriStore extends ChangeNotifier {
       'reviewedToday': reviewedToday,
       'streakDays': streakDays,
       'reviewedDate': _reviewedDate,
+      'llmConfig': llmConfigJson,
     };
     await _androidBridge.writeAppState(jsonEncode(state));
     final bool monitoring = await _androidBridge.isMonitoring();
@@ -502,6 +508,12 @@ class HuanriStore extends ChangeNotifier {
       _reviewedDate = today;
     }
     reviewedToday++;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> saveLlmConfig(String json) async {
+    llmConfigJson = json;
     await _persist();
     notifyListeners();
   }

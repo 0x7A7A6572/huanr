@@ -20,6 +20,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -390,22 +391,8 @@ class ReminderMonitorService : Service() {
         if (!Settings.canDrawOverlays(this)) return false
         val root = buildReminderCard(card, rule)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
-        val scrimParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        )
-        val cardParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.CENTER }
-        windowManager.addView(scrim, scrimParams)
-        windowManager.addView(root, cardParams)
+        windowManager.addView(scrim, overlayParams(touchable = false))
+        windowManager.addView(root, overlayParams(touchable = true))
         scrimView = scrim
         reminderView = root
         if (rule.optString("closeType") == "automatic") {
@@ -414,12 +401,112 @@ class ReminderMonitorService : Service() {
         return true
     }
 
+    private fun overlayParams(touchable: Boolean): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        flags = if (touchable) {
+            flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        } else {
+            flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+    }
+
     private fun overlayWindowType(): Int {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    /** 悬浮窗铺满整块屏幕（含状态栏、刘海与底部手势条），内容再按系统安全区留白。 */
+    @Suppress("DEPRECATION")
+    private fun applyFullScreenInsets(view: View) {
+        view.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        var insetsHandled = false
+        view.setOnApplyWindowInsetsListener { target, insets ->
+            val bars = safeInsetsOf(insets)
+            if (bars.first > 0 || bars.second > 0) {
+                insetsHandled = true
+                applySafePadding(target, bars.first, bars.second)
+            }
+            insets
+        }
+        view.post {
+            if (!insetsHandled) {
+                // 部分机型不向悬浮窗派发 Insets：确认窗口确实铺满整屏后再补估算留白。
+                if (view.height >= realDisplayHeight() - dp(1)) {
+                    applySafePadding(view, fallbackInset(true), fallbackInset(false))
+                } else {
+                    applySafePadding(view, 0, 0)
+                }
+            }
+        }
+    }
+
+    private fun safeInsetsOf(insets: WindowInsets): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            return bars.top to bars.bottom
+        }
+        val cutoutTop: Int
+        val cutoutBottom: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            cutoutTop = insets.displayCutout?.safeInsetTop ?: 0
+            cutoutBottom = insets.displayCutout?.safeInsetBottom ?: 0
+        } else {
+            cutoutTop = 0
+            cutoutBottom = 0
+        }
+        @Suppress("DEPRECATION")
+        val systemTop = insets.systemWindowInsetTop
+        @Suppress("DEPRECATION")
+        val systemBottom = insets.systemWindowInsetBottom
+        return maxOf(systemTop, cutoutTop) to maxOf(systemBottom, cutoutBottom)
+    }
+
+    private fun applySafePadding(view: View, topInset: Int, bottomInset: Int) {
+        view.setPadding(0, topInset + dp(6), 0, bottomInset + dp(6))
+    }
+
+    private fun fallbackInset(statusBar: Boolean): Int {
+        val name = if (statusBar) "status_bar_height" else "navigation_bar_height"
+        val id = resources.getIdentifier(name, "dimen", "android")
+        if (id > 0) {
+            val value = resources.getDimensionPixelSize(id)
+            if (value > 0) return value
+        }
+        return if (statusBar) dp(24) else 0
+    }
+
+    private fun realDisplayHeight(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.height()
+        } else {
+            @Suppress("DEPRECATION")
+            val metrics = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(metrics)
+            metrics.heightPixels
         }
     }
 
@@ -445,8 +532,9 @@ class ReminderMonitorService : Service() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFFF7F7F7.toInt())
-            setPadding(0, dp(28), 0, dp(20))
+            setPadding(0, dp(6), 0, dp(6))
         }
+        applyFullScreenInsets(container)
         val topBar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(22), dp(12), dp(22), dp(16))
@@ -541,15 +629,15 @@ class ReminderMonitorService : Service() {
             }
         }
         content.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
-        container.addView(content)
+        container.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
         if (rule.optString("closeType") == "automatic") {
             val progress = View(this).apply {
                 setBackgroundColor(accent)
-                pivotX = resources.displayMetrics.widthPixels.toFloat()
             }
             container.addView(progress, LinearLayout.LayoutParams(-1, dp(2)))
             progress.post {
+                progress.pivotX = progress.width.toFloat()
                 val duration = rule.optInt("seconds", 15).coerceAtLeast(1) * 1000L
                 ObjectAnimator.ofFloat(progress, View.SCALE_X, 1f, 0f).apply {
                     this.duration = duration
@@ -564,8 +652,9 @@ class ReminderMonitorService : Service() {
         }
 
         val actionArea = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(22), dp(16), dp(22), dp(12))
+            setPadding(dp(22), dp(12), dp(22), dp(12))
         }
         val primaryButton = actionButton(
             when (type) {
@@ -579,9 +668,9 @@ class ReminderMonitorService : Service() {
         actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(52), 1f))
         val skip = actionButton("跳过", filled = false)
         skip.setOnClickListener { closeReminder() }
-        val skipParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+        val skipParams = LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
         actionArea.addView(skip, skipParams)
-        container.addView(actionArea)
+        container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
 
         if (type == "flip") {
             primaryButton.setOnClickListener {
@@ -619,6 +708,9 @@ class ReminderMonitorService : Service() {
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(if (filled) 0xFFFFFFFF.toInt() else accent)
+            setPadding(dp(18), 0, dp(18), 0)
+            minWidth = dp(64)
+            maxLines = 1
             background = roundedBackground(
                 if (filled) accent else 0xFFFFFFFF.toInt(),
                 dp(12).toFloat(),

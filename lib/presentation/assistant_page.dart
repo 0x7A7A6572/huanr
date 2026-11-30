@@ -1,0 +1,915 @@
+import 'dart:convert';
+
+import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../app_theme.dart';
+import '../data/huanri_store.dart';
+import '../domain/models.dart';
+import '../services/llm_service.dart';
+
+/// 助手页：可配置 OpenAI 兼容 LLM 的聊天助手，
+/// 通过工具调用访问本地资料库（统计 / 搜索 / 新增）。
+class AssistantPage extends StatefulWidget {
+  const AssistantPage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  @override
+  State<AssistantPage> createState() => _AssistantPageState();
+}
+
+class _ChatEntry {
+  _ChatEntry.assistant(this.content) : isUser = false;
+  _ChatEntry.user(this.content) : isUser = true;
+  final bool isUser;
+  final String content;
+}
+
+class _AssistantPageState extends State<AssistantPage> {
+  final TextEditingController inputController = TextEditingController();
+  final ScrollController scrollController = ScrollController();
+  final List<_ChatEntry> messages = <_ChatEntry>[];
+
+  bool busy = false;
+  String streamingText = '';
+  String? toolStatus;
+
+  HuanriStore get store => widget.store;
+
+  LlmConfig get config {
+    if (store.llmConfigJson.isEmpty) return LlmConfig.empty();
+    try {
+      final Object? decoded = jsonDecode(store.llmConfigJson);
+      if (decoded is Map<String, Object?>) return LlmConfig.fromJson(decoded);
+    } catch (_) {}
+    return LlmConfig.empty();
+  }
+
+  @override
+  void dispose() {
+    inputController.dispose();
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (!scrollController.hasClients) return;
+      scrollController.animateTo(
+        scrollController.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  // ------------------------- 工具（资料库访问） -------------------------
+
+  static List<Map<String, Object?>> get _tools => <Map<String, Object?>>[
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'list_library',
+            'description': '列出资料库统计：资料总数、各标签数量、各类型数量、今日复习数与连续天数。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{},
+              'required': <String>[],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'search_library',
+            'description': '按关键词搜索资料（匹配正面/背面内容与标签），可限定某个标签。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'query': <String, Object?>{
+                  'type': 'string',
+                  'description': '搜索关键词',
+                },
+                'tag': <String, Object?>{
+                  'type': 'string',
+                  'description': '可选，限定标签（分类）',
+                },
+                'limit': <String, Object?>{
+                  'type': 'integer',
+                  'description': '最多返回条数，默认 20',
+                },
+              },
+              'required': <String>['query'],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'add_card',
+            'description':
+                '向资料库新增一条学习资料。type：flip=问答翻转卡（front 问题 back 答案）；knowledge=知识点卡；task=轻任务卡。所有资料必须带 tag 分类标签。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'type': <String, Object?>{
+                  'type': 'string',
+                  'enum': <String>['flip', 'knowledge', 'task'],
+                },
+                'front': <String, Object?>{
+                  'type': 'string',
+                  'description': '正面内容：问题或知识点正文',
+                },
+                'back': <String, Object?>{
+                  'type': 'string',
+                  'description': '背面内容：答案，knowledge/task 可留空',
+                },
+                'tag': <String, Object?>{
+                  'type': 'string',
+                  'description': '标签（分类），例如：英语词汇、数学、轻任务',
+                },
+              },
+              'required': <String>['type', 'front', 'tag'],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'batch_add_cards',
+            'description': '批量新增学习资料（一次最多 50 条）。cards 数组每项含 type/front/back/tag，校验规则同 add_card。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'cards': <String, Object?>{
+                  'type': 'array',
+                  'description': '资料数组，最多 50 条',
+                  'items': <String, Object?>{
+                    'type': 'object',
+                    'properties': <String, Object?>{
+                      'type': <String, Object?>{
+                        'type': 'string',
+                        'enum': <String>['flip', 'knowledge', 'task'],
+                      },
+                      'front': <String, Object?>{'type': 'string'},
+                      'back': <String, Object?>{'type': 'string'},
+                      'tag': <String, Object?>{'type': 'string'},
+                    },
+                    'required': <String>['type', 'front', 'tag'],
+                  },
+                },
+              },
+              'required': <String>['cards'],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'get_card',
+            'description': '按 id 获取一条资料的完整内容（含正面背面全文），修改前先用它核对原文。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'id': <String, Object?>{
+                  'type': 'integer',
+                  'description': '资料 id',
+                },
+              },
+              'required': <String>['id'],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'update_card',
+            'description':
+                '按 id 修改一条资料，只传需要修改的字段（type/front/back/tag 可选）。改 type 为 flip 时必须提供 back。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'id': <String, Object?>{'type': 'integer'},
+                'type': <String, Object?>{
+                  'type': 'string',
+                  'enum': <String>['flip', 'knowledge', 'task'],
+                },
+                'front': <String, Object?>{'type': 'string'},
+                'back': <String, Object?>{'type': 'string'},
+                'tag': <String, Object?>{'type': 'string'},
+              },
+              'required': <String>['id'],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'batch_set_tag',
+            'description': '批量修改一组资料的标签（重新分类），一次最多 100 条。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'ids': <String, Object?>{
+                  'type': 'array',
+                  'items': <String, Object?>{'type': 'integer'},
+                  'description': '资料 id 列表，最多 100 个',
+                },
+                'tag': <String, Object?>{
+                  'type': 'string',
+                  'description': '新标签',
+                },
+              },
+              'required': <String>['ids', 'tag'],
+            },
+          },
+        },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'delete_cards',
+            'description':
+                '按 id 批量删除资料，一次最多 100 条。这是不可恢复的破坏性操作：删除前必须先把要删的 id 和内容摘要列给用户，得到用户明确确认后才能调用。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'ids': <String, Object?>{
+                  'type': 'array',
+                  'items': <String, Object?>{'type': 'integer'},
+                  'description': '要删除的资料 id 列表，最多 100 个',
+                },
+              },
+              'required': <String>['ids'],
+            },
+          },
+        },
+      ];
+
+  Future<String> _executeTool(String name, String argumentsJson) async {
+    Object? decoded;
+    try {
+      decoded = argumentsJson.isEmpty ? <String, Object?>{} : jsonDecode(argumentsJson);
+    } catch (_) {
+      return '参数不是合法 JSON：$argumentsJson';
+    }
+    final Map<String, Object?> args =
+        decoded is Map<String, Object?> ? decoded : <String, Object?>{};
+    switch (name) {
+      case 'list_library':
+        return _libraryStats();
+      case 'search_library':
+        return _searchLibrary(args);
+      case 'add_card':
+        return _addCard(args);
+      case 'batch_add_cards':
+        return _batchAddCards(args);
+      case 'get_card':
+        return _getCard(args);
+      case 'update_card':
+        return _updateCard(args);
+      case 'batch_set_tag':
+        return _batchSetTag(args);
+      case 'delete_cards':
+        return _deleteCards(args);
+      default:
+        return '未知工具：$name';
+    }
+  }
+
+  String _libraryStats() {
+    final Map<String, int> tagCounts = <String, int>{};
+    final Map<String, int> typeCounts = <String, int>{};
+    for (final StudyCard card in store.cards) {
+      final String tag = card.tag.isEmpty ? '（未分类）' : card.tag;
+      tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+      typeCounts[card.typeLabel] = (typeCounts[card.typeLabel] ?? 0) + 1;
+    }
+    final String tags = tagCounts.entries
+        .map((MapEntry<String, int> entry) => '${entry.key} ${entry.value}条')
+        .join('，');
+    final String types = typeCounts.entries
+        .map((MapEntry<String, int> entry) => '${entry.key} ${entry.value}条')
+        .join('，');
+    return '资料总数 ${store.cards.length} 条；类型分布：$types；标签分布：$tags；'
+        '今日已复习 ${store.reviewedToday} 条；连续学习 ${store.streakDays} 天。';
+  }
+
+  String _searchLibrary(Map<String, Object?> args) {
+    final String query = (args['query'] as String? ?? '').trim().toLowerCase();
+    if (query.isEmpty) return '缺少 query 参数。';
+    final String? tag = (args['tag'] as String?)?.trim();
+    final int limit = (args['limit'] as num?)?.toInt() ?? 20;
+    final List<StudyCard> matched = store.cards.where((StudyCard card) {
+      if (tag != null && tag.isNotEmpty && card.tag != tag) return false;
+      return card.front.toLowerCase().contains(query) ||
+          card.back.toLowerCase().contains(query) ||
+          card.tag.toLowerCase().contains(query);
+    }).toList();
+    if (matched.isEmpty) return '没有匹配「$query」的资料。';
+    final List<String> lines = <String>[
+      '共 ${matched.length} 条匹配${matched.length > limit ? '，显示前 $limit 条' : ''}：',
+    ];
+    for (final StudyCard card in matched.take(limit)) {
+      final String back =
+          card.back.isEmpty ? '' : ' | 答：${_clip(card.back, 80)}';
+      lines.add('- [#${card.id}] [${card.tag}] ${card.typeLabel} ${_clip(card.front, 80)}$back');
+    }
+    return lines.join('\n');
+  }
+
+  Future<String> _addCard(Map<String, Object?> args) async {
+    final String type = args['type'] as String? ?? '';
+    final String front = (args['front'] as String? ?? '').trim();
+    final String back = (args['back'] as String? ?? '').trim();
+    final String tag = (args['tag'] as String? ?? '').trim();
+    if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
+    final StudyCardType cardType;
+    switch (type) {
+      case 'knowledge':
+        cardType = StudyCardType.knowledge;
+        break;
+      case 'task':
+        cardType = StudyCardType.task;
+        break;
+      case 'flip':
+        cardType = StudyCardType.flip;
+        break;
+      default:
+        return 'type 必须是 flip / knowledge / task。';
+    }
+    if (cardType == StudyCardType.flip && back.isEmpty) {
+      return '翻转卡（flip）必须有 back 答案。';
+    }
+    final StudyCard card = StudyCard(
+      id: store.nextId(),
+      type: cardType,
+      front: front,
+      back: back,
+      tag: tag,
+    );
+    await store.saveCard(null, card);
+    return '已新增资料 #${card.id}：[$tag] $front';
+  }
+
+  StudyCardType? _parseType(String type) {
+    switch (type) {
+      case 'knowledge':
+        return StudyCardType.knowledge;
+      case 'task':
+        return StudyCardType.task;
+      case 'flip':
+        return StudyCardType.flip;
+      default:
+        return null;
+    }
+  }
+
+  Future<String> _batchAddCards(Map<String, Object?> args) async {
+    final Object? rawCards = args['cards'];
+    if (rawCards is! List<Object?> || rawCards.isEmpty) {
+      return 'cards 数组不能为空。';
+    }
+    if (rawCards.length > 50) {
+      return '一次最多新增 50 条（当前 ${rawCards.length} 条），请分批调用。';
+    }
+    final List<StudyCard> valid = <StudyCard>[];
+    final List<String> problems = <String>[];
+    for (int index = 0; index < rawCards.length; index++) {
+      final Object? item = rawCards[index];
+      if (item is! Map<String, Object?>) {
+        problems.add('第 ${index + 1} 条：不是对象');
+        continue;
+      }
+      final String front = (item['front'] as String? ?? '').trim();
+      final String tag = (item['tag'] as String? ?? '').trim();
+      final String back = (item['back'] as String? ?? '').trim();
+      final StudyCardType? type = _parseType(item['type'] as String? ?? '');
+      if (type == null) {
+        problems.add('第 ${index + 1} 条：type 必须是 flip/knowledge/task');
+        continue;
+      }
+      if (front.isEmpty || tag.isEmpty) {
+        problems.add('第 ${index + 1} 条：front 与 tag 不能为空');
+        continue;
+      }
+      if (type == StudyCardType.flip && back.isEmpty) {
+        problems.add('第 ${index + 1} 条：翻转卡必须有 back 答案');
+        continue;
+      }
+      valid.add(StudyCard(
+        id: store.nextId(),
+        type: type,
+        front: front,
+        back: back,
+        tag: tag,
+      ));
+    }
+    if (valid.isEmpty) {
+      return '没有可新增的资料。问题：\n${problems.join('\n')}';
+    }
+    await store.saveCards(valid);
+    final StringBuffer report = StringBuffer('已新增 ${valid.length} 条资料：\n');
+    for (final StudyCard card in valid) {
+      report.writeln('- #${card.id} [${card.tag}] ${_clip(card.front, 40)}');
+    }
+    if (problems.isNotEmpty) {
+      report.writeln('以下 ${problems.length} 条未通过校验：\n${problems.join('\n')}');
+    }
+    return report.toString();
+  }
+
+  String _getCard(Map<String, Object?> args) {
+    final int? id = (args['id'] as num?)?.toInt();
+    if (id == null) return '缺少 id 参数。';
+    for (final StudyCard card in store.cards) {
+      if (card.id == id) {
+        return '#$id [${card.tag}] ${card.typeLabel}\n正面：${card.front}\n'
+            '背面：${card.back.isEmpty ? '（空）' : card.back}';
+      }
+    }
+    return 'id 为 $id 的资料不存在。';
+  }
+
+  Future<String> _updateCard(Map<String, Object?> args) async {
+    final int? id = (args['id'] as num?)?.toInt();
+    if (id == null) return '缺少 id 参数。';
+    final int index =
+        store.cards.indexWhere((StudyCard card) => card.id == id);
+    if (index < 0) return 'id 为 $id 的资料不存在。';
+    final StudyCard original = store.cards[index];
+    final Object? rawType = args['type'];
+    StudyCardType type = original.type;
+    if (rawType is String) {
+      final StudyCardType? parsed = _parseType(rawType);
+      if (parsed == null) return 'type 必须是 flip / knowledge / task。';
+      type = parsed;
+    }
+    final String front = (args['front'] as String?)?.trim() ?? original.front;
+    final String back = (args['back'] as String?)?.trim() ?? original.back;
+    final String tag = (args['tag'] as String?)?.trim() ?? original.tag;
+    if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
+    if (type == StudyCardType.flip && back.isEmpty) {
+      return '翻转卡（flip）必须有 back 答案；请同时提供 back。';
+    }
+    final StudyCard updated = StudyCard(
+      id: id,
+      type: type,
+      front: front,
+      back: back,
+      tag: tag,
+    );
+    await store.saveCard(original, updated);
+    return '已更新 #$id：[$tag] ${updated.typeLabel} ${_clip(front, 40)}'
+        '${back.isEmpty ? '' : ' | ${_clip(back, 40)}'}';
+  }
+
+  Future<String> _batchSetTag(Map<String, Object?> args) async {
+    final Object? rawIds = args['ids'];
+    final String tag = (args['tag'] as String? ?? '').trim();
+    if (rawIds is! List<Object?> || rawIds.isEmpty) return 'ids 不能为空。';
+    if (rawIds.length > 100) return '一次最多修改 100 条，请分批调用。';
+    if (tag.isEmpty) return 'tag 不能为空。';
+    final List<int> ids =
+        rawIds.whereType<num>().map((num value) => value.toInt()).toList();
+    int changed = 0;
+    final List<int> missing = <int>[];
+    for (final int id in ids) {
+      final int index =
+          store.cards.indexWhere((StudyCard card) => card.id == id);
+      if (index < 0) {
+        missing.add(id);
+        continue;
+      }
+      final StudyCard card = store.cards[index];
+      if (card.tag == tag) continue;
+      await store.saveCard(
+          card,
+          StudyCard(
+            id: card.id,
+            type: card.type,
+            front: card.front,
+            back: card.back,
+            tag: tag,
+          ));
+      changed++;
+    }
+    return '已把 $changed 条资料的标签改为「$tag」'
+        '${missing.isEmpty ? '' : '；${missing.length} 条 id 不存在：${missing.take(10).join(', ')}'}';
+  }
+
+  Future<String> _deleteCards(Map<String, Object?> args) async {
+    final Object? rawIds = args['ids'];
+    if (rawIds is! List<Object?> || rawIds.isEmpty) return 'ids 不能为空。';
+    if (rawIds.length > 100) {
+      return '一次最多删除 100 条（当前 ${rawIds.length} 条），请分批调用，并每批都先向用户确认。';
+    }
+    final List<int> ids =
+        rawIds.whereType<num>().map((num value) => value.toInt()).toList();
+    final List<String> summaries = <String>[];
+    final List<int> missing = <int>[];
+    for (final int id in ids) {
+      final StudyCard? card = store.cards
+          .cast<StudyCard?>()
+          .firstWhere((StudyCard? card) => card?.id == id,
+              orElse: () => null);
+      if (card == null) {
+        missing.add(id);
+      } else {
+        summaries.add('#$id [${card.tag}] ${_clip(card.front, 30)}');
+      }
+    }
+    final List<int> existing =
+        ids.where((int id) => !missing.contains(id)).toList();
+    if (existing.isEmpty) {
+      return '这些 id 都不存在：${ids.take(10).join(', ')}。';
+    }
+    await store.removeCards(existing.toSet());
+    return '已删除 ${existing.length} 条资料：\n${summaries.join('\n')}'
+        '${missing.isEmpty ? '' : '\n另有 ${missing.length} 条 id 不存在：${missing.take(10).join(', ')}'}'
+        '\n资料库剩余 ${store.cards.length} 条。';
+  }
+
+  String _clip(String text, int max) {
+    final String compact = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return compact.length > max ? '${compact.substring(0, max)}…' : compact;
+  }
+
+  // ------------------------- 发送 -------------------------
+
+  String get _systemPrompt => <String>[
+        '你是「换日」App 内置的学习助手。换日是一款 Android 学习提醒应用：在用户打开目标应用或累计使用一段时间后，弹出学习卡片进行主动回忆。',
+        '用户的资料库是学习资料的集合，每条资料有唯一 id、类型（翻转卡 flip / 知识点 knowledge / 轻任务 task）和一个标签（tag，即分类）。',
+        '你拥有资料库的完整管理能力：',
+        '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',
+        '- 增：add_card 单条新增；batch_add_cards 批量新增（≤50 条/次）',
+        '- 改：update_card 按 id 部分修改；batch_set_tag 批量改分类（≤100 条/次）',
+        '- 删：delete_cards 批量删除（≤100 条/次，不可恢复）',
+        '规则：',
+        '1. 涉及资料库的问题优先用工具取真实数据，不要编造内容或统计。',
+        '2. 删除操作不可恢复：调用 delete_cards 前必须先用 search/get_card 列出将删资料的 id 和内容摘要，得到用户明确确认后才执行；用户只说"清理/删除"时先列清单再等确认。',
+        '3. 批量新增时内容要简短、适合碎片时间回忆，标签用已有分类体系（可先 list_library 看现有标签），新分类要有理由。',
+        '4. 修改前先 get_card 核对原文，避免覆盖丢内容。',
+        '5. 用简体中文、简洁的 Markdown 回复。',
+      ].join('\n');
+
+  Future<void> _send() async {
+    final String text = inputController.text.trim();
+    final LlmConfig current = config;
+    if (text.isEmpty || busy) return;
+    if (!current.isReady) {
+      _openSettings();
+      return;
+    }
+    inputController.clear();
+    setState(() {
+      messages.add(_ChatEntry.user(text));
+      busy = true;
+      streamingText = '';
+      toolStatus = null;
+    });
+    _scrollToBottom();
+    final LlmService service = LlmService(current);
+    try {
+      final String reply = await service.send(
+        history: messages
+            .map((entry) => entry.isUser
+                ? LlmMessage.user(entry.content)
+                : LlmMessage.assistant(entry.content))
+            .toList(growable: false),
+        systemPrompt: _systemPrompt,
+        tools: _tools,
+        executeTool: _executeTool,
+        onTextDelta: (String delta) {
+          if (!mounted) return;
+          setState(() => streamingText += delta);
+          _scrollToBottom();
+        },
+        onToolCall: (String toolName) {
+          if (!mounted) return;
+          setState(() => toolStatus = toolName);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        messages.add(_ChatEntry.assistant(reply));
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        messages.add(_ChatEntry.assistant('**请求失败**：$error'));
+      });
+    } finally {
+      service.close();
+      if (mounted) {
+        setState(() {
+          busy = false;
+          streamingText = '';
+          toolStatus = null;
+        });
+        _scrollToBottom();
+      }
+    }
+  }
+
+  // ------------------------- 配置弹窗 -------------------------
+
+  Future<void> _openSettings() async {
+    final LlmConfig current = config;
+    final TextEditingController baseUrl =
+        TextEditingController(text: current.baseUrl);
+    final TextEditingController apiKey =
+        TextEditingController(text: current.apiKey);
+    final TextEditingController model =
+        TextEditingController(text: current.model);
+    final bool? saved = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('模型配置'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              controller: baseUrl,
+              decoration: const InputDecoration(
+                labelText: '接口地址（OpenAI 兼容）',
+                hintText: 'https://api.example.com/v1',
+              ),
+              autofillHints: const <String>[AutofillHints.url],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: apiKey,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'API Key',
+                hintText: '本地 Ollama 可留空',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: model,
+              decoration: const InputDecoration(
+                labelText: '模型名称',
+                hintText: '例如 deepseek-chat',
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('配置只保存在本机。接口需兼容 OpenAI /chat/completions 协议。',
+                  style: TextStyle(fontSize: 12, color: muted)),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('保存')),
+        ],
+      ),
+    );
+    if (saved != true || !mounted) return;
+    final LlmConfig updated = LlmConfig(
+      baseUrl: baseUrl.text.trim(),
+      apiKey: apiKey.text.trim(),
+      model: model.text.trim(),
+    );
+    await store.saveLlmConfig(jsonEncode(updated.toJson()));
+  }
+
+  // ------------------------- UI -------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    final LlmConfig current = config;
+    return AnimatedBuilder(
+      animation: store,
+      builder: (BuildContext context, Widget? child) {
+        return Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 16, 4),
+              child: Row(
+                children: <Widget>[
+                  const Expanded(
+                      child: Text('助手',
+                          style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w700,
+                              color: ink))),
+                  if (messages.isNotEmpty)
+                    IconButton.filledTonal(
+                      onPressed: busy ? null : () => setState(messages.clear),
+                      icon: const Icon(Icons.refresh_rounded, size: 20),
+                      style: IconButton.styleFrom(
+                          backgroundColor: softTeal, foregroundColor: primary),
+                    ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    onPressed: _openSettings,
+                    icon: const Icon(Icons.tune_rounded, size: 20),
+                    style: IconButton.styleFrom(
+                        backgroundColor: softTeal, foregroundColor: primary),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  current.isReady
+                      ? '已接入模型 ${current.model}'
+                      : '未配置模型，点右上角设置接入 OpenAI 兼容接口',
+                  style: const TextStyle(fontSize: 13, color: muted),
+                ),
+              ),
+            ),
+            Expanded(child: _buildBody()),
+            _buildInputArea(),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildBody() {
+    if (messages.isEmpty && !busy) {
+      return _buildEmptyHint();
+    }
+    return ListView.builder(
+      controller: scrollController,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      itemCount: messages.length + (busy ? 1 : 0),
+      itemBuilder: (BuildContext context, int index) {
+        if (index < messages.length) {
+          return _buildBubble(messages[index]);
+        }
+        return _buildStreamingBubble();
+      },
+    );
+  }
+
+  Widget _buildEmptyHint() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 56,
+              height: 56,
+              decoration: const BoxDecoration(
+                  color: softTeal, shape: BoxShape.circle),
+              child:
+                  const Icon(Icons.smart_toy_outlined, color: primary, size: 28),
+            ),
+            const SizedBox(height: 16),
+            const Text('我是你的学习助手',
+                style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: ink)),
+            const SizedBox(height: 8),
+            const Text(
+              '可以让我统计资料库、按标签检索资料、\n帮你把笔记整理成新的学习卡片。',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, height: 1.6, color: muted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBubble(_ChatEntry entry) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Align(
+        alignment: entry.isUser ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.78),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: entry.isUser ? primary : Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: entry.isUser
+                ? null
+                : Border.all(color: const Color(0xFFE8E8E8)),
+          ),
+          child: entry.isUser
+              ? Text(entry.content,
+                  style: const TextStyle(fontSize: 14, height: 1.5, color: Colors.white))
+              : GptMarkdown(entry.content,
+                  style: const TextStyle(fontSize: 14, height: 1.5, color: ink)),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStreamingBubble() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.78),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE8E8E8)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (toolStatus != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                      Text('正在调用 $toolStatus…',
+                          style:
+                              const TextStyle(fontSize: 12, color: muted)),
+                    ],
+                  ),
+                ),
+              if (streamingText.isEmpty && toolStatus == null)
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 8),
+                    Text('思考中…', style: TextStyle(fontSize: 12, color: muted)),
+                  ],
+                )
+              else if (streamingText.isNotEmpty)
+                GptMarkdown('$streamingText▍',
+                    style: const TextStyle(fontSize: 14, height: 1.5, color: ink)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInputArea() {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: inputController,
+                minLines: 1,
+                maxLines: 4,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (String value) => _send(),
+                enabled: !busy,
+                decoration: const InputDecoration(
+                  hintText: '问我资料库的事，或让我帮你加卡片…',
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            IconButton.filled(
+              onPressed: busy ? null : _send,
+              icon: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.arrow_upward_rounded),
+              style: IconButton.styleFrom(
+                  backgroundColor: primary, foregroundColor: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

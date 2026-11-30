@@ -8,6 +8,8 @@ import '../data/huanri_store.dart';
 import '../domain/models.dart';
 import '../services/android_bridge.dart';
 
+import 'assistant_page.dart';
+
 class HomePage extends StatefulWidget {
   const HomePage({required this.store, super.key});
 
@@ -23,8 +25,9 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final List<Widget> pages = <Widget>[
-      RulesPage(store: widget.store),
+      StudyPage(store: widget.store),
       CardsPage(store: widget.store),
+      AssistantPage(store: widget.store),
       ProfilePage(store: widget.store),
     ];
     return Scaffold(
@@ -36,12 +39,186 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: Colors.white,
         indicatorColor: softTeal,
         destinations: const <NavigationDestination>[
-          NavigationDestination(icon: Icon(Icons.tune_rounded), label: '规则'),
-          NavigationDestination(icon: Icon(Icons.style_outlined), label: '卡片库'),
+          NavigationDestination(
+              icon: Icon(Icons.school_outlined), label: '学习'),
+          NavigationDestination(
+              icon: Icon(Icons.library_books_outlined), label: '资料库'),
+          NavigationDestination(
+              icon: Icon(Icons.smart_toy_outlined), label: '助手'),
           NavigationDestination(
               icon: Icon(Icons.person_outline_rounded), label: '我的'),
         ],
       ),
+    );
+  }
+}
+
+/// 学习主页：开始/暂停提醒服务为主入口，下方保留规则管理列表。
+class StudyPage extends StatefulWidget {
+  const StudyPage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  @override
+  State<StudyPage> createState() => _StudyPageState();
+}
+
+class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
+  final AndroidBridge bridge = AndroidBridge();
+  bool overlayAccess = false;
+  bool notificationAccess = false;
+  bool usageAccess = false;
+  bool accessibilityFallback = false;
+  bool monitoring = false;
+  bool loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshStatus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshStatus();
+  }
+
+  Future<void> _refreshStatus() async {
+    final List<bool> values = await Future.wait<bool>(<Future<bool>>[
+      bridge.hasOverlayPermission(),
+      bridge.hasNotificationPermission(),
+      bridge.hasUsageAccess(),
+      bridge.hasAccessibilityServiceEnabled(),
+      bridge.isMonitoring(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      overlayAccess = values[0];
+      notificationAccess = values[1];
+      usageAccess = values[2];
+      accessibilityFallback = values[3];
+      monitoring = values[4];
+      loaded = true;
+    });
+  }
+
+  Future<void> _toggleMonitoring() async {
+    if (monitoring) {
+      await bridge.stopMonitoring();
+    } else if (!overlayAccess) {
+      await bridge.openOverlaySettings();
+    } else if (!notificationAccess) {
+      await bridge.requestNotificationPermission();
+      return;
+    } else if (!usageAccess && !accessibilityFallback) {
+      await bridge.openUsageSettings();
+    } else {
+      final String? readinessIssue = widget.store.monitorReadinessIssue;
+      if (readinessIssue != null) {
+        showInfo(context, '还差一点准备', readinessIssue);
+        return;
+      }
+      await bridge.startMonitoring(widget.store.monitorConfigJson);
+    }
+    await _refreshStatus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.store,
+      builder: (BuildContext context, Widget? child) {
+        return Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text('学习',
+                      style: TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          color: ink)),
+                  const SizedBox(height: 14),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Container(
+                                width: 42,
+                                height: 42,
+                                decoration: BoxDecoration(
+                                  color: monitoring
+                                      ? softTeal
+                                      : const Color(0xFFF5F0EE),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  monitoring
+                                      ? Icons.notifications_active_rounded
+                                      : Icons.notifications_off_rounded,
+                                  color: monitoring
+                                      ? primary
+                                      : const Color(0xFF9A5743),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                        monitoring ? '提醒服务运行中' : '提醒服务未开启',
+                                        style: const TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: ink)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                        monitoring
+                                            ? '打开目标 App 或达到时长时会弹出学习卡片'
+                                            : '开启后，换日会在后台检查你设置的提醒规则',
+                                        style: const TextStyle(
+                                            fontSize: 12, color: muted)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 46,
+                            child: FilledButton.icon(
+                              onPressed: loaded ? _toggleMonitoring : null,
+                              icon: Icon(monitoring
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded),
+                              label: Text(monitoring ? '暂停学习' : '开始学习'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(child: RulesPage(store: widget.store)),
+          ],
+        );
+      },
     );
   }
 }
@@ -201,8 +378,35 @@ class CardsPage extends StatefulWidget {
 
 class _CardsPageState extends State<CardsPage> {
   final Set<int> selectedCardIds = <int>{};
+  final TextEditingController searchController = TextEditingController();
+  String searchQuery = '';
+  String? activeTag;
 
   HuanriStore get store => widget.store;
+
+  List<String> get allTags => store.cards
+      .map((StudyCard card) => card.tag)
+      .where((String tag) => tag.isNotEmpty)
+      .toSet()
+      .toList()
+    ..sort();
+
+  List<StudyCard> get filteredCards {
+    final String query = searchQuery.trim().toLowerCase();
+    return store.cards.where((StudyCard card) {
+      if (activeTag != null && card.tag != activeTag) return false;
+      if (query.isEmpty) return true;
+      return card.front.toLowerCase().contains(query) ||
+          card.back.toLowerCase().contains(query) ||
+          card.tag.toLowerCase().contains(query);
+    }).toList();
+  }
+
+  @override
+  void dispose() {
+    searchController.dispose();
+    super.dispose();
+  }
 
   Future<void> _deleteSelected() async {
     if (selectedCardIds.isEmpty) return;
@@ -247,7 +451,7 @@ class _CardsPageState extends State<CardsPage> {
                   Expanded(
                       child: Text(
                           selectedCardIds.isEmpty
-                              ? '卡片库'
+                              ? '资料库'
                               : '已选 ${selectedCardIds.length} 张',
                           style: const TextStyle(
                               fontSize: 26,
@@ -279,30 +483,124 @@ class _CardsPageState extends State<CardsPage> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                    '共 ${store.cards.length} 张 · 今日已复习 ${store.reviewedToday} 张',
+                    selectedCardIds.isEmpty
+                        ? '共 ${store.cards.length} 条资料 · 今日已复习 ${store.reviewedToday} 条'
+                        : '共 ${store.cards.length} 条资料',
                     style: const TextStyle(fontSize: 13, color: muted)),
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+              child: TextField(
+                controller: searchController,
+                onChanged: (String value) => setState(() => searchQuery = value),
+                decoration: InputDecoration(
+                  hintText: '搜索内容或标签',
+                  prefixIcon: const Icon(Icons.search_rounded,
+                      size: 20, color: muted),
+                  isDense: true,
+                  suffixIcon: searchQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.close_rounded,
+                              size: 18, color: muted),
+                          onPressed: () {
+                            searchController.clear();
+                            setState(() => searchQuery = '');
+                          },
+                        ),
+                ),
+              ),
+            ),
+            if (allTags.isNotEmpty)
+              SizedBox(
+                height: 40,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: const Text('全部'),
+                        selected: activeTag == null,
+                        onSelected: (bool selected) =>
+                            setState(() => activeTag = null),
+                        labelStyle: TextStyle(
+                            fontSize: 12,
+                            color: activeTag == null ? primary : muted),
+                        selectedColor: softTeal,
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ),
+                    ...allTags.map<Widget>((String tag) {
+                      final bool selected = activeTag == tag;
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(tag),
+                          selected: selected,
+                          onSelected: (bool value) => setState(
+                              () => activeTag = selected ? null : tag),
+                          labelStyle: TextStyle(
+                              fontSize: 12, color: selected ? primary : muted),
+                          selectedColor: softTeal,
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 6),
             Expanded(
               child: store.cards.isEmpty
                   ? EmptyState(
-                      icon: Icons.style_outlined,
-                      title: '还没有卡片',
-                      subtitle: '先建一张试试，把碎片时间留给自己',
-                      actionLabel: '新建卡片',
+                      icon: Icons.library_books_outlined,
+                      title: '资料库还是空的',
+                      subtitle: '先加一条资料试试，把碎片时间留给自己',
+                      actionLabel: '新建资料',
                       onPressed: () => _editCard(context),
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                      itemCount: store.cards.length,
-                      separatorBuilder: (BuildContext context, int index) =>
-                          const SizedBox(height: 12),
-                      itemBuilder: (BuildContext context, int index) {
-                        final StudyCard card = store.cards[index];
+                  : Builder(builder: (BuildContext context) {
+                      final List<StudyCard> cards = filteredCards;
+                      if (cards.isEmpty) {
+                        return const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(32),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Icon(Icons.search_off_rounded,
+                                    size: 40, color: muted),
+                                SizedBox(height: 12),
+                                Text('没有匹配的资料',
+                                    style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: ink)),
+                                SizedBox(height: 6),
+                                Text('换个关键词或标签试试',
+                                    style: TextStyle(
+                                        fontSize: 13, color: muted)),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      return ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                        itemCount: cards.length,
+                        separatorBuilder: (BuildContext context, int index) =>
+                            const SizedBox(height: 12),
+                        itemBuilder: (BuildContext context, int index) {
+                          final StudyCard card = cards[index];
                         return Card(
                           child: InkWell(
                             borderRadius: BorderRadius.circular(16),
@@ -378,7 +676,8 @@ class _CardsPageState extends State<CardsPage> {
                           ),
                         );
                       },
-                    ),
+                    );
+                    }),
             ),
             if (selectedCardIds.isNotEmpty)
               SafeArea(
@@ -433,8 +732,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   bool overlayAccess = false;
   bool notificationAccess = false;
   bool batteryExemption = false;
-  bool monitoring = false;
-  bool permissionsLoaded = false;
 
   @override
   void initState() {
@@ -461,7 +758,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       bridge.hasOverlayPermission(),
       bridge.hasNotificationPermission(),
       bridge.isIgnoringBatteryOptimizations(),
-      bridge.isMonitoring(),
     ]);
     if (!mounted) return;
     setState(() {
@@ -470,30 +766,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       overlayAccess = values[2];
       notificationAccess = values[3];
       batteryExemption = values[4];
-      monitoring = values[5];
-      permissionsLoaded = true;
     });
-  }
-
-  Future<void> _toggleMonitoring() async {
-    if (monitoring) {
-      await bridge.stopMonitoring();
-    } else if (!overlayAccess) {
-      await bridge.openOverlaySettings();
-    } else if (!notificationAccess) {
-      await bridge.requestNotificationPermission();
-      return;
-    } else if (!usageAccess && !accessibilityFallback) {
-      await bridge.openUsageSettings();
-    } else {
-      final String? readinessIssue = widget.store.monitorReadinessIssue;
-      if (readinessIssue != null) {
-        showInfo(context, '还差一点准备', readinessIssue);
-        return;
-      }
-      await bridge.startMonitoring(widget.store.monitorConfigJson);
-    }
-    await _refreshStatus();
   }
 
   Future<void> _openPermission(Future<void> Function() openSettings) async {
@@ -610,21 +883,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
               ]),
             ),
             const SizedBox(height: 18),
-            SizedBox(
-              height: 50,
-              child: FilledButton.icon(
-                onPressed: permissionsLoaded ? _toggleMonitoring : null,
-                icon: Icon(monitoring
-                    ? Icons.pause_rounded
-                    : Icons.play_arrow_rounded),
-                label: Text(monitoring ? '暂停学习提醒' : '开启学习提醒'),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(monitoring ? '提醒服务正在运行，可随时暂停。' : '开启后，换日会在后台检查你设置的提醒规则。',
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 12, color: muted)),
-            const SizedBox(height: 24),
             const SectionTitle('更多'),
             const SizedBox(height: 10),
             Card(
@@ -793,7 +1051,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
 
   Future<void> _chooseFixedCard() async {
     if (widget.store.cards.isEmpty) {
-      showInfo(context, '卡片库还是空的', '先创建一张卡片，再把它设为固定提醒内容。');
+      showInfo(context, '资料库还是空的', '先创建一条资料，再把它设为固定提醒内容。');
       return;
     }
     final StudyCard? selected = await showModalBottomSheet<StudyCard>(
@@ -953,7 +1211,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
             title: '提醒内容',
             child: Column(children: <Widget>[
               SelectRow(
-                  title: '从卡片库随机抽取',
+                  title: '从资料库随机抽取',
                   subtitle: '推荐，自动轮换',
                   selected: source == ContentSource.random,
                   onTap: () => setState(() => source = ContentSource.random)),
@@ -1874,7 +2132,7 @@ class SelectRow extends StatelessWidget {
                 Text(subtitle,
                     style: const TextStyle(fontSize: 11, color: muted))
               ])),
-          if (title != '从卡片库随机抽取')
+          if (title != '从资料库随机抽取')
             const Icon(Icons.chevron_right_rounded, size: 18, color: muted),
         ]),
       ),

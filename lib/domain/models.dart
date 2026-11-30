@@ -135,7 +135,7 @@ class StudyRule {
   String get triggerLabel =>
       trigger == TriggerType.onOpen ? '打开时' : '使用满 $minutes 分钟';
   String get sourceLabel => switch (source) {
-        ContentSource.random => '随机抽取卡片库',
+        ContentSource.random => '随机抽取资料库',
         ContentSource.collection => collectionName,
         ContentSource.fixed => '固定一张卡片',
       };
