@@ -25,7 +25,9 @@ class _QuizPageState extends State<QuizPage> {
   bool shuffle = true;
   late List<StudyCard> queue;
   int current = 0;
-  bool showingAnswer = false;
+
+  /// 已翻面看答案的卡片 id 集合（每张卡独立，切换页面不重置）。
+  final Set<int> revealed = <int>{};
   int reviewedCount = 0;
 
   HuanriStore get store => widget.store;
@@ -58,7 +60,7 @@ class _QuizPageState extends State<QuizPage> {
     if (shuffle) pool.shuffle(random);
     queue = pool;
     current = 0;
-    showingAnswer = false;
+    revealed.clear();
     if (controller.hasClients) {
       controller.jumpToPage(0);
     }
@@ -228,13 +230,10 @@ class _QuizPageState extends State<QuizPage> {
                   child: PageView.builder(
                     controller: controller,
                     itemCount: queue.length,
-                    onPageChanged: (int index) => setState(() {
-                      current = index;
-                      showingAnswer = false;
-                    }),
+                    onPageChanged: (int index) => setState(() => current = index),
                     itemBuilder: (BuildContext context, int index) {
                       final StudyCard card = queue[index];
-                      return _buildCard(card, index == current);
+                      return _buildCard(card);
                     },
                   ),
                 ),
@@ -255,13 +254,17 @@ class _QuizPageState extends State<QuizPage> {
                         height: 52,
                         child: FilledButton(
                           onPressed: () {
-                            if (!showingAnswer) {
-                              setState(() => showingAnswer = true);
+                            final StudyCard card = queue[current];
+                            if (!revealed.contains(card.id)) {
+                              setState(() => revealed.add(card.id));
                             } else {
                               _markReviewed();
                             }
                           },
-                          child: Text(showingAnswer ? '记住了' : '显示答案'),
+                          child: Text(
+                              revealed.contains(queue[current].id)
+                                  ? '记住了'
+                                  : '显示答案'),
                         ),
                       ),
                     ),
@@ -300,15 +303,18 @@ class _QuizPageState extends State<QuizPage> {
     );
   }
 
-  Widget _buildCard(StudyCard card, bool isActive) {
-    final bool flipped = isActive && showingAnswer;
+  Widget _buildCard(StudyCard card) {
+    final bool flipped = revealed.contains(card.id);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
       child: GestureDetector(
-        onTap: () {
-          if (!isActive) return;
-          setState(() => showingAnswer = !showingAnswer);
-        },
+        onTap: () => setState(() {
+          if (flipped) {
+            revealed.remove(card.id);
+          } else {
+            revealed.add(card.id);
+          }
+        }),
         child: Container(
           width: double.infinity,
           decoration: BoxDecoration(
@@ -352,44 +358,22 @@ class _QuizPageState extends State<QuizPage> {
                 ]),
               ),
               Expanded(
-                child: LayoutBuilder(
-                  builder: (BuildContext context, BoxConstraints constraints) {
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
-                      child: ConstrainedBox(
-                        constraints:
-                            BoxConstraints(minHeight: constraints.maxHeight - 24),
-                        child: Center(
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 320),
-                            transitionBuilder: (Widget child,
-                                Animation<double> animation) {
-                              final double angle =
-                                  (1 - animation.value) * math.pi / 2;
-                              return Transform(
-                                alignment: Alignment.center,
-                                transform: Matrix4.identity()
-                                  ..setEntry(3, 2, 0.001)
-                                  ..rotateY(angle),
-                                child: child,
-                              );
-                            },
-                            child: Text(
-                              flipped ? card.back : card.front,
-                              key: ValueKey<bool>(flipped),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: flipped ? 20 : 26,
-                                height: 1.6,
-                                fontWeight: FontWeight.w600,
-                                color: ink,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
+                // 不用 LayoutBuilder/AnimatedSwitcher：长内容直接顶部对齐可滚动，
+                // 避免每帧重排导致的闪烁。
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+                  child: Text(
+                    flipped
+                        ? (card.back.isEmpty ? '（这张卡没有背面内容）' : card.back)
+                        : card.front,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: flipped ? 20 : 26,
+                      height: 1.6,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                    ),
+                  ),
                 ),
               ),
               Padding(
