@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_service_description">读取窗口切换事件中的应用包名，用于按规则显示学习提醒；不读取界面内容。</string>
+</resources>

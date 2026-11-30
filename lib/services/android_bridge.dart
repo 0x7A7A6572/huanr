@@ -1,0 +1,112 @@
+import 'package:flutter/services.dart';
+
+class InstalledApplication {
+  const InstalledApplication({required this.packageName, required this.label});
+
+  final String packageName;
+  final String label;
+}
+
+class AndroidBridge {
+  static const MethodChannel _channel = MethodChannel('cn.huanri.app/android');
+
+  static void registerReviewHandler(Future<void> Function() onReviewed) {
+    _channel.setMethodCallHandler((MethodCall call) async {
+      if (call.method != 'reviewed') {
+        throw MissingPluginException('不支持的原生回调：${call.method}');
+      }
+      await onReviewed();
+    });
+  }
+
+  Future<bool> hasUsageAccess() async => _readBool('hasUsageAccess');
+
+  Future<bool> hasAccessibilityServiceEnabled() async =>
+      _readBool('hasAccessibilityServiceEnabled');
+
+  Future<bool> hasOverlayPermission() async =>
+      _readBool('hasOverlayPermission');
+
+  Future<bool> hasNotificationPermission() async =>
+      _readBool('hasNotificationPermission');
+
+  Future<bool> isIgnoringBatteryOptimizations() async =>
+      _readBool('isIgnoringBatteryOptimizations');
+
+  Future<bool> isMonitoring() async => _readBool('isMonitoring');
+
+  Future<String?> readAppState() =>
+      _channel.invokeMethod<String>('readAppState');
+
+  Future<void> writeAppState(String value) => _channel.invokeMethod<void>(
+        'writeAppState',
+        <String, Object?>{'value': value},
+      );
+
+  Future<bool> _readBool(String method) async {
+    final bool? value = await _channel.invokeMethod<bool>(method);
+    if (value == null) throw StateError('原生接口 $method 未返回状态');
+    return value;
+  }
+
+  Future<void> openUsageSettings() =>
+      _channel.invokeMethod<void>('openUsageSettings');
+
+  Future<void> openAccessibilitySettings() =>
+      _channel.invokeMethod<void>('openAccessibilitySettings');
+
+  Future<void> openOverlaySettings() =>
+      _channel.invokeMethod<void>('openOverlaySettings');
+
+  Future<bool> requestNotificationPermission() async =>
+      _readBool('requestNotificationPermission');
+
+  Future<void> openBatterySettings() =>
+      _channel.invokeMethod<void>('openBatterySettings');
+
+  Future<void> startMonitoring(String configJson) =>
+      _channel.invokeMethod<void>(
+        'startMonitoring',
+        <String, Object?>{'configJson': configJson},
+      );
+
+  Future<void> updateMonitoringConfig(String configJson) =>
+      _channel.invokeMethod<void>(
+        'updateMonitoringConfig',
+        <String, Object?>{'configJson': configJson},
+      );
+
+  Future<void> stopMonitoring() =>
+      _channel.invokeMethod<void>('stopMonitoring');
+
+  Future<List<InstalledApplication>> getInstalledApps() async {
+    final List<Object?>? values =
+        await _channel.invokeListMethod<Object?>('getInstalledApps');
+    if (values == null) throw StateError('原生接口 getInstalledApps 未返回应用列表');
+    return values.map<InstalledApplication>((Object? value) {
+      if (value is! Map<Object?, Object?>) {
+        throw const FormatException('已安装应用数据格式错误');
+      }
+      final Object? packageName = value['packageName'];
+      final Object? label = value['label'];
+      if (packageName is! String || label is! String) {
+        throw const FormatException('已安装应用缺少包名或名称');
+      }
+      return InstalledApplication(packageName: packageName, label: label);
+    }).toList(growable: false);
+  }
+
+  Future<Uint8List> getAppIcon(String packageName) async {
+    if (packageName.isEmpty) {
+      throw ArgumentError.value(packageName, 'packageName', '应用包名不能为空');
+    }
+    final Uint8List? icon =
+        await _channel.invokeMethod<Uint8List>('getAppIcon', <String, Object?>{
+      'packageName': packageName,
+    });
+    if (icon == null || icon.isEmpty) {
+      throw StateError('原生接口 getAppIcon 未返回应用图标');
+    }
+    return icon;
+  }
+}

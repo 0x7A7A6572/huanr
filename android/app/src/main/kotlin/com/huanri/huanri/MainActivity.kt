@@ -1,0 +1,282 @@
+package com.huanri.huanri
+
+import android.app.AppOpsManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+
+class MainActivity : FlutterActivity() {
+    private lateinit var channel: MethodChannel
+    private var reviewReceiverRegistered = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
+        channel.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "hasUsageAccess" -> result.success(hasUsageAccess())
+                    "hasAccessibilityServiceEnabled" -> result.success(hasAccessibilityServiceEnabled())
+                    "hasOverlayPermission" -> result.success(Settings.canDrawOverlays(this))
+                    "hasNotificationPermission" -> result.success(hasNotificationPermission())
+                    "requestNotificationPermission" -> result.success(requestNotificationPermission())
+                    "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
+                    "isMonitoring" -> result.success(isMonitoringEnabled())
+                    "readAppState" -> result.success(readAppState())
+                    "writeAppState" -> writeAppState(call.argument<String>("value"), result)
+                    "openUsageSettings" -> openUsageSettings(result)
+                    "openAccessibilitySettings" -> openAccessibilitySettings(result)
+                    "openOverlaySettings" -> openOverlaySettings(result)
+                    "openBatterySettings" -> openBatterySettings(result)
+                    "getInstalledApps" -> result.success(getInstalledApps())
+                    "getAppIcon" -> result.success(getAppIcon(call.argument<String>("packageName")))
+                    "startMonitoring" -> startMonitoring(call.argument<String>("configJson"), result)
+                    "updateMonitoringConfig" -> updateMonitoringConfig(call.argument<String>("configJson"), result)
+                    "stopMonitoring" -> stopMonitoring(result)
+                    else -> result.notImplemented()
+                }
+            } catch (error: Exception) {
+                result.error("android_bridge_error", error.message ?: "Android 原生操作失败", null)
+            }
+        }
+        registerReviewReceiver()
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, applicationInfo.uid, packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, applicationInfo.uid, packageName)
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun hasAccessibilityServiceEnabled(): Boolean {
+        val service = ComponentName(this, HuanriAccessibilityService::class.java)
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        ).orEmpty()
+        val serviceNames = enabledServices.split(':')
+        return serviceNames.any {
+            it.equals(service.flattenToString(), ignoreCase = true) ||
+                it.equals(service.flattenToShortString(), ignoreCase = true)
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val powerManager = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        return powerManager.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun isMonitoringEnabled(): Boolean =
+        getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .getBoolean(ReminderMonitorService.ENABLED_KEY, false)
+
+    private fun readAppState(): String? =
+        getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .getString(APP_STATE_KEY, null)
+
+    private fun writeAppState(value: String?, result: MethodChannel.Result) {
+        if (value == null) {
+            result.error("invalid_app_state", "本地应用数据不能为空", null)
+            return
+        }
+        getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(APP_STATE_KEY, value)
+            .apply()
+        result.success(null)
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNotificationPermission(): Boolean {
+        if (hasNotificationPermission()) return true
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+        return false
+    }
+
+    private fun openUsageSettings(result: MethodChannel.Result) {
+        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        result.success(null)
+    }
+
+    private fun openAccessibilitySettings(result: MethodChannel.Result) {
+        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        result.success(null)
+    }
+
+    private fun openOverlaySettings(result: MethodChannel.Result) {
+        val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+        startActivity(intent)
+        result.success(null)
+    }
+
+    private fun openBatterySettings(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            result.success(null)
+            return
+        }
+        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        startActivity(intent)
+        result.success(null)
+    }
+
+    private fun getInstalledApps(): List<Map<String, String>> {
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities: List<ResolveInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.queryIntentActivities(launchIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(launchIntent, 0)
+        }
+        return activities
+            .filter { it.activityInfo.packageName != packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map { resolveInfo ->
+                mapOf(
+                    "packageName" to resolveInfo.activityInfo.packageName,
+                    "label" to resolveInfo.loadLabel(packageManager).toString(),
+                )
+            }
+            .sortedBy { it["label"]?.lowercase() }
+    }
+
+    private fun getAppIcon(packageName: String?): ByteArray {
+        if (packageName.isNullOrBlank()) {
+            throw IllegalArgumentException("应用包名不能为空")
+        }
+        val drawable = packageManager.getApplicationIcon(packageName)
+        val size = (48 * resources.displayMetrics.density).toInt().coerceAtLeast(48)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        try {
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(Canvas(bitmap))
+            val output = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                throw IllegalStateException("无法编码应用图标")
+            }
+            return output.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun startMonitoring(configJson: String?, result: MethodChannel.Result) {
+        if (configJson.isNullOrBlank()) {
+            result.error("invalid_config", "提醒规则配置为空", null)
+            return
+        }
+        if ((!hasUsageAccess() && !hasAccessibilityServiceEnabled()) || !Settings.canDrawOverlays(this)) {
+            result.error("permissions_required", "请开启使用情况访问或无障碍备用触发，并开启悬浮窗权限", null)
+            return
+        }
+        val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val monitorMode = if (hasUsageAccess()) {
+            ReminderMonitorService.MODE_USAGE
+        } else {
+            ReminderMonitorService.MODE_ACCESSIBILITY
+        }
+        preferences
+            .edit()
+            .putBoolean(ReminderMonitorService.ENABLED_KEY, true)
+            .putString(ReminderMonitorService.MODE_KEY, monitorMode)
+            .apply()
+        val intent = Intent(this, ReminderMonitorService::class.java)
+            .setAction(ReminderMonitorService.ACTION_START)
+            .putExtra(ReminderMonitorService.EXTRA_CONFIG_JSON, configJson)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        result.success(null)
+    }
+
+    private fun updateMonitoringConfig(configJson: String?, result: MethodChannel.Result) {
+        if (configJson.isNullOrBlank()) {
+            result.error("invalid_config", "提醒规则配置为空", null)
+            return
+        }
+        val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        if (!preferences.getBoolean(ReminderMonitorService.ENABLED_KEY, false)) {
+            result.success(null)
+            return
+        }
+        val action = if (ReminderMonitorService.isRunning) {
+            ReminderMonitorService.ACTION_UPDATE
+        } else {
+            ReminderMonitorService.ACTION_START
+        }
+        val intent = Intent(this, ReminderMonitorService::class.java)
+            .setAction(action)
+            .putExtra(ReminderMonitorService.EXTRA_CONFIG_JSON, configJson)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        result.success(null)
+    }
+
+    private fun stopMonitoring(result: MethodChannel.Result) {
+        getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(ReminderMonitorService.ENABLED_KEY, false)
+            .apply()
+        stopService(Intent(this, ReminderMonitorService::class.java))
+        result.success(null)
+    }
+
+    private fun registerReviewReceiver() {
+        if (reviewReceiverRegistered) return
+        val filter = IntentFilter(ReminderMonitorService.ACTION_REVIEWED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(reviewReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(reviewReceiver, filter)
+        }
+        reviewReceiverRegistered = true
+    }
+
+    private val reviewReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (::channel.isInitialized && intent.action == ReminderMonitorService.ACTION_REVIEWED) {
+                channel.invokeMethod("reviewed", null)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (reviewReceiverRegistered) unregisterReceiver(reviewReceiver)
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_NAME = "cn.huanri.app/android"
+        private const val APP_STATE_KEY = "appState"
+        private const val NOTIFICATION_PERMISSION_REQUEST = 902
+    }
+}

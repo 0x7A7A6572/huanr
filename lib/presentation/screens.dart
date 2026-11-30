@@ -1,0 +1,2056 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+
+import '../app_theme.dart';
+import '../data/huanri_store.dart';
+import '../domain/models.dart';
+import '../services/android_bridge.dart';
+
+class HomePage extends StatefulWidget {
+  const HomePage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  int selectedTab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Widget> pages = <Widget>[
+      RulesPage(store: widget.store),
+      CardsPage(store: widget.store),
+      ProfilePage(store: widget.store),
+    ];
+    return Scaffold(
+      body: SafeArea(child: pages[selectedTab]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: selectedTab,
+        onDestinationSelected: (int index) =>
+            setState(() => selectedTab = index),
+        backgroundColor: Colors.white,
+        indicatorColor: softTeal,
+        destinations: const <NavigationDestination>[
+          NavigationDestination(icon: Icon(Icons.tune_rounded), label: '规则'),
+          NavigationDestination(icon: Icon(Icons.style_outlined), label: '卡片库'),
+          NavigationDestination(
+              icon: Icon(Icons.person_outline_rounded), label: '我的'),
+        ],
+      ),
+    );
+  }
+}
+
+class RulesPage extends StatelessWidget {
+  const RulesPage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  Future<void> _editRule(BuildContext context, [StudyRule? rule]) async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (BuildContext context) =>
+          RuleFormPage(store: store, original: rule),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: store,
+      builder: (BuildContext context, Widget? child) {
+        return Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
+              child: Row(
+                children: <Widget>[
+                  const Expanded(
+                      child: Text('规则',
+                          style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w700,
+                              color: ink))),
+                  IconButton.filledTonal(
+                    onPressed: () => _editRule(context),
+                    icon: const Icon(Icons.add_rounded),
+                    style: IconButton.styleFrom(
+                        backgroundColor: softTeal, foregroundColor: primary),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: store.rules.isEmpty
+                  ? EmptyState(
+                      icon: Icons.notifications_none_rounded,
+                      title: '还没有规则',
+                      subtitle: '给常用 App 加一条轻提醒吧',
+                      actionLabel: '新建规则',
+                      onPressed: () => _editRule(context),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                      itemCount: store.rules.length + 1,
+                      separatorBuilder: (BuildContext context, int index) =>
+                          const SizedBox(height: 12),
+                      itemBuilder: (BuildContext context, int index) {
+                        if (index == 0) {
+                          return const Padding(
+                            padding: EdgeInsets.only(bottom: 2),
+                            child: Text('让打开 App 的瞬间，多一次轻松回忆。',
+                                style: TextStyle(color: muted, fontSize: 13)),
+                          );
+                        }
+                        final StudyRule rule = store.rules[index - 1];
+                        return Dismissible(
+                          key: ValueKey<int>(rule.id),
+                          direction: DismissDirection.endToStart,
+                          background: Container(
+                            alignment: Alignment.centerRight,
+                            padding: const EdgeInsets.only(right: 22),
+                            decoration: BoxDecoration(
+                                color: const Color(0xFFF2E8E5),
+                                borderRadius: BorderRadius.circular(16)),
+                            child: const Icon(Icons.delete_outline_rounded,
+                                color: Color(0xFF9A5743)),
+                          ),
+                          onDismissed: (DismissDirection direction) async =>
+                              store.removeRule(rule),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () => _editRule(context, rule),
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                children: <Widget>[
+                                  Row(
+                                    children: <Widget>[
+                                      InstalledApplicationIcon(
+                                        packageName: rule.packageName,
+                                        fallbackIcon: rule.appIcon,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(rule.appName,
+                                                style: const TextStyle(
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: ink)),
+                                            const SizedBox(height: 4),
+                                            Text(rule.triggerLabel,
+                                                style: const TextStyle(
+                                                    fontSize: 12,
+                                                    color: muted)),
+                                          ],
+                                        ),
+                                      ),
+                                      Pill(label: rule.closeLabel),
+                                    ],
+                                  ),
+                                  const Padding(
+                                      padding:
+                                          EdgeInsets.symmetric(vertical: 12),
+                                      child: Divider(
+                                          height: 1, color: Color(0xFFF0F0F0))),
+                                  Row(
+                                    children: <Widget>[
+                                      const Icon(Icons.auto_awesome_outlined,
+                                          size: 15, color: brand),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                          child: Text(
+                                              '提醒内容 · ${rule.sourceLabel}',
+                                              style: const TextStyle(
+                                                  fontSize: 12, color: muted))),
+                                      const Icon(Icons.chevron_right_rounded,
+                                          size: 18, color: muted),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class CardsPage extends StatefulWidget {
+  const CardsPage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  @override
+  State<CardsPage> createState() => _CardsPageState();
+}
+
+class _CardsPageState extends State<CardsPage> {
+  final Set<int> selectedCardIds = <int>{};
+
+  HuanriStore get store => widget.store;
+
+  Future<void> _deleteSelected() async {
+    if (selectedCardIds.isEmpty) return;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('删除所选卡片？'),
+        content: Text('将删除 ${selectedCardIds.length} 张卡片。受影响的固定卡片规则会改为随机抽取。'),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('删除')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await store.removeCards(selectedCardIds);
+    if (mounted) setState(selectedCardIds.clear);
+  }
+
+  Future<void> _editCard(BuildContext context, [StudyCard? card]) async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (BuildContext context) =>
+          CardFormPage(store: store, original: card),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: store,
+      builder: (BuildContext context, Widget? child) {
+        return Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 16, 4),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                      child: Text(
+                          selectedCardIds.isEmpty
+                              ? '卡片库'
+                              : '已选 ${selectedCardIds.length} 张',
+                          style: const TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w700,
+                              color: ink))),
+                  if (selectedCardIds.isNotEmpty)
+                    TextButton(
+                      onPressed: () => setState(selectedCardIds.clear),
+                      child: const Text('取消'),
+                    )
+                  else ...<Widget>[
+                    TextButton.icon(
+                      onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                              builder: (BuildContext context) =>
+                                  BatchImportPage(store: store))),
+                      icon: const Icon(Icons.upload_file_rounded, size: 18),
+                      label: const Text('导入'),
+                      style: TextButton.styleFrom(foregroundColor: primary),
+                    ),
+                    IconButton.filledTonal(
+                      onPressed: () => _editCard(context),
+                      icon: const Icon(Icons.add_rounded),
+                      style: IconButton.styleFrom(
+                          backgroundColor: softTeal, foregroundColor: primary),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                    '共 ${store.cards.length} 张 · 今日已复习 ${store.reviewedToday} 张',
+                    style: const TextStyle(fontSize: 13, color: muted)),
+              ),
+            ),
+            Expanded(
+              child: store.cards.isEmpty
+                  ? EmptyState(
+                      icon: Icons.style_outlined,
+                      title: '还没有卡片',
+                      subtitle: '先建一张试试，把碎片时间留给自己',
+                      actionLabel: '新建卡片',
+                      onPressed: () => _editCard(context),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+                      itemCount: store.cards.length,
+                      separatorBuilder: (BuildContext context, int index) =>
+                          const SizedBox(height: 12),
+                      itemBuilder: (BuildContext context, int index) {
+                        final StudyCard card = store.cards[index];
+                        return Card(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () {
+                              if (selectedCardIds.isNotEmpty) {
+                                setState(() {
+                                  if (!selectedCardIds.add(card.id)) {
+                                    selectedCardIds.remove(card.id);
+                                  }
+                                });
+                              } else {
+                                _editCard(context, card);
+                              }
+                            },
+                            onLongPress: () => setState(() {
+                              selectedCardIds.add(card.id);
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Row(children: <Widget>[
+                                    Pill(label: card.typeLabel),
+                                    if (card.tag.isNotEmpty) ...<Widget>[
+                                      const SizedBox(width: 8),
+                                      Text(card.tag,
+                                          style: const TextStyle(
+                                              fontSize: 12, color: muted))
+                                    ],
+                                    const Spacer(),
+                                    if (selectedCardIds.isNotEmpty)
+                                      Icon(
+                                        selectedCardIds.contains(card.id)
+                                            ? Icons.check_circle_rounded
+                                            : Icons.radio_button_unchecked,
+                                        color: selectedCardIds.contains(card.id)
+                                            ? primary
+                                            : muted,
+                                      ),
+                                  ]),
+                                  const SizedBox(height: 12),
+                                  Text(card.front,
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 15,
+                                          height: 1.5,
+                                          color: ink,
+                                          fontWeight: FontWeight.w500)),
+                                  if (card.type == StudyCardType.flip &&
+                                      card.back.isNotEmpty) ...<Widget>[
+                                    const SizedBox(height: 6),
+                                    Text(card.back,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 13, color: muted)),
+                                  ],
+                                  const SizedBox(height: 12),
+                                  Row(children: <Widget>[
+                                    const Icon(Icons.link_rounded,
+                                        size: 15, color: muted),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                        '被 ${store.referenceCountFor(card)} 条规则引用',
+                                        style: const TextStyle(
+                                            fontSize: 12, color: muted))
+                                  ]),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            if (selectedCardIds.isNotEmpty)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Row(children: <Widget>[
+                    TextButton(
+                      onPressed: () => setState(() {
+                        if (selectedCardIds.length == store.cards.length) {
+                          selectedCardIds.clear();
+                        } else {
+                          selectedCardIds
+                            ..clear()
+                            ..addAll(
+                                store.cards.map((StudyCard card) => card.id));
+                        }
+                      }),
+                      child: Text(selectedCardIds.length == store.cards.length
+                          ? '取消全选'
+                          : '全选'),
+                    ),
+                    const Spacer(),
+                    FilledButton.icon(
+                      onPressed: _deleteSelected,
+                      icon: const Icon(Icons.delete_outline_rounded),
+                      label: Text('删除所选 (${selectedCardIds.length})'),
+                    ),
+                  ]),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
+  final AndroidBridge bridge = AndroidBridge();
+  bool usageAccess = false;
+  bool accessibilityFallback = false;
+  bool overlayAccess = false;
+  bool notificationAccess = false;
+  bool batteryExemption = false;
+  bool monitoring = false;
+  bool permissionsLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshStatus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshStatus();
+  }
+
+  Future<void> _refreshStatus() async {
+    final List<bool> values = await Future.wait<bool>(<Future<bool>>[
+      bridge.hasUsageAccess(),
+      bridge.hasAccessibilityServiceEnabled(),
+      bridge.hasOverlayPermission(),
+      bridge.hasNotificationPermission(),
+      bridge.isIgnoringBatteryOptimizations(),
+      bridge.isMonitoring(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      usageAccess = values[0];
+      accessibilityFallback = values[1];
+      overlayAccess = values[2];
+      notificationAccess = values[3];
+      batteryExemption = values[4];
+      monitoring = values[5];
+      permissionsLoaded = true;
+    });
+  }
+
+  Future<void> _toggleMonitoring() async {
+    if (monitoring) {
+      await bridge.stopMonitoring();
+    } else if (!overlayAccess) {
+      await bridge.openOverlaySettings();
+    } else if (!notificationAccess) {
+      await bridge.requestNotificationPermission();
+      return;
+    } else if (!usageAccess && !accessibilityFallback) {
+      await bridge.openUsageSettings();
+    } else {
+      final String? readinessIssue = widget.store.monitorReadinessIssue;
+      if (readinessIssue != null) {
+        showInfo(context, '还差一点准备', readinessIssue);
+        return;
+      }
+      await bridge.startMonitoring(widget.store.monitorConfigJson);
+    }
+    await _refreshStatus();
+  }
+
+  Future<void> _openPermission(Future<void> Function() openSettings) async {
+    await openSettings();
+  }
+
+  Future<void> _enableAccessibilityFallback() async {
+    if (accessibilityFallback) {
+      await bridge.openAccessibilitySettings();
+      return;
+    }
+    final bool? consent = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('启用无障碍备用触发'),
+        content: const Text(
+          '启用后，换日会接收 Android 的窗口切换事件，并只读取事件中的应用包名，用来判断是否打开了你配置的目标 App、计算其前台时长。不会读取屏幕文字或输入内容，也不会代你点击。信息只在本机处理，不会上传。你可以随时在系统设置中关闭此服务。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('同意并继续'),
+          ),
+        ],
+      ),
+    );
+    if (consent == true) await bridge.openAccessibilitySettings();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.store,
+      builder: (BuildContext context, Widget? child) {
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 24, 20, 28),
+          children: <Widget>[
+            const Text('我的',
+                style: TextStyle(
+                    fontSize: 26, fontWeight: FontWeight.w700, color: ink)),
+            const SizedBox(height: 18),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                        width: 46,
+                        height: 46,
+                        decoration: const BoxDecoration(
+                            color: softTeal, shape: BoxShape.circle),
+                        child: const Icon(Icons.wb_sunny_outlined,
+                            color: primary)),
+                    const SizedBox(width: 14),
+                    Expanded(
+                        child: Text(
+                            '今日已复习 ${widget.store.reviewedToday} 张\n连续 ${widget.store.streakDays} 天，保持轻松节奏',
+                            style: const TextStyle(
+                                fontSize: 14, height: 1.65, color: ink))),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            const SectionTitle('权限状态'),
+            const SizedBox(height: 10),
+            Card(
+              child: Column(children: <Widget>[
+                PermissionRow(
+                    icon: Icons.query_stats_rounded,
+                    label: '使用情况访问权限',
+                    enabled: usageAccess,
+                    onPressed: () => _openPermission(bridge.openUsageSettings)),
+                const Divider(height: 1, indent: 54),
+                PermissionRow(
+                    icon: Icons.accessibility_new_rounded,
+                    label: '无障碍备用触发',
+                    enabled: accessibilityFallback,
+                    statusLabel: accessibilityFallback ? '已开启' : '去启用',
+                    onPressed: _enableAccessibilityFallback),
+                const Divider(height: 1, indent: 54),
+                PermissionRow(
+                    icon: Icons.layers_outlined,
+                    label: '悬浮窗权限',
+                    enabled: overlayAccess,
+                    onPressed: () =>
+                        _openPermission(bridge.openOverlaySettings)),
+                const Divider(height: 1, indent: 54),
+                PermissionRow(
+                    icon: Icons.notifications_none_rounded,
+                    label: '提醒通知权限',
+                    enabled: notificationAccess,
+                    onPressed: () => bridge.requestNotificationPermission()),
+                const Divider(height: 1, indent: 54),
+                PermissionRow(
+                    icon: Icons.bolt_outlined,
+                    label: '自启动权限',
+                    enabled: false,
+                    statusLabel: '查看说明',
+                    onPressed: () => showInfo(context, '自启动权限',
+                        '部分 Android 厂商会在电池或应用管理中提供自启动设置。请允许“换日”在后台运行。')),
+                const Divider(height: 1, indent: 54),
+                PermissionRow(
+                    icon: Icons.battery_saver_outlined,
+                    label: '电池优化白名单',
+                    enabled: batteryExemption,
+                    onPressed: () =>
+                        _openPermission(bridge.openBatterySettings)),
+              ]),
+            ),
+            const SizedBox(height: 18),
+            SizedBox(
+              height: 50,
+              child: FilledButton.icon(
+                onPressed: permissionsLoaded ? _toggleMonitoring : null,
+                icon: Icon(monitoring
+                    ? Icons.pause_rounded
+                    : Icons.play_arrow_rounded),
+                label: Text(monitoring ? '暂停学习提醒' : '开启学习提醒'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(monitoring ? '提醒服务正在运行，可随时暂停。' : '开启后，换日会在后台检查你设置的提醒规则。',
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 12, color: muted)),
+            const SizedBox(height: 24),
+            const SectionTitle('更多'),
+            const SizedBox(height: 10),
+            Card(
+              child: Column(children: <Widget>[
+                ListTile(
+                    leading:
+                        const Icon(Icons.info_outline_rounded, color: muted),
+                    title: const Text('关于换日'),
+                    trailing:
+                        const Icon(Icons.chevron_right_rounded, color: muted),
+                    onTap: () => showInfo(context, '换日', '把碎片时间变成一次轻松的主动回忆。')),
+                const Divider(height: 1, indent: 54),
+                ListTile(
+                    leading: const Icon(Icons.feedback_outlined, color: muted),
+                    title: const Text('意见反馈'),
+                    trailing:
+                        const Icon(Icons.chevron_right_rounded, color: muted),
+                    onTap: () => showInfo(context, '意见反馈', '反馈入口将在后续版本接入。')),
+              ]),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class RuleFormPage extends StatefulWidget {
+  const RuleFormPage({required this.store, this.original, super.key});
+
+  final HuanriStore store;
+  final StudyRule? original;
+
+  @override
+  State<RuleFormPage> createState() => _RuleFormPageState();
+}
+
+class _RuleFormPageState extends State<RuleFormPage> {
+  final AndroidBridge bridge = AndroidBridge();
+  List<InstalledApplication> installedApps = <InstalledApplication>[];
+  String? appLoadError;
+  bool loadingApps = false;
+  List<String> get availableCollections {
+    final List<String> tags = widget.store.cards
+        .map<String>((StudyCard card) => card.tag)
+        .where((String tag) => tag.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    return <String>[
+      ...tags.take(5).map<String>((String tag) => '$tag集'),
+      '全部卡片'
+    ];
+  }
+
+  late String appName;
+  late String appPackageName;
+  late TriggerType trigger;
+  late ContentSource source;
+  late CloseType closeType;
+  late int minutes;
+  late int seconds;
+  late String collectionName;
+  late int? fixedCardId;
+
+  @override
+  void initState() {
+    super.initState();
+    final StudyRule? rule = widget.original;
+    appName = rule?.appName ?? '选择提醒 App';
+    appPackageName = rule?.packageName ?? '';
+    trigger = rule?.trigger ?? TriggerType.onOpen;
+    source = rule?.source ?? ContentSource.random;
+    closeType = rule?.closeType ?? CloseType.manual;
+    minutes = rule?.minutes ?? 30;
+    seconds = rule?.seconds ?? 15;
+    final String firstTag = widget.store.cards
+        .map<String>((StudyCard card) => card.tag)
+        .firstWhere((String tag) => tag.isNotEmpty, orElse: () => '');
+    collectionName =
+        rule?.collectionName ?? (firstTag.isEmpty ? '全部卡片' : '$firstTag集');
+    fixedCardId = rule?.fixedCardId;
+    _loadInstalledApps();
+  }
+
+  Future<void> _loadInstalledApps() async {
+    setState(() {
+      loadingApps = true;
+      appLoadError = null;
+    });
+    try {
+      final List<InstalledApplication> apps = await bridge.getInstalledApps();
+      if (!mounted) return;
+      setState(() {
+        installedApps = apps;
+        loadingApps = false;
+      });
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        appLoadError = error.message ?? error.code;
+        loadingApps = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        appLoadError = error.toString();
+        loadingApps = false;
+      });
+    }
+  }
+
+  Future<void> _chooseApp() async {
+    final List<InstalledApplication> apps =
+        List<InstalledApplication>.of(installedApps);
+    if (appPackageName.isNotEmpty &&
+        !apps.any(
+            (InstalledApplication app) => app.packageName == appPackageName)) {
+      apps.insert(
+          0, InstalledApplication(packageName: appPackageName, label: appName));
+    }
+    if (apps.isEmpty) {
+      showInfo(context, '没有可选择的 App', appLoadError ?? '设备上暂时没有可提醒的应用。');
+      return;
+    }
+    final InstalledApplication? selected =
+        await showModalBottomSheet<InstalledApplication>(
+      context: context,
+      backgroundColor: canvas,
+      isScrollControlled: true,
+      builder: (BuildContext context) => AppPickerSheet(
+        apps: apps,
+        selectedPackageName: appPackageName,
+      ),
+    );
+    if (selected != null) {
+      setState(() {
+        appName = selected.label;
+        appPackageName = selected.packageName;
+      });
+    }
+  }
+
+  Future<void> _chooseCollection() async {
+    final List<String> collections = availableCollections;
+    final String? selected = await showModalBottomSheet<String>(
+      context: context,
+      builder: (BuildContext context) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          const Padding(
+              padding: EdgeInsets.all(18),
+              child: Text('选择卡片集',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
+          for (final String name in collections)
+            ListTile(
+                title: Text(name),
+                trailing: name == collectionName
+                    ? const Icon(Icons.check_circle_rounded, color: primary)
+                    : null,
+                onTap: () => Navigator.pop(context, name)),
+        ]),
+      ),
+    );
+    if (selected != null) setState(() => collectionName = selected);
+  }
+
+  Future<void> _chooseFixedCard() async {
+    if (widget.store.cards.isEmpty) {
+      showInfo(context, '卡片库还是空的', '先创建一张卡片，再把它设为固定提醒内容。');
+      return;
+    }
+    final StudyCard? selected = await showModalBottomSheet<StudyCard>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext context) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.sizeOf(context).height * 0.65,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: <Widget>[
+              const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: Text('选择一张固定卡片',
+                      style: TextStyle(
+                          fontSize: 17, fontWeight: FontWeight.w600))),
+              for (final StudyCard card in widget.store.cards)
+                ListTile(
+                  title: Text(card.front,
+                      maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(card.typeLabel),
+                  trailing: card.id == fixedCardId
+                      ? const Icon(Icons.check_circle_rounded, color: primary)
+                      : null,
+                  onTap: () => Navigator.pop(context, card),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (selected != null) {
+      setState(() {
+        fixedCardId = selected.id;
+        source = ContentSource.fixed;
+      });
+    }
+  }
+
+  StudyCard? _cardById(int? id) {
+    if (id == null) return null;
+    for (final StudyCard card in widget.store.cards) {
+      if (card.id == id) return card;
+    }
+    return null;
+  }
+
+  Future<void> _save() async {
+    if (appPackageName.isEmpty) {
+      showInfo(context, '请选择目标 App', '选择一款已安装的 App 后再保存提醒规则。');
+      return;
+    }
+    if (source == ContentSource.fixed && fixedCardId == null) {
+      showInfo(context, '请选择固定卡片', '选择一张卡片后再保存这条规则。');
+      return;
+    }
+    final StudyRule updated = StudyRule(
+      id: widget.original?.id ?? widget.store.nextId(),
+      appName: appName,
+      packageName: appPackageName,
+      trigger: trigger,
+      minutes: minutes,
+      source: source,
+      closeType: closeType,
+      seconds: seconds,
+      collectionName: collectionName,
+      fixedCardId: fixedCardId,
+    );
+    await widget.store.saveRule(widget.original, updated);
+    if (!mounted) return;
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.original == null ? '新建规则' : '编辑规则',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        leading: IconButton(
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: () => Navigator.pop(context)),
+        actions: <Widget>[
+          TextButton(onPressed: _save, child: const Text('保存'))
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+        children: <Widget>[
+          FormSection(
+            title: '目标 App',
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  InkWell(
+                      onTap: _chooseApp,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(children: <Widget>[
+                            InstalledApplicationIcon(
+                              packageName: appPackageName,
+                              fallbackIcon:
+                                  StudyRule.iconForPackage(appPackageName),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                                child: Text(appName,
+                                    style: const TextStyle(fontSize: 15))),
+                            const Text('选择',
+                                style: TextStyle(color: primary, fontSize: 13)),
+                            const SizedBox(width: 6),
+                            const Icon(Icons.chevron_right_rounded,
+                                color: muted)
+                          ]))),
+                  if (loadingApps)
+                    const Padding(
+                        padding: EdgeInsets.only(top: 8),
+                        child: LinearProgressIndicator(minHeight: 2)),
+                  if (appLoadError != null)
+                    Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text('无法读取已安装应用：$appLoadError',
+                            style: const TextStyle(
+                                color: Color(0xFF9A5743), fontSize: 12))),
+                ]),
+          ),
+          FormSection(
+            title: '触发时机',
+            child: Row(children: <Widget>[
+              Expanded(
+                  child: ChoiceTile(
+                      title: '打开 App 时',
+                      subtitle: '每次进入时提醒',
+                      selected: trigger == TriggerType.onOpen,
+                      onTap: () =>
+                          setState(() => trigger = TriggerType.onOpen))),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: ChoiceTile(
+                      title: '使用满 $minutes 分钟',
+                      subtitle: '累计使用达到时长后',
+                      selected: trigger == TriggerType.afterMinutes,
+                      onTap: () async {
+                        final int? value =
+                            await showNumberPicker(context, '使用分钟数', minutes);
+                        if (value != null) {
+                          setState(() {
+                            trigger = TriggerType.afterMinutes;
+                            minutes = value;
+                          });
+                        }
+                      })),
+            ]),
+          ),
+          FormSection(
+            title: '提醒内容',
+            child: Column(children: <Widget>[
+              SelectRow(
+                  title: '从卡片库随机抽取',
+                  subtitle: '推荐，自动轮换',
+                  selected: source == ContentSource.random,
+                  onTap: () => setState(() => source = ContentSource.random)),
+              const Divider(height: 1),
+              SelectRow(
+                  title: '指定卡片集轮播',
+                  subtitle: collectionName,
+                  selected: source == ContentSource.collection,
+                  onTap: _chooseCollection,
+                  onSelected: () =>
+                      setState(() => source = ContentSource.collection)),
+              const Divider(height: 1),
+              SelectRow(
+                title: '固定一张卡片',
+                subtitle: _cardById(fixedCardId)?.front ?? '每次弹出同一张重点卡片',
+                selected: source == ContentSource.fixed,
+                onTap: _chooseFixedCard,
+              ),
+            ]),
+          ),
+          FormSection(
+            title: '关闭方式',
+            child: Row(children: <Widget>[
+              Expanded(
+                  child: ChoiceTile(
+                      title: '手动关闭',
+                      subtitle: '需点击关闭按钮',
+                      selected: closeType == CloseType.manual,
+                      onTap: () =>
+                          setState(() => closeType = CloseType.manual))),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: ChoiceTile(
+                      title: '自动关闭',
+                      subtitle: '$seconds 秒后消失',
+                      selected: closeType == CloseType.automatic,
+                      onTap: () async {
+                        final int? value =
+                            await showNumberPicker(context, '自动关闭秒数', seconds);
+                        if (value != null) {
+                          setState(() {
+                            closeType = CloseType.automatic;
+                            seconds = value;
+                          });
+                        }
+                      })),
+            ]),
+          ),
+          TextButton.icon(
+              onPressed: () => showReminderPreview(context, widget.store,
+                  card: _cardById(fixedCardId) ??
+                      (widget.store.cards.isEmpty
+                          ? null
+                          : widget.store.cards.first)),
+              icon: const Icon(Icons.visibility_outlined, size: 18),
+              label: const Text('预览提醒效果'),
+              style: TextButton.styleFrom(foregroundColor: primary)),
+        ],
+      ),
+      bottomSheet: SafeArea(
+          child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: FilledButton(
+                      onPressed: _save, child: const Text('保存规则'))))),
+    );
+  }
+}
+
+class AppPickerSheet extends StatefulWidget {
+  const AppPickerSheet({
+    required this.apps,
+    required this.selectedPackageName,
+    super.key,
+  });
+
+  final List<InstalledApplication> apps;
+  final String selectedPackageName;
+
+  @override
+  State<AppPickerSheet> createState() => _AppPickerSheetState();
+}
+
+class _AppPickerSheetState extends State<AppPickerSheet> {
+  final TextEditingController searchController = TextEditingController();
+  String query = '';
+
+  @override
+  void dispose() {
+    searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String normalizedQuery = query.trim().toLowerCase();
+    final List<InstalledApplication> filteredApps = widget.apps.where(
+      (InstalledApplication app) {
+        return normalizedQuery.isEmpty ||
+            app.label.toLowerCase().contains(normalizedQuery) ||
+            app.packageName.toLowerCase().contains(normalizedQuery);
+      },
+    ).toList(growable: false);
+
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.82,
+        child: Column(children: <Widget>[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(18, 18, 18, 12),
+            child: Text('选择要提醒的 App',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: TextField(
+              controller: searchController,
+              onChanged: (String value) => setState(() => query = value),
+              decoration: InputDecoration(
+                hintText: '搜索应用名称或包名',
+                prefixIcon: const Icon(Icons.search_rounded),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
+                        onPressed: () {
+                          searchController.clear();
+                          setState(() => query = '');
+                        },
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                filled: true,
+                fillColor: const Color(0xFFF5F5F5),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide.none,
+                ),
+                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: filteredApps.isEmpty
+                ? const Center(
+                    child: Text('没有匹配的应用',
+                        style: TextStyle(color: muted, fontSize: 13)),
+                  )
+                : ListView.builder(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    itemCount: filteredApps.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final InstalledApplication app = filteredApps[index];
+                      return ListTile(
+                        leading: InstalledApplicationIcon(
+                          packageName: app.packageName,
+                          fallbackIcon:
+                              StudyRule.iconForPackage(app.packageName),
+                        ),
+                        title: Text(app.label),
+                        trailing: app.packageName == widget.selectedPackageName
+                            ? const Icon(Icons.check_circle_rounded,
+                                color: primary)
+                            : null,
+                        onTap: () => Navigator.pop(context, app),
+                      );
+                    },
+                  ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class CardFormPage extends StatefulWidget {
+  const CardFormPage({required this.store, this.original, super.key});
+
+  final HuanriStore store;
+  final StudyCard? original;
+
+  @override
+  State<CardFormPage> createState() => _CardFormPageState();
+}
+
+class _CardFormPageState extends State<CardFormPage> {
+  final GlobalKey<FormState> formKey = GlobalKey<FormState>();
+  late StudyCardType type;
+  late TextEditingController frontController;
+  late TextEditingController backController;
+  late TextEditingController tagController;
+
+  @override
+  void initState() {
+    super.initState();
+    type = widget.original?.type ?? StudyCardType.flip;
+    frontController = TextEditingController(text: widget.original?.front ?? '');
+    backController = TextEditingController(text: widget.original?.back ?? '');
+    tagController = TextEditingController(text: widget.original?.tag ?? '');
+  }
+
+  @override
+  void dispose() {
+    frontController.dispose();
+    backController.dispose();
+    tagController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!(formKey.currentState?.validate() ?? false)) return;
+    final StudyCard updated = StudyCard(
+      id: widget.original?.id ?? widget.store.nextId(),
+      type: type,
+      front: frontController.text.trim(),
+      back: type == StudyCardType.flip ? backController.text.trim() : '',
+      tag: tagController.text.trim(),
+    );
+    await widget.store.saveCard(widget.original, updated);
+    if (!mounted) return;
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.original == null ? '新建卡片' : '编辑卡片',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        leading: IconButton(
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: () => Navigator.pop(context)),
+        actions: <Widget>[
+          TextButton(onPressed: _save, child: const Text('保存'))
+        ],
+      ),
+      body: Form(
+        key: formKey,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+          children: <Widget>[
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: SegmentedButton<StudyCardType>(
+                  segments: const <ButtonSegment<StudyCardType>>[
+                    ButtonSegment<StudyCardType>(
+                        value: StudyCardType.flip, label: Text('翻转卡')),
+                    ButtonSegment<StudyCardType>(
+                        value: StudyCardType.knowledge, label: Text('知识点')),
+                    ButtonSegment<StudyCardType>(
+                        value: StudyCardType.task, label: Text('轻任务')),
+                  ],
+                  selected: <StudyCardType>{type},
+                  showSelectedIcon: false,
+                  onSelectionChanged: (Set<StudyCardType> values) =>
+                      setState(() => type = values.first),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            FormSection(
+              title: type == StudyCardType.flip
+                  ? '正面（问题/单词）'
+                  : type == StudyCardType.knowledge
+                      ? '知识点内容'
+                      : '任务短句',
+              child: TextFormField(
+                controller: frontController,
+                minLines: 3,
+                maxLines: 6,
+                decoration: InputDecoration(
+                    hintText: type == StudyCardType.flip
+                        ? '例如：abandon'
+                        : type == StudyCardType.knowledge
+                            ? '写下想记住的知识点'
+                            : '例如：起来活动一下'),
+                validator: (String? value) =>
+                    value == null || value.trim().isEmpty ? '请填写卡片内容' : null,
+              ),
+            ),
+            if (type == StudyCardType.flip)
+              FormSection(
+                title: '背面（答案/释义）',
+                child: TextFormField(
+                    controller: backController,
+                    minLines: 3,
+                    maxLines: 6,
+                    decoration: const InputDecoration(hintText: '例如：v. 放弃；抛弃'),
+                    validator: (String? value) =>
+                        value == null || value.trim().isEmpty
+                            ? '请填写答案或释义'
+                            : null),
+              ),
+            FormSection(
+              title: '标签（可选）',
+              child: TextFormField(
+                  controller: tagController,
+                  decoration: const InputDecoration(hintText: '例如：四级词汇')),
+            ),
+            const SizedBox(height: 4),
+            SizedBox(
+                height: 50,
+                child:
+                    FilledButton(onPressed: _save, child: const Text('保存卡片'))),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class BatchImportPage extends StatefulWidget {
+  const BatchImportPage({required this.store, super.key});
+
+  final HuanriStore store;
+
+  @override
+  State<BatchImportPage> createState() => _BatchImportPageState();
+}
+
+class _BatchImportPageState extends State<BatchImportPage> {
+  final TextEditingController textController = TextEditingController();
+  final TextEditingController tagController = TextEditingController();
+  StudyCardType type = StudyCardType.flip;
+  List<StudyCard> previewCards = <StudyCard>[];
+  String? parseError;
+
+  @override
+  void dispose() {
+    textController.dispose();
+    tagController.dispose();
+    super.dispose();
+  }
+
+  void _parseInput(String value) {
+    final List<String> entries = switch (type) {
+      StudyCardType.flip => value
+          .split(RegExp(r'\r?\n'))
+          .where((String line) => line.trim().isNotEmpty)
+          .toList(growable: false),
+      StudyCardType.knowledge => value.trim().isEmpty
+          ? <String>[]
+          : value.trim().split(RegExp(r'\r?\n[ \t]*\r?\n')),
+      StudyCardType.task => value
+          .split(RegExp(r'\r?\n'))
+          .where((String line) => line.trim().isNotEmpty)
+          .toList(growable: false),
+    };
+    final List<StudyCard> parsed = <StudyCard>[];
+    for (int index = 0; index < entries.length; index++) {
+      final String entry = entries[index].trim();
+      if (type == StudyCardType.flip) {
+        int separator = entry.indexOf('|');
+        if (separator < 0) separator = entry.indexOf('\t');
+        if (separator < 0) {
+          setState(() {
+            previewCards = <StudyCard>[];
+            parseError = '第 ${index + 1} 行缺少“|”或 Tab 分隔符';
+          });
+          return;
+        }
+        final String front = entry.substring(0, separator).trim();
+        final String back = entry.substring(separator + 1).trim();
+        if (front.isEmpty || back.isEmpty) {
+          setState(() {
+            previewCards = <StudyCard>[];
+            parseError = '第 ${index + 1} 行的正面和背面都不能为空';
+          });
+          return;
+        }
+        parsed.add(StudyCard(
+            id: -1,
+            type: type,
+            front: front,
+            back: back,
+            tag: tagController.text.trim()));
+      } else {
+        parsed.add(StudyCard(
+            id: -1, type: type, front: entry, tag: tagController.text.trim()));
+      }
+    }
+    setState(() {
+      previewCards = parsed;
+      parseError = null;
+    });
+  }
+
+  Future<void> _importCards() async {
+    if (previewCards.isEmpty || parseError != null) {
+      showInfo(context, '没有可导入的卡片', parseError ?? '先粘贴符合格式的卡片内容。');
+      return;
+    }
+    final List<StudyCard> cards = previewCards
+        .map<StudyCard>((StudyCard card) => StudyCard(
+              id: widget.store.nextId(),
+              type: card.type,
+              front: card.front,
+              back: card.back,
+              tag: card.tag,
+            ))
+        .toList(growable: false);
+    await widget.store.saveCards(cards);
+    if (!mounted) return;
+    Navigator.pop(context);
+  }
+
+  String get formatHint => switch (type) {
+        StudyCardType.flip => '每行一张翻转卡，使用“|”分隔正面和背面。也可以用 Tab 分隔。',
+        StudyCardType.knowledge => '每段内容作为一张知识点卡，段落之间空一行。',
+        StudyCardType.task => '每行一句轻任务。',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('批量导入',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        leading: IconButton(
+            icon: const Icon(Icons.arrow_back_rounded),
+            onPressed: () => Navigator.pop(context)),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => showInfo(context, '导入格式', formatHint),
+              child: const Text('格式说明'))
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        children: <Widget>[
+          FormSection(
+            title: '卡片形态',
+            child: SegmentedButton<StudyCardType>(
+              segments: const <ButtonSegment<StudyCardType>>[
+                ButtonSegment<StudyCardType>(
+                    value: StudyCardType.flip, label: Text('翻转卡')),
+                ButtonSegment<StudyCardType>(
+                    value: StudyCardType.knowledge, label: Text('知识点')),
+                ButtonSegment<StudyCardType>(
+                    value: StudyCardType.task, label: Text('轻任务')),
+              ],
+              selected: <StudyCardType>{type},
+              showSelectedIcon: false,
+              onSelectionChanged: (Set<StudyCardType> values) {
+                setState(() => type = values.first);
+                _parseInput(textController.text);
+              },
+            ),
+          ),
+          FormSection(
+            title: '粘贴文本内容',
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(formatHint,
+                      style: const TextStyle(
+                          fontSize: 12, height: 1.5, color: muted)),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: textController,
+                    minLines: 8,
+                    maxLines: 14,
+                    onChanged: _parseInput,
+                    decoration: const InputDecoration(hintText: '在这里粘贴卡片内容'),
+                  ),
+                ]),
+          ),
+          FormSection(
+            title: '标签（可选）',
+            child: TextField(
+                controller: tagController,
+                onChanged: (String value) => _parseInput(textController.text),
+                decoration: const InputDecoration(hintText: '例如：四级词汇')),
+          ),
+          FormSection(
+            title: '导入预览',
+            child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(parseError ?? '可导入 ${previewCards.length} 张卡片',
+                      style: TextStyle(
+                          fontSize: 13,
+                          color: parseError == null
+                              ? muted
+                              : const Color(0xFF9A5743))),
+                  if (previewCards.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 10),
+                    Text(previewCards.first.front,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: ink)),
+                    if (previewCards.first.back.isNotEmpty)
+                      Text(previewCards.first.back,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, color: muted)),
+                  ],
+                ]),
+          ),
+          SizedBox(
+              height: 50,
+              child: FilledButton(
+                  onPressed: previewCards.isEmpty || parseError != null
+                      ? null
+                      : _importCards,
+                  child: Text('确认导入 ${previewCards.length} 张卡片'))),
+        ],
+      ),
+    );
+  }
+}
+
+class ReminderDialog extends StatefulWidget {
+  const ReminderDialog(
+      {required this.store,
+      required this.card,
+      this.countTowardStats = false,
+      super.key});
+
+  final HuanriStore store;
+  final StudyCard card;
+  final bool countTowardStats;
+
+  @override
+  State<ReminderDialog> createState() => _ReminderDialogState();
+}
+
+class _ReminderDialogState extends State<ReminderDialog> {
+  bool showingAnswer = false;
+  bool completed = false;
+
+  Future<void> _finish() async {
+    if (widget.countTowardStats) await widget.store.markReviewed();
+    if (!mounted) return;
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final StudyCard card = widget.card;
+    final Color panelColor = switch (card.type) {
+      StudyCardType.flip => Colors.white,
+      StudyCardType.knowledge => const Color(0xFFEFF6F5),
+      StudyCardType.task => const Color(0xFFFFF5EC),
+    };
+    final IconData typeIcon = switch (card.type) {
+      StudyCardType.flip => Icons.flip_rounded,
+      StudyCardType.knowledge => Icons.lightbulb_outline_rounded,
+      StudyCardType.task => Icons.checklist_rounded,
+    };
+
+    return Dialog.fullscreen(
+      child: SafeArea(
+        child: Column(children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+            child: Row(children: <Widget>[
+              Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                      color: softTeal, borderRadius: BorderRadius.circular(8)),
+                  child: const Icon(Icons.wb_sunny_rounded,
+                      size: 15, color: primary)),
+              const SizedBox(width: 9),
+              const Text('学习提醒', style: TextStyle(fontSize: 13, color: muted)),
+              const Spacer(),
+              Icon(typeIcon, size: 18, color: primary),
+              const SizedBox(width: 6),
+              Pill(label: card.typeLabel),
+            ]),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(26),
+                decoration: BoxDecoration(
+                  color: panelColor,
+                  borderRadius: BorderRadius.circular(28),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: card.type == StudyCardType.knowledge
+                      ? CrossAxisAlignment.start
+                      : CrossAxisAlignment.center,
+                  children: <Widget>[
+                    if (card.type == StudyCardType.knowledge) ...<Widget>[
+                      Text(card.tag.isEmpty ? '知识点' : card.tag,
+                          style: const TextStyle(
+                              color: primary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 16),
+                    ],
+                    if (card.type == StudyCardType.flip)
+                      Expanded(
+                        child: Center(
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 420),
+                            transitionBuilder:
+                                (Widget child, Animation<double> animation) {
+                              return AnimatedBuilder(
+                                animation: animation,
+                                child: child,
+                                builder: (BuildContext context, Widget? child) {
+                                  final double angle =
+                                      (1 - animation.value) * math.pi / 2;
+                                  return Transform(
+                                    alignment: Alignment.center,
+                                    transform: Matrix4.identity()
+                                      ..setEntry(3, 2, 0.001)
+                                      ..rotateY(angle),
+                                    child: child,
+                                  );
+                                },
+                              );
+                            },
+                            child: Text(
+                              showingAnswer ? card.back : card.front,
+                              key: ValueKey<bool>(showingAnswer),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: showingAnswer ? 21 : 30,
+                                height: 1.5,
+                                fontWeight: FontWeight.w600,
+                                color: ink,
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    else ...<Widget>[
+                      if (card.type == StudyCardType.task)
+                        Icon(
+                          completed
+                              ? Icons.check_circle_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                          size: 62,
+                          color: completed ? primary : brand,
+                        ),
+                      if (card.type == StudyCardType.task)
+                        const SizedBox(height: 22),
+                      Text(card.front,
+                          textAlign: card.type == StudyCardType.task
+                              ? TextAlign.center
+                              : TextAlign.left,
+                          style: TextStyle(
+                              fontSize:
+                                  card.type == StudyCardType.task ? 25 : 21,
+                              height: 1.6,
+                              fontWeight: FontWeight.w500,
+                              color: ink)),
+                    ],
+                    if (card.type == StudyCardType.flip)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 14),
+                        child: Text(showingAnswer ? '想一想：这张卡你记住了吗？' : '点击查看答案',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 13, color: muted)),
+                      ),
+                    if (card.type == StudyCardType.knowledge)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 20),
+                        child: Text('读完后，试着回想一个重点',
+                            style: TextStyle(fontSize: 13, color: muted)),
+                      ),
+                    if (card.type == StudyCardType.task)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 18),
+                        child: Text('做完这件小事后，点下方完成',
+                            style: TextStyle(fontSize: 13, color: muted)),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
+            child: Row(children: <Widget>[
+              if (card.type == StudyCardType.flip && showingAnswer) ...<Widget>[
+                Expanded(
+                    child: OutlinedButton(
+                        onPressed: _finish, child: const Text('没记住'))),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: FilledButton(
+                        onPressed: _finish, child: const Text('记住了'))),
+              ] else ...<Widget>[
+                Expanded(
+                  child: FilledButton(
+                    onPressed: card.type == StudyCardType.flip
+                        ? () => setState(() => showingAnswer = true)
+                        : card.type == StudyCardType.task && !completed
+                            ? () => setState(() => completed = true)
+                            : _finish,
+                    child: Text(card.type == StudyCardType.flip
+                        ? '查看答案'
+                        : card.type == StudyCardType.task
+                            ? completed
+                                ? '完成'
+                                : '完成了'
+                            : '已掌握'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                    onPressed: _finish,
+                    child: const Text('跳过', style: TextStyle(color: muted))),
+              ],
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+Future<void> showReminderPreview(BuildContext context, HuanriStore store,
+    {StudyCard? card}) async {
+  final StudyCard selected = card ??
+      StudyCard(
+          id: -1,
+          type: StudyCardType.flip,
+          front: '先添加一张学习卡片',
+          back: '卡片会显示在这里');
+  await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.20),
+      builder: (BuildContext context) =>
+          ReminderDialog(store: store, card: selected));
+}
+
+Future<int?> showNumberPicker(
+    BuildContext context, String title, int initialValue) async {
+  final TextEditingController controller =
+      TextEditingController(text: '$initialValue');
+  final int? result = await showDialog<int>(
+    context: context,
+    builder: (BuildContext context) => AlertDialog(
+      title: Text(title),
+      content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+          decoration: const InputDecoration(suffixText: '分钟 / 秒')),
+      actions: <Widget>[
+        TextButton(
+            onPressed: () => Navigator.pop(context), child: const Text('取消')),
+        FilledButton(
+            onPressed: () {
+              final int? value = int.tryParse(controller.text.trim());
+              if (value != null && value > 0) Navigator.pop(context, value);
+            },
+            child: const Text('确定')),
+      ],
+    ),
+  );
+  controller.dispose();
+  return result;
+}
+
+void showInfo(BuildContext context, String title, String message) {
+  showDialog<void>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+              title: Text(title),
+              content: Text(message),
+              actions: <Widget>[
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('知道了'))
+              ]));
+}
+
+Future<void> showCardActions(
+    BuildContext context, HuanriStore store, StudyCard card) async {
+  final bool? remove = await showModalBottomSheet<bool>(
+    context: context,
+    builder: (BuildContext context) => SafeArea(
+        child: ListTile(
+            leading: const Icon(Icons.delete_outline_rounded,
+                color: Color(0xFF9A5743)),
+            title: const Text('删除卡片'),
+            onTap: () => Navigator.pop(context, true))),
+  );
+  if (remove == true) await store.removeCard(card);
+}
+
+class FormSection extends StatelessWidget {
+  const FormSection({required this.title, required this.child, super.key});
+
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(title,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w600, color: ink)),
+                const SizedBox(height: 12),
+                child
+              ]),
+        ),
+      ),
+    );
+  }
+}
+
+class ChoiceTile extends StatelessWidget {
+  const ChoiceTile(
+      {required this.title,
+      required this.subtitle,
+      required this.selected,
+      required this.onTap,
+      super.key});
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+            color: selected ? softTeal : const Color(0xFFF8F8F8),
+            borderRadius: BorderRadius.circular(12),
+            border:
+                Border.all(color: selected ? brand : const Color(0xFFF0F0F0))),
+        child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(children: <Widget>[
+                Expanded(
+                    child: Text(title,
+                        style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: ink))),
+                Icon(
+                    selected
+                        ? Icons.check_circle_rounded
+                        : Icons.circle_outlined,
+                    size: 17,
+                    color: selected ? primary : muted)
+              ]),
+              const SizedBox(height: 6),
+              Text(subtitle,
+                  style:
+                      const TextStyle(fontSize: 11, height: 1.4, color: muted)),
+            ]),
+      ),
+    );
+  }
+}
+
+class SelectRow extends StatelessWidget {
+  const SelectRow(
+      {required this.title,
+      required this.subtitle,
+      required this.selected,
+      required this.onTap,
+      this.onSelected,
+      super.key});
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback? onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () {
+        onSelected?.call();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        child: Row(children: <Widget>[
+          Icon(
+              selected
+                  ? Icons.radio_button_checked_rounded
+                  : Icons.radio_button_off_rounded,
+              size: 20,
+              color: selected ? primary : muted),
+          const SizedBox(width: 10),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                Text(title,
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w500, color: ink)),
+                const SizedBox(height: 3),
+                Text(subtitle,
+                    style: const TextStyle(fontSize: 11, color: muted))
+              ])),
+          if (title != '从卡片库随机抽取')
+            const Icon(Icons.chevron_right_rounded, size: 18, color: muted),
+        ]),
+      ),
+    );
+  }
+}
+
+class InstalledApplicationIcon extends StatefulWidget {
+  const InstalledApplicationIcon({
+    required this.packageName,
+    required this.fallbackIcon,
+    super.key,
+  });
+
+  final String packageName;
+  final IconData fallbackIcon;
+
+  @override
+  State<InstalledApplicationIcon> createState() =>
+      _InstalledApplicationIconState();
+}
+
+class _InstalledApplicationIconState extends State<InstalledApplicationIcon> {
+  late Future<Uint8List> iconFuture;
+  final AndroidBridge bridge = AndroidBridge();
+
+  @override
+  void initState() {
+    super.initState();
+    iconFuture = bridge.getAppIcon(widget.packageName);
+  }
+
+  @override
+  void didUpdateWidget(covariant InstalledApplicationIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.packageName != widget.packageName) {
+      iconFuture = bridge.getAppIcon(widget.packageName);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List>(
+      future: iconFuture,
+      builder: (BuildContext context, AsyncSnapshot<Uint8List> snapshot) {
+        if (!snapshot.hasData) return AppIcon(icon: widget.fallbackIcon);
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.memory(
+            snapshot.data!,
+            width: 42,
+            height: 42,
+            fit: BoxFit.cover,
+            errorBuilder:
+                (BuildContext context, Object error, StackTrace? stackTrace) =>
+                    AppIcon(icon: widget.fallbackIcon),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class AppIcon extends StatelessWidget {
+  const AppIcon({required this.icon, super.key});
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+        width: 42,
+        height: 42,
+        decoration: BoxDecoration(
+            color: softTeal, borderRadius: BorderRadius.circular(12)),
+        child: Icon(icon, size: 22, color: primary));
+  }
+}
+
+class Pill extends StatelessWidget {
+  const Pill({required this.label, super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+            color: softTeal, borderRadius: BorderRadius.circular(999)),
+        child: Text(label,
+            style: const TextStyle(
+                fontSize: 11, color: primary, fontWeight: FontWeight.w500)));
+  }
+}
+
+class EmptyState extends StatelessWidget {
+  const EmptyState(
+      {required this.icon,
+      required this.title,
+      required this.subtitle,
+      required this.actionLabel,
+      required this.onPressed,
+      super.key});
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+        child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+              Container(
+                  width: 72,
+                  height: 72,
+                  decoration: const BoxDecoration(
+                      color: softTeal, shape: BoxShape.circle),
+                  child: Icon(icon, size: 32, color: primary)),
+              const SizedBox(height: 18),
+              Text(title,
+                  style: const TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.w600, color: ink)),
+              const SizedBox(height: 8),
+              Text(subtitle,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 13, color: muted)),
+              const SizedBox(height: 20),
+              FilledButton(onPressed: onPressed, child: Text(actionLabel)),
+            ])));
+  }
+}
+
+class SectionTitle extends StatelessWidget {
+  const SectionTitle(this.title, {super.key});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Text(title,
+      style: const TextStyle(
+          fontSize: 14, fontWeight: FontWeight.w600, color: ink));
+}
+
+class PermissionRow extends StatelessWidget {
+  const PermissionRow(
+      {required this.icon,
+      required this.label,
+      required this.enabled,
+      required this.onPressed,
+      this.statusLabel,
+      super.key});
+
+  final IconData icon;
+  final String label;
+  final bool enabled;
+  final String? statusLabel;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: Icon(icon, color: muted),
+      title: Text(label, style: const TextStyle(fontSize: 13, color: ink)),
+      trailing: TextButton(
+        onPressed: enabled ? null : onPressed,
+        child: Text(statusLabel ?? (enabled ? '已开启' : '去开启'),
+            style:
+                TextStyle(color: enabled ? const Color(0xFF1F6346) : primary)),
+      ),
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+    );
+  }
+}

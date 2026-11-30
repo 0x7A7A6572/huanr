@@ -1,0 +1,704 @@
+package com.huanri.huanri
+
+import android.animation.ObjectAnimator
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.CountDownTimer
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.Random
+
+class ReminderMonitorService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var usageStatsManager: UsageStatsManager
+    private lateinit var windowManager: WindowManager
+    private var configJson = ""
+    private var lastEventTimestamp = 0L
+    private var foregroundPackage = ""
+    private var foregroundSince = 0L
+    private var foregroundUsageAtSessionStart = 0L
+    private var usageDateKey = ""
+    private var monitorMode = MODE_USAGE
+    private val accessibilityUsageMs = mutableMapOf<String, Long>()
+    private val firedDurationRules = mutableSetOf<String>()
+    private val lastOpenReminderAt = mutableMapOf<String, Long>()
+    private var scrimView: View? = null
+    private var reminderView: View? = null
+    private var closeTimer: CountDownTimer? = null
+
+    private val monitorTask = object : Runnable {
+        override fun run() {
+            monitorUsage()
+            handler.postDelayed(this, POLL_INTERVAL_MS)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        activeInstance = this
+        isRunning = true
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        createNotificationChannel()
+        startAsForegroundService()
+        val previousConfig = configJson
+        val requestedConfig = intent?.getStringExtra(EXTRA_CONFIG_JSON)
+        if (!requestedConfig.isNullOrBlank()) {
+            configJson = requestedConfig
+            getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(CONFIG_KEY, configJson)
+                .apply()
+        } else if (configJson.isBlank()) {
+            configJson = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                .getString(CONFIG_KEY, "")
+                .orEmpty()
+        }
+        val preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        monitorMode = preferences.getString(MODE_KEY, MODE_USAGE) ?: MODE_USAGE
+        if (configJson.isBlank()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (monitorMode == MODE_ACCESSIBILITY) {
+            restoreAccessibilityUsageState(System.currentTimeMillis())
+        }
+        handler.removeCallbacks(monitorTask)
+        lastEventTimestamp = System.currentTimeMillis()
+        handler.post(monitorTask)
+        if (intent?.action == ACTION_UPDATE && previousConfig.isNotBlank()) {
+            handler.post { handleUpdatedRules(previousConfig) }
+        }
+        return START_STICKY
+    }
+
+    private fun handleUpdatedRules(previousConfig: String) {
+        val previousRules = JSONObject(previousConfig).optJSONArray("rules") ?: JSONArray()
+        val previousById = mutableMapOf<Int, JSONObject>()
+        for (index in 0 until previousRules.length()) {
+            val rule = previousRules.optJSONObject(index) ?: continue
+            previousById[rule.optInt("id")] = rule
+        }
+        val now = System.currentTimeMillis()
+        var hasNewDurationRule = false
+        for (rule in readRules()) {
+            val ruleId = rule.optInt("id")
+            if (previousById[ruleId]?.toString() == rule.toString()) continue
+            firedDurationRules.remove(ruleId.toString())
+            if (rule.optString("packageName") != foregroundPackage) continue
+            when (rule.optString("trigger")) {
+                "onOpen" -> triggerOpenRule(rule, bypassCooldown = true)
+                "afterMinutes" -> hasNewDurationRule = true
+            }
+        }
+        if (hasNewDurationRule && foregroundPackage.isNotBlank()) {
+            handleDurationRules(foregroundPackage, now)
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        handler.removeCallbacks(monitorTask)
+        closeReminder()
+        if (activeInstance === this) activeInstance = null
+        isRunning = false
+        super.onDestroy()
+    }
+
+    private fun startAsForegroundService() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            "学习提醒服务",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "在后台检查已启用的学习提醒规则"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle("换日正在运行")
+            .setContentText("按你的规则准备轻量学习提醒")
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun monitorUsage() {
+        if (!Settings.canDrawOverlays(this)) return
+        val now = System.currentTimeMillis()
+        resetDailyUsageIfNeeded(now)
+        if (monitorMode == MODE_ACCESSIBILITY) {
+            if (foregroundPackage.isNotBlank()) handleDurationRules(foregroundPackage, now)
+            return
+        }
+        val events = usageStatsManager.queryEvents(lastEventTimestamp, now)
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val packageName = event.packageName ?: continue
+            if (isScreenOffEvent(event.eventType)) {
+                foregroundPackage = ""
+                foregroundSince = 0L
+                foregroundUsageAtSessionStart = 0L
+            } else if (isResumedEvent(event.eventType)) {
+                if (packageName != foregroundPackage) {
+                    foregroundPackage = packageName
+                    foregroundSince = event.timeStamp
+                    foregroundUsageAtSessionStart = totalUsageToday(packageName, event.timeStamp)
+                    handleOpenRules(packageName)
+                }
+            }
+            lastEventTimestamp = maxOf(lastEventTimestamp, event.timeStamp + 1L)
+        }
+        lastEventTimestamp = maxOf(lastEventTimestamp, now)
+        if (foregroundPackage.isNotBlank()) handleDurationRules(foregroundPackage, now)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isResumedEvent(type: Int): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            type == UsageEvents.Event.ACTIVITY_RESUMED
+        } else {
+            type == UsageEvents.Event.MOVE_TO_FOREGROUND
+        }
+    }
+
+    private fun isScreenOffEvent(type: Int): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == UsageEvents.Event.SCREEN_NON_INTERACTIVE
+
+    private fun handleOpenRules(packageName: String) {
+        val rule = readRules().firstOrNull {
+            it.optString("packageName") == packageName && it.optString("trigger") == "onOpen"
+        } ?: return
+        triggerOpenRule(rule)
+    }
+
+    private fun triggerOpenRule(rule: JSONObject, bypassCooldown: Boolean = false) {
+        val packageName = rule.optString("packageName")
+        val now = System.currentTimeMillis()
+        val lastTriggeredAt = lastOpenReminderAt[packageName] ?: 0L
+        if (!bypassCooldown && now - lastTriggeredAt < ON_OPEN_COOLDOWN_MS) return
+        if (showReminder(rule)) lastOpenReminderAt[packageName] = now
+    }
+
+    private fun handleDurationRules(packageName: String, now: Long) {
+        val activeSessionStart = maxOf(foregroundSince, dayStartMillis(now))
+        val activeSessionUsage = (now - activeSessionStart).coerceAtLeast(0L)
+        val totalUsageMs = if (monitorMode == MODE_ACCESSIBILITY) {
+            (accessibilityUsageMs[packageName] ?: 0L) + activeSessionUsage
+        } else {
+            foregroundUsageAtSessionStart + activeSessionUsage
+        }
+        val rules = readRules().filter {
+            it.optString("packageName") == packageName && it.optString("trigger") == "afterMinutes"
+        }
+        for (rule in rules) {
+            val ruleId = rule.optInt("id").toString()
+            val requiredMs = rule.optInt("minutes", 30).coerceAtLeast(1) * 60_000L
+            if (totalUsageMs >= requiredMs && firedDurationRules.add(ruleId)) {
+                if (monitorMode == MODE_ACCESSIBILITY) saveAccessibilityUsageState()
+                showReminder(rule)
+                return
+            }
+        }
+    }
+
+    private fun totalUsageToday(packageName: String, timestamp: Long): Long {
+        return usageStatsManager.queryUsageStats(
+            UsageStatsManager.INTERVAL_DAILY,
+            dayStartMillis(timestamp),
+            timestamp,
+        ).firstOrNull { it.packageName == packageName }?.totalTimeInForeground ?: 0L
+    }
+
+    private fun resetDailyUsageIfNeeded(timestamp: Long) {
+        val calendar = Calendar.getInstance().apply { timeInMillis = timestamp }
+        val dateKey = "${calendar.get(Calendar.YEAR)}-${calendar.get(Calendar.DAY_OF_YEAR)}"
+        if (dateKey == usageDateKey) return
+
+        usageDateKey = dateKey
+        firedDurationRules.clear()
+        if (monitorMode == MODE_ACCESSIBILITY) accessibilityUsageMs.clear()
+        if (foregroundPackage.isNotBlank()) {
+            foregroundSince = dayStartMillis(timestamp)
+            foregroundUsageAtSessionStart = 0L
+        }
+        if (monitorMode == MODE_ACCESSIBILITY) saveAccessibilityUsageState()
+    }
+
+    private fun handleAccessibilityForegroundChanged(packageName: String) {
+        if (monitorMode != MODE_ACCESSIBILITY || packageName == foregroundPackage) return
+        val now = System.currentTimeMillis()
+        resetDailyUsageIfNeeded(now)
+        val previousPackage = foregroundPackage
+        if (previousPackage.isNotBlank() && foregroundSince > 0L) {
+            val hasDurationRule = readRules().any {
+                it.optString("packageName") == previousPackage &&
+                    it.optString("trigger") == "afterMinutes"
+            }
+            if (hasDurationRule) {
+                val sessionStart = maxOf(foregroundSince, dayStartMillis(now))
+                val sessionUsage = (now - sessionStart).coerceAtLeast(0L)
+                accessibilityUsageMs[previousPackage] =
+                    (accessibilityUsageMs[previousPackage] ?: 0L) + sessionUsage
+            }
+        }
+        foregroundPackage = packageName
+        foregroundSince = now
+        foregroundUsageAtSessionStart = 0L
+        if (packageName.isNotBlank()) {
+            handleOpenRules(packageName)
+            handleDurationRules(packageName, now)
+        }
+        saveAccessibilityUsageState()
+    }
+
+    private fun restoreAccessibilityUsageState(timestamp: Long) {
+        val preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val dateKey = dateKey(timestamp)
+        usageDateKey = preferences.getString(ACCESSIBILITY_DATE_KEY, "").orEmpty()
+        if (usageDateKey != dateKey) {
+            resetDailyUsageIfNeeded(timestamp)
+            return
+        }
+        val savedUsage = JSONObject(
+            preferences.getString(ACCESSIBILITY_USAGE_KEY, "{}") ?: "{}",
+        )
+        val packageNames = savedUsage.keys()
+        while (packageNames.hasNext()) {
+            val packageName = packageNames.next()
+            accessibilityUsageMs[packageName] = savedUsage.optLong(packageName)
+        }
+        firedDurationRules.addAll(
+            preferences.getStringSet(ACCESSIBILITY_FIRED_RULES_KEY, emptySet()).orEmpty(),
+        )
+    }
+
+    private fun saveAccessibilityUsageState() {
+        if (monitorMode != MODE_ACCESSIBILITY) return
+        val savedUsage = JSONObject()
+        accessibilityUsageMs.forEach { (packageName, durationMs) ->
+            savedUsage.put(packageName, durationMs)
+        }
+        getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(ACCESSIBILITY_DATE_KEY, dateKey(System.currentTimeMillis()))
+            .putString(ACCESSIBILITY_USAGE_KEY, savedUsage.toString())
+            .putStringSet(ACCESSIBILITY_FIRED_RULES_KEY, firedDurationRules.toSet())
+            .apply()
+    }
+
+    private fun dateKey(timestamp: Long): String = Calendar.getInstance().run {
+        timeInMillis = timestamp
+        "${get(Calendar.YEAR)}-${get(Calendar.DAY_OF_YEAR)}"
+    }
+
+    private fun dayStartMillis(timestamp: Long): Long = Calendar.getInstance().run {
+        timeInMillis = timestamp
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+        timeInMillis
+    }
+
+    private fun readRules(): List<JSONObject> {
+        val root = JSONObject(configJson)
+        val source = root.optJSONArray("rules") ?: JSONArray()
+        return List(source.length()) { index -> source.getJSONObject(index) }
+    }
+
+    private fun readCards(): List<JSONObject> {
+        val root = JSONObject(configJson)
+        val source = root.optJSONArray("cards") ?: JSONArray()
+        return List(source.length()) { index -> source.getJSONObject(index) }
+    }
+
+    private fun chooseCard(rule: JSONObject): JSONObject? {
+        val cards = readCards()
+        if (cards.isEmpty()) return null
+        return when (rule.optString("source")) {
+            "fixed" -> cards.firstOrNull { it.optInt("id") == rule.optInt("fixedCardId", -1) }
+            "collection" -> {
+                val collection = rule.optString("collectionName")
+                if (collection == "全部卡片") {
+                    cards.randomOrNull()
+                } else {
+                    val matching = cards.filter {
+                        val tag = it.optString("tag")
+                        tag.isNotBlank() && (collection.contains(tag) || tag.contains(collection))
+                    }
+                    matching.randomOrNull()
+                }
+            }
+            else -> cards.randomOrNull()
+        }
+    }
+
+    private fun showReminder(rule: JSONObject): Boolean {
+        if (reminderView != null) return false
+        val card = chooseCard(rule) ?: return false
+        if (!Settings.canDrawOverlays(this)) return false
+        val root = buildReminderCard(card, rule)
+        val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
+        val scrimParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        val cardParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.CENTER }
+        windowManager.addView(scrim, scrimParams)
+        windowManager.addView(root, cardParams)
+        scrimView = scrim
+        reminderView = root
+        if (rule.optString("closeType") == "automatic") {
+            startAutoClose(rule.optInt("seconds", 15).coerceAtLeast(1))
+        }
+        return true
+    }
+
+    private fun overlayWindowType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    private fun buildReminderCard(card: JSONObject, rule: JSONObject): View {
+        val type = card.optString("type")
+        val front = card.optString("front")
+        val back = card.optString("back")
+        val typeLabel = when (type) {
+            "knowledge" -> "知识点卡"
+            "task" -> "轻任务卡"
+            else -> "翻转卡"
+        }
+        val accent = when (type) {
+            "knowledge" -> 0xFF4F8A8B.toInt()
+            "task" -> 0xFFB8794D.toInt()
+            else -> 0xFF3D7778.toInt()
+        }
+        val panelColor = when (type) {
+            "knowledge" -> 0xFFEFF6F5.toInt()
+            "task" -> 0xFFFFF5EC.toInt()
+            else -> 0xFFFFFFFF.toInt()
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFFF7F7F7.toInt())
+            setPadding(0, dp(28), 0, dp(20))
+        }
+        val topBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(22), dp(12), dp(22), dp(16))
+        }
+        val appMark = TextView(this).apply {
+            text = "☼"
+            gravity = Gravity.CENTER
+            textSize = 14f
+            setTextColor(0xFF276566.toInt())
+            background = roundedBackground(0xFFE8F1F1.toInt(), dp(7).toFloat())
+        }
+        topBar.addView(appMark, LinearLayout.LayoutParams(dp(22), dp(22)))
+        topBar.addView(TextView(this).apply {
+            text = "学习提醒"
+            textSize = 12f
+            setTextColor(0xFF8A8A8A.toInt())
+            setPadding(dp(8), 0, 0, 0)
+        })
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(TextView(this).apply {
+            text = typeLabel
+            textSize = 12f
+            setTextColor(accent)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = roundedBackground(panelColor, dp(20).toFloat(), accent)
+        })
+        container.addView(topBar)
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(22), dp(20), dp(22), dp(18))
+        }
+        val prompt = TextView(this).apply {
+            text = front
+            textSize = when (type) {
+                "knowledge" -> 21f
+                "task" -> 25f
+                else -> 27f
+            }
+            typeface = Typeface.create("sans-serif", if (type == "knowledge") Typeface.NORMAL else Typeface.BOLD)
+            gravity = if (type == "knowledge") Gravity.START else Gravity.CENTER
+            setTextColor(0xFF2D2D2D.toInt())
+            maxLines = if (type == "knowledge") 10 else 6
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            cameraDistance = dp(900).toFloat()
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (type == "knowledge") Gravity.CENTER_VERTICAL else Gravity.CENTER
+            setPadding(dp(24), dp(28), dp(24), dp(28))
+            background = roundedBackground(panelColor, dp(24).toFloat())
+        }
+        val hint = TextView(this).apply {
+            text = when (type) {
+                "knowledge" -> "读完后回想一个重点"
+                "task" -> card.optString("tag").ifBlank { "完成一个轻量小行动" }
+                else -> "点击查看答案"
+            }
+            textSize = 13f
+            setTextColor(0xFF777777.toInt())
+            gravity = if (type == "knowledge") Gravity.START else Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        }
+        if (type == "knowledge") {
+            val tag = TextView(this).apply {
+                text = card.optString("tag").ifBlank { "知识点" }
+                textSize = 13f
+                setTextColor(accent)
+                setPadding(0, 0, 0, dp(14))
+            }
+            panel.addView(tag)
+            panel.addView(prompt, LinearLayout.LayoutParams(-1, -2))
+            if (card.optString("tag").isNotBlank()) panel.addView(hint)
+        } else {
+            panel.addView(prompt, LinearLayout.LayoutParams(-1, -2))
+            if (type == "flip") panel.addView(hint)
+            if (type == "task") {
+                val check = TextView(this).apply {
+                    text = "○"
+                    textSize = 48f
+                    gravity = Gravity.CENTER
+                    setTextColor(accent)
+                    setPadding(0, dp(18), 0, 0)
+                    setOnClickListener {
+                        text = if (text == "○") "✓" else "○"
+                    }
+                }
+                panel.addView(check)
+                panel.addView(hint)
+            }
+        }
+        content.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
+        container.addView(content)
+
+        if (rule.optString("closeType") == "automatic") {
+            val progress = View(this).apply {
+                setBackgroundColor(accent)
+                pivotX = resources.displayMetrics.widthPixels.toFloat()
+            }
+            container.addView(progress, LinearLayout.LayoutParams(-1, dp(2)))
+            progress.post {
+                val duration = rule.optInt("seconds", 15).coerceAtLeast(1) * 1000L
+                ObjectAnimator.ofFloat(progress, View.SCALE_X, 1f, 0f).apply {
+                    this.duration = duration
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            closeReminder()
+                        }
+                    })
+                    start()
+                }
+            }
+        }
+
+        val actionArea = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(22), dp(16), dp(22), dp(12))
+        }
+        val primaryButton = actionButton(
+            when (type) {
+                "task" -> "完成了"
+                "knowledge" -> "已掌握"
+                else -> "查看答案"
+            },
+            filled = true,
+            accent = accent,
+        )
+        actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(52), 1f))
+        val skip = actionButton("跳过", filled = false)
+        skip.setOnClickListener { closeReminder() }
+        val skipParams = LinearLayout.LayoutParams(-2, dp(44)).apply { leftMargin = dp(8) }
+        actionArea.addView(skip, skipParams)
+        container.addView(actionArea)
+
+        if (type == "flip") {
+            primaryButton.setOnClickListener {
+                val turnAway = ObjectAnimator.ofFloat(prompt, View.ROTATION_Y, 0f, 90f).apply {
+                    duration = 180
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            prompt.text = back
+                            prompt.textSize = 22f
+                            hint.text = "回想一下，再做个自评"
+                            val turnBack = ObjectAnimator.ofFloat(prompt, View.ROTATION_Y, -90f, 0f)
+                            turnBack.duration = 180
+                            turnBack.start()
+                            actionArea.removeAllViews()
+                            val remembered = actionButton("记住了", filled = true, accent = accent)
+                            remembered.setOnClickListener { completeReview() }
+                            actionArea.addView(remembered, LinearLayout.LayoutParams(0, dp(52), 1f))
+                            val forgot = actionButton("没记住", filled = false, accent = accent)
+                            forgot.setOnClickListener { completeReview() }
+                            actionArea.addView(forgot, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(10) })
+                        }
+                    })
+                }
+                turnAway.start()
+            }
+        } else {
+            primaryButton.setOnClickListener { completeReview() }
+        }
+        return container
+    }
+
+    private fun actionButton(label: String, filled: Boolean, accent: Int = 0xFF276566.toInt()): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(if (filled) 0xFFFFFFFF.toInt() else accent)
+            background = roundedBackground(
+                if (filled) accent else 0xFFFFFFFF.toInt(),
+                dp(12).toFloat(),
+                if (filled) accent else 0xFFB7CECE.toInt(),
+            )
+        }
+    }
+
+    private fun roundedBackground(color: Int, radius: Float, stroke: Int? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = radius
+            if (stroke != null) setStroke(dp(1), stroke)
+        }
+    }
+
+    private fun startAutoClose(seconds: Int) {
+        closeTimer?.cancel()
+        closeTimer = object : CountDownTimer(seconds * 1000L, 1000L) {
+            override fun onTick(millisUntilFinished: Long) = Unit
+            override fun onFinish() = closeReminder()
+        }.start()
+    }
+
+    private fun completeReview() {
+        sendBroadcast(Intent(ACTION_REVIEWED).setPackage(packageName))
+        closeReminder()
+    }
+
+    private fun closeReminder() {
+        closeTimer?.cancel()
+        closeTimer = null
+        val card = reminderView
+        reminderView = null
+        if (card != null && card.isAttachedToWindow) windowManager.removeView(card)
+        val scrim = scrimView
+        scrimView = null
+        if (scrim != null && scrim.isAttachedToWindow) windowManager.removeView(scrim)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        const val ACTION_START = "cn.huanri.app.action.START_MONITOR"
+        const val ACTION_UPDATE = "cn.huanri.app.action.UPDATE_MONITOR"
+        const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
+        const val EXTRA_CONFIG_JSON = "configJson"
+        private const val NOTIFICATION_CHANNEL_ID = "huanri_reminders"
+        private const val NOTIFICATION_ID = 1001
+        const val PREFERENCES_NAME = "huanri_monitor"
+        const val ENABLED_KEY = "enabled"
+        const val MODE_KEY = "mode"
+        const val MODE_USAGE = "usage"
+        const val MODE_ACCESSIBILITY = "accessibility"
+        private const val CONFIG_KEY = "config"
+        private const val ACCESSIBILITY_DATE_KEY = "accessibilityUsageDate"
+        private const val ACCESSIBILITY_USAGE_KEY = "accessibilityUsage"
+        private const val ACCESSIBILITY_FIRED_RULES_KEY = "accessibilityFiredRules"
+        private const val POLL_INTERVAL_MS = 2500L
+        private const val ON_OPEN_COOLDOWN_MS = 60_000L
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        private var activeInstance: ReminderMonitorService? = null
+
+        fun onAccessibilityForegroundChanged(packageName: String) {
+            val service = activeInstance ?: return
+            service.handler.post {
+                service.handleAccessibilityForegroundChanged(packageName)
+            }
+        }
+
+        fun onAccessibilityServiceDisconnected() {
+            val service = activeInstance ?: return
+            service.handler.post {
+                service.handleAccessibilityForegroundChanged("")
+            }
+        }
+    }
+}
