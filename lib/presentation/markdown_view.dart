@@ -154,31 +154,44 @@ class _MarkdownFieldState extends State<MarkdownField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(children: <Widget>[
-          Expanded(
-            child: TextButton.icon(
+        SizedBox(
+          height: 40,
+          child: Row(children: <Widget>[
+            TextButton.icon(
               onPressed: () => setState(() => previewing = !previewing),
               icon: Icon(
-                  previewing
-                      ? Icons.edit_outlined
-                      : Icons.visibility_outlined,
+                  previewing ? Icons.edit_outlined : Icons.visibility_outlined,
                   size: 16),
               label: Text(previewing ? '编辑' : '预览'),
               style: TextButton.styleFrom(
                   foregroundColor: brand,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                   minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   textStyle: const TextStyle(fontSize: 12)),
             ),
-          ),
-          _toolButton(Icons.format_bold_rounded, () => _wrap('**', '**', '加粗')),
-          _toolButton(Icons.format_italic_rounded, () => _wrap('*', '*', '斜体')),
-          _toolButton(Icons.title_rounded, () => _insertLine('## ')),
-          _toolButton(Icons.format_list_bulleted_rounded, () => _insertLine('- ')),
-          _toolButton(Icons.code_rounded, () => _wrap('`', '`', '代码')),
-          _toolButton(Icons.link_rounded, () => _wrap('[', '](https://)', '链接文字')),
-          _toolButton(Icons.image_outlined, () => _wrap('![', '](https://)', '图片描述')),
-        ]),
+            const SizedBox(width: 2),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: <Widget>[
+                  _toolButton(Icons.format_bold_rounded,
+                      () => _wrap('**', '**', '加粗')),
+                  _toolButton(Icons.format_italic_rounded,
+                      () => _wrap('*', '*', '斜体')),
+                  _toolButton(Icons.title_rounded, () => _insertLine('## ')),
+                  _toolButton(Icons.format_list_bulleted_rounded,
+                      () => _insertLine('- ')),
+                  _toolButton(Icons.code_rounded, () => _wrap('`', '`', '代码')),
+                  _toolButton(Icons.link_rounded,
+                      () => _wrap('[', '](https://)', '链接文字')),
+                  _toolButton(Icons.image_outlined,
+                      () => _wrap('![', '](https://)', '图片描述')),
+                ]),
+              ),
+            ),
+          ]),
+        ),
         const SizedBox(height: 2),
         if (previewing)
           Container(
@@ -195,22 +208,41 @@ class _MarkdownFieldState extends State<MarkdownField> {
                 : MarkdownView(text, fontSize: 14),
           )
         else
-          TextFormField(
-            controller: widget.controller,
-            minLines: widget.minLines,
-            maxLines: widget.minLines + 6,
-            onChanged: (_) => setState(() {}),
-            style: const TextStyle(fontSize: 14, height: 1.5),
-            decoration: InputDecoration(
-              hintText: widget.hintText,
-              hintStyle: const TextStyle(fontSize: 13, color: muted),
+          Container(
+            height: 168,
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF7F8FA),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE3E8F0)),
             ),
-            validator: widget.required
-                ? (String? value) =>
-                    value == null || value.trim().isEmpty
-                        ? widget.requiredMessage
-                        : null
-                : null,
+            child: TextFormField(
+              controller: widget.controller,
+              // expands 需要 minLines/maxLines 都为 null，父级需固定高度
+              minLines: null,
+              maxLines: null,
+              expands: true,
+              textAlignVertical: TextAlignVertical.top,
+              onChanged: (_) => setState(() {}),
+              style: const TextStyle(fontSize: 14, height: 1.5, color: ink),
+              decoration: InputDecoration(
+                hintText: widget.hintText,
+                hintStyle: const TextStyle(fontSize: 13, color: muted),
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.zero,
+              ),
+              validator: widget.required
+                  ? (String? value) =>
+                      value == null || value.trim().isEmpty
+                          ? widget.requiredMessage
+                          : null
+                  : null,
+            ),
           ),
       ],
     );
