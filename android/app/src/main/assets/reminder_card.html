@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<style>
+  :root {
+    --ink: #17262A;
+    --muted: #4A6572;
+    --brand: #3D8E86;
+    --soft: #E8EEFB;
+    --code: #F3F6F9;
+  }
+  * { -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent; overflow: hidden;
+  }
+  #wrap {
+    box-sizing: border-box;
+    width: 100%; min-height: 100%;
+    display: flex; flex-direction: column; justify-content: center;
+    padding: 22px 24px;
+    font-family: "WorkSans", "Roboto", -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: __FONT_SIZE__px;
+    line-height: 1.62;
+    color: var(--ink);
+    word-break: break-word;
+    text-align: __ALIGN__;
+  }
+  #wrap.start { text-align: left; }
+  h1 { font-size: 1.45em; margin: 0 0 0.5em; }
+  h2 { font-size: 1.28em; margin: 0 0 0.5em; }
+  h3 { font-size: 1.12em; margin: 0 0 0.45em; }
+  h4, h5, h6 { font-size: 1em; margin: 0 0 0.4em; }
+  p { margin: 0 0 0.62em; }
+  p:last-child { margin-bottom: 0; }
+  ul, ol { margin: 0 0 0.62em; padding-left: 1.15em; text-align: left; }
+  li { margin: 0.16em 0; }
+  strong { font-weight: 700; }
+  em { font-style: italic; }
+  del { opacity: .65; }
+  a { color: var(--brand); text-decoration: underline; }
+  code {
+    font-family: Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    background: var(--code);
+    border-radius: 5px;
+    padding: 1px 5px;
+  }
+  pre {
+    background: var(--code);
+    border-radius: 10px;
+    padding: 10px 12px;
+    overflow-x: auto;
+    text-align: left;
+    margin: 0 0 0.62em;
+  }
+  pre code { background: transparent; padding: 0; }
+  blockquote {
+    margin: 0 0 0.62em;
+    padding: 8px 12px;
+    background: var(--soft);
+    border-radius: 8px;
+    color: var(--muted);
+    text-align: left;
+  }
+  hr { border: none; border-top: 1px solid #E3E8F0; margin: 0.7em 0; }
+  img {
+    max-width: 100%;
+    height: auto;
+    border-radius: 12px;
+    display: block;
+    margin: 8px auto;
+  }
+  table { border-collapse: collapse; width: 100%; margin: 0 0 0.62em; font-size: 0.95em; }
+  th, td { border: 1px solid #E3E8F0; padding: 6px 8px; text-align: left; }
+  th { background: var(--code); }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 14px; text-align: center; }
+</style>
+</head>
+<body>
+  <div id="wrap" class="__ALIGN_CLASS__"><div id="content"></div></div>
+  <script>
+    function esc(s) {
+      return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    function inline(s) {
+      // 行内语法：图片、链接、代码、粗体、斜体、删除线
+      s = esc(s);
+      s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
+        function (_, alt, src) {
+          return '<img src="' + src + '" alt="' + alt + '">';
+        });
+      s = s.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g,
+        function (_, text, href) {
+          return '<a href="' + href + '">' + text + '</a>';
+        });
+      s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+      s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+      s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+      return s;
+    }
+    function md(text) {
+      var lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+      var out = [];
+      var i = 0;
+      while (i < lines.length) {
+        var line = lines[i];
+        var t = line.trim();
+        if (t === '') { i++; continue; }
+        // 代码块
+        if (/^```/.test(t)) {
+          i++;
+          var buf = [];
+          while (i < lines.length && !/^```/.test(lines[i].trim())) {
+            buf.push(esc(lines[i]));
+            i++;
+          }
+          i++;
+          out.push('<pre><code>' + buf.join('\n') + '</code></pre>');
+          continue;
+        }
+        // 标题
+        var h = /^(#{1,6})\s+(.*)$/.exec(t);
+        if (h) {
+          var lv = h[1].length;
+          out.push('<h' + lv + '>' + inline(h[2]) + '</h' + lv + '>');
+          i++;
+          continue;
+        }
+        // 分隔线
+        if (/^([-*_]\s*){3,}$/.test(t)) { out.push('<hr>'); i++; continue; }
+        // 引用
+        if (/^>\s?/.test(t)) {
+          var q = [];
+          while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+            q.push(inline(lines[i].trim().replace(/^>\s?/, '')));
+            i++;
+          }
+          out.push('<blockquote>' + q.join('<br>') + '</blockquote>');
+          continue;
+        }
+        // 列表
+        if (/^([-*+]|\d+\.)\s+/.test(t)) {
+          var ordered = /^\d+\.\s+/.test(t);
+          var items = [];
+          while (i < lines.length && /^([-*+]|\d+\.)\s+/.test(lines[i].trim())) {
+            items.push('<li>' + inline(lines[i].trim().replace(/^([-*+]|\d+\.)\s+/, '')) + '</li>');
+            i++;
+          }
+          out.push('<' + (ordered ? 'ol' : 'ul') + '>' + items.join('') + '</' + (ordered ? 'ol' : 'ul') + '>');
+          continue;
+        }
+        // 段落：合并连续普通行
+        var para = [inline(t)];
+        i++;
+        while (i < lines.length) {
+          var nt = lines[i].trim();
+          if (nt === '' || /^(#{1,6}\s|```|>\s?|([-*+]|\d+\.)\s+|([-*_]\s*){3,}$)/.test(nt)) break;
+          para.push(inline(nt));
+          i++;
+        }
+        out.push('<p>' + para.join('<br>') + '</p>');
+      }
+      return out.join('');
+    }
+    window.renderCard = function (text, hint) {
+      var html = text && String(text).trim() ? md(text) : '';
+      document.getElementById('content').innerHTML = html;
+      if (hint) {
+        var d = document.createElement('div');
+        d.className = 'hint';
+        d.textContent = hint;
+        document.getElementById('content').appendChild(d);
+      }
+    };
+    window.renderCard(__CONTENT__, __HINT__);
+    document.addEventListener('click', function () {
+      if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
+    });
+  </script>
+</body>
+</html>

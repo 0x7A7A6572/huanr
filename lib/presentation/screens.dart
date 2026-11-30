@@ -1801,7 +1801,14 @@ class _CardFormPageState extends State<CardFormPage> {
   }
 
   Future<void> _save() async {
-    if (!(formKey.currentState?.validate() ?? false)) return;
+    if (frontController.text.trim().isEmpty) {
+      showInfo(context, '内容不能为空', '请先填写卡片正面内容。');
+      return;
+    }
+    if (type == StudyCardType.flip && backController.text.trim().isEmpty) {
+      showInfo(context, '答案不能为空', '翻转卡需要填写背面答案。');
+      return;
+    }
     final StudyCard updated = StudyCard(
       id: widget.original?.id ?? widget.store.nextId(),
       type: type,

@@ -114,8 +114,26 @@ class MarkdownField extends StatefulWidget {
 
 class _MarkdownFieldState extends State<MarkdownField> {
   bool previewing = false;
+  final FocusNode focusNode = FocusNode();
 
   String get text => widget.controller.text;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTextChanged);
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    if (mounted) setState(() {});
+  }
 
   /// 在光标位置包裹/插入 Markdown 语法。
   void _wrap(String before, String after, [String placeholder = '']) {
@@ -216,25 +234,35 @@ class _MarkdownFieldState extends State<MarkdownField> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFE3E8F0)),
             ),
+            // 用 EditableText（无任何 Material 装饰），彻底避免主题的
+            // InputDecorator 边框/填充混进来；hint 自己画在底层。
             child: SingleChildScrollView(
-              child: TextFormField(
-                controller: widget.controller,
-                minLines: 1,
-                maxLines: null,
-                keyboardType: TextInputType.multiline,
-                onChanged: (_) => setState(() {}),
-                style: const TextStyle(fontSize: 14, height: 1.5, color: ink),
-                // collapsed：彻底去掉 Material 的填充/边框装饰，避免灰块遮挡文字
-                decoration: InputDecoration.collapsed(
-                  hintText: widget.hintText,
-                  hintStyle: const TextStyle(fontSize: 13, color: muted),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => focusNode.requestFocus(),
+                child: Stack(
+                  children: <Widget>[
+                    if (text.isEmpty)
+                      Text(
+                        widget.hintText,
+                        style: const TextStyle(
+                            fontSize: 13, height: 1.5, color: muted),
+                      ),
+                    EditableText(
+                      controller: widget.controller,
+                      focusNode: focusNode,
+                      style:
+                          const TextStyle(fontSize: 14, height: 1.5, color: ink),
+                      cursorColor: primary,
+                      backgroundCursorColor: const Color(0xFFB9C9C6),
+                      selectionColor: softTeal,
+                      maxLines: null,
+                      keyboardType: TextInputType.multiline,
+                      textInputAction: TextInputAction.newline,
+                      rendererIgnoresPointer: false,
+                    ),
+                  ],
                 ),
-                validator: widget.required
-                    ? (String? value) =>
-                        value == null || value.trim().isEmpty
-                            ? widget.requiredMessage
-                            : null
-                    : null,
               ),
             ),
           ),

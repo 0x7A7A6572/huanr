@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -46,6 +47,12 @@ class ReminderMonitorService : Service() {
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
     private var scrimView: View? = null
     private var reminderView: View? = null
+    private var reminderWebView: WebView? = null
+    private var reminderActionArea: LinearLayout? = null
+    private var reminderCard: JSONObject? = null
+    private var reminderShowingBack = false
+    private var reminderAccent = 0xFF3D7778.toInt()
+    private var cardTemplateHtml: String? = null
     private var closeTimer: CountDownTimer? = null
 
     private val monitorTask = object : Runnable {
@@ -82,9 +89,16 @@ class ReminderMonitorService : Service() {
                 .putString(CONFIG_KEY, configJson)
                 .apply()
         } else if (configJson.isBlank()) {
-            configJson = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                .getString(CONFIG_KEY, "")
-                .orEmpty()
+            // 系统重启服务时 intent 为空：先读约定的私有配置文件，再回退 SharedPreferences
+            val defaultConfigFile = java.io.File(filesDir, DEFAULT_CONFIG_FILE_NAME)
+            if (defaultConfigFile.exists()) {
+                configJson = runCatching { defaultConfigFile.readText() }.getOrDefault("")
+            }
+            if (configJson.isBlank()) {
+                configJson = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                    .getString(CONFIG_KEY, "")
+                    .orEmpty()
+            }
         }
         val preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         monitorMode = preferences.getString(MODE_KEY, MODE_USAGE) ?: MODE_USAGE
@@ -155,15 +169,22 @@ class ReminderMonitorService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // 静默档：不显示状态栏图标、不横幅、无声，仅在通知抽屉折叠区出现
         val channel = NotificationChannel(
             NOTIFICATION_CHANNEL_ID,
-            "学习提醒服务",
-            NotificationManager.IMPORTANCE_LOW,
+            "后台运行（静默）",
+            NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "在后台检查已启用的学习提醒规则"
+            description = "换日后台监控时显示，静默不打扰"
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+            enableLights(false)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
         manager.createNotificationChannel(channel)
+        // 清理旧渠道（其重要性可能被调高且无法修改）
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
     }
 
     private fun buildNotification(): Notification {
@@ -178,6 +199,14 @@ class ReminderMonitorService : Service() {
             .setContentTitle("换日正在运行")
             .setContentText("按你的规则准备轻量学习提醒")
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    @Suppress("DEPRECATION")
+                    setPriority(Notification.PRIORITY_MIN)
+                }
+            }
             .build()
     }
 
@@ -560,29 +589,8 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    /** 悬浮卡是原生视图，无法渲染 Markdown/图片：剥离标记后按纯文本显示。 */
-    private fun stripMarkdown(source: String): String {
-        if (source.isBlank()) return source
-        var text = source
-        text = text.replace(Regex("""!\[([^\]]*)]\([^)]*\)"""), "$1")
-        text = text.replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1")
-        text = text.replace(Regex("""`{1,3}([^`]*)`{1,3}"""), "$1")
-        text = text.replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
-        text = text.replace(Regex("""(?<!\*)\*([^*]+)\*(?!\*)"""), "$1")
-        text = text.replace(Regex("""__([^_]+)__"""), "$1")
-        text = text.replace(Regex("""~~([^~]+)~~"""), "$1")
-        text = text.replace(Regex("""(?m)^\s{0,3}#{1,6}\s*"""), "")
-        text = text.replace(Regex("""(?m)^\s{0,3}> ?"""), "")
-        text = text.replace(Regex("""(?m)^\s{0,3}[-*+]\s+"""), "· ")
-        text = text.replace(Regex("""(?m)^\s{0,3}\d+\.\s+"""), "")
-        text = text.replace(Regex("""(?m)^\s{0,3}([-*_]\s*){3,}\s*$"""), "")
-        return text.trim()
-    }
-
     private fun buildReminderCard(card: JSONObject, rule: JSONObject): View {
         val type = card.optString("type")
-        val front = stripMarkdown(card.optString("front"))
-        val back = stripMarkdown(card.optString("back"))
         val typeLabel = when (type) {
             "knowledge" -> "知识点卡"
             "task" -> "轻任务卡"
@@ -638,65 +646,29 @@ class ReminderMonitorService : Service() {
             gravity = Gravity.CENTER
             setPadding(dp(22), dp(20), dp(22), dp(18))
         }
-        val prompt = TextView(this).apply {
-            text = front
-            textSize = when (type) {
-                "knowledge" -> 21f
-                "task" -> 25f
-                else -> 27f
-            }
-            typeface = Typeface.create("sans-serif", if (type == "knowledge") Typeface.NORMAL else Typeface.BOLD)
-            gravity = if (type == "knowledge") Gravity.START else Gravity.CENTER
-            setTextColor(0xFF2D2D2D.toInt())
-            maxLines = if (type == "knowledge") 10 else 6
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            cameraDistance = dp(900).toFloat()
-        }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = if (type == "knowledge") Gravity.CENTER_VERTICAL else Gravity.CENTER
-            setPadding(dp(24), dp(28), dp(24), dp(28))
+            setPadding(0, 0, 0, 0)
             background = roundedBackground(panelColor, dp(24).toFloat())
         }
-        val hint = TextView(this).apply {
-            text = when (type) {
-                "knowledge" -> "读完后回想一个重点"
-                "task" -> card.optString("tag").ifBlank { "完成一个轻量小行动" }
-                else -> "点击查看答案"
-            }
-            textSize = 13f
-            setTextColor(0xFF777777.toInt())
-            gravity = if (type == "knowledge") Gravity.START else Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-        }
-        if (type == "knowledge") {
-            val tag = TextView(this).apply {
-                text = card.optString("tag").ifBlank { "知识点" }
-                textSize = 13f
+        if (type == "task") {
+            val check = TextView(this).apply {
+                text = "○"
+                textSize = 44f
+                gravity = Gravity.CENTER
                 setTextColor(accent)
-                setPadding(0, 0, 0, dp(14))
-            }
-            panel.addView(tag)
-            panel.addView(prompt, LinearLayout.LayoutParams(-1, -2))
-            if (card.optString("tag").isNotBlank()) panel.addView(hint)
-        } else {
-            panel.addView(prompt, LinearLayout.LayoutParams(-1, -2))
-            if (type == "flip") panel.addView(hint)
-            if (type == "task") {
-                val check = TextView(this).apply {
-                    text = "○"
-                    textSize = 48f
-                    gravity = Gravity.CENTER
-                    setTextColor(accent)
-                    setPadding(0, dp(18), 0, 0)
-                    setOnClickListener {
-                        text = if (text == "○") "✓" else "○"
-                    }
+                setPadding(0, dp(18), 0, 0)
+                setOnClickListener {
+                    text = if (text == "○") "✓" else "○"
                 }
-                panel.addView(check)
-                panel.addView(hint)
             }
+            panel.addView(check, LinearLayout.LayoutParams(-2, -2))
         }
+        // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片），原生 TextView 无法渲染富文本
+        val cardWeb = createCardWebView(card)
+        panel.addView(cardWeb, LinearLayout.LayoutParams(-1, 0, 1f))
+        reminderWebView = cardWeb
         content.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
         container.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -742,33 +714,119 @@ class ReminderMonitorService : Service() {
         container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
 
         if (type == "flip") {
-            primaryButton.setOnClickListener {
-                val turnAway = ObjectAnimator.ofFloat(prompt, View.ROTATION_Y, 0f, 90f).apply {
-                    duration = 180
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) {
-                            prompt.text = back
-                            prompt.textSize = 22f
-                            hint.text = "回想一下，再做个自评"
-                            val turnBack = ObjectAnimator.ofFloat(prompt, View.ROTATION_Y, -90f, 0f)
-                            turnBack.duration = 180
-                            turnBack.start()
-                            actionArea.removeAllViews()
-                            val remembered = actionButton("记住了", filled = true, accent = accent)
-                            remembered.setOnClickListener { completeReview() }
-                            actionArea.addView(remembered, LinearLayout.LayoutParams(0, dp(52), 1f))
-                            val forgot = actionButton("没记住", filled = false, accent = accent)
-                            forgot.setOnClickListener { completeReview() }
-                            actionArea.addView(forgot, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(10) })
-                        }
-                    })
-                }
-                turnAway.start()
-            }
+            primaryButton.setOnClickListener { flipCardToBack() }
         } else {
             primaryButton.setOnClickListener { completeReview() }
         }
+        reminderActionArea = actionArea
+        reminderAccent = accent
+        reminderCard = card
         return container
+    }
+
+    // ---------------- Markdown 卡片渲染（WebView） ----------------
+
+    private fun loadCardTemplate(): String {
+        cardTemplateHtml?.let { return it }
+        val html = runCatching {
+            assets.open("reminder_card.html").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        cardTemplateHtml = html
+        return html
+    }
+
+    private fun createCardWebView(card: JSONObject): WebView {
+        val web = WebView(this)
+        web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = false
+            allowFileAccess = false
+            allowContentAccess = false
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            textZoom = 100
+        }
+        web.isVerticalScrollBarEnabled = false
+        web.isHorizontalScrollBarEnabled = false
+        web.overScrollMode = View.OVER_SCROLL_NEVER
+        web.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun onCardTap() {
+                handler.post {
+                    if (reminderWebView === web) onCardTapped()
+                }
+            }
+        }, "Huanri")
+        renderCardWebView(web, card, showBack = false)
+        return web
+    }
+
+    private fun renderCardWebView(web: WebView, card: JSONObject, showBack: Boolean) {
+        val type = card.optString("type")
+        val tagText = card.optString("tag").trim()
+        var text = if (showBack) card.optString("back") else card.optString("front")
+        if (!showBack && type == "knowledge" && tagText.isNotBlank()) {
+            text = "$tagText\n\n$text"
+        }
+        val hint = when {
+            !showBack && type == "flip" -> "点击查看答案"
+            !showBack && type == "knowledge" -> "读完后，试着回想一个重点"
+            !showBack && type == "task" -> "做完这件小事后，点下方完成"
+            else -> "回想一下，再做个自评"
+        }
+        val fontSize = when (type) {
+            "task" -> 24
+            "knowledge" -> 19
+            else -> if (showBack) 20 else 26
+        }
+        val align = if (type == "knowledge") "start" else "center"
+        val html = loadCardTemplate()
+            .replace("__FONT_SIZE__", fontSize.toString())
+            .replace("__ALIGN_CLASS__", align)
+            .replace("__ALIGN__", align)
+            .replace("__CONTENT__", JSONObject.quote(text))
+            .replace("__HINT__", JSONObject.quote(hint))
+        web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    }
+
+    private fun onCardTapped() {
+        val card = reminderCard ?: return
+        if (card.optString("type") == "flip" && !reminderShowingBack) {
+            flipCardToBack()
+        }
+    }
+
+    private fun flipCardToBack() {
+        val web = reminderWebView ?: return
+        val card = reminderCard ?: return
+        if (reminderShowingBack) return
+        val actionArea = reminderActionArea ?: return
+        val accent = reminderAccent
+        ObjectAnimator.ofFloat(web, View.ROTATION_Y, 0f, 90f).apply {
+            duration = 160
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    reminderShowingBack = true
+                    renderCardWebView(web, card, showBack = true)
+                    ObjectAnimator.ofFloat(web, View.ROTATION_Y, -90f, 0f).apply {
+                        duration = 160
+                        start()
+                    }
+                    actionArea.removeAllViews()
+                    val remembered = actionButton("记住了", filled = true, accent = accent)
+                    remembered.setOnClickListener { completeReview() }
+                    actionArea.addView(remembered, LinearLayout.LayoutParams(0, dp(52), 1f))
+                    val forgot = actionButton("没记住", filled = false, accent = accent)
+                    forgot.setOnClickListener { completeReview() }
+                    actionArea.addView(
+                        forgot,
+                        LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(10) },
+                    )
+                }
+            })
+            start()
+        }
     }
 
     private fun actionButton(label: String, filled: Boolean, accent: Int = 0xFF276566.toInt()): TextView {
@@ -812,6 +870,10 @@ class ReminderMonitorService : Service() {
     private fun closeReminder() {
         closeTimer?.cancel()
         closeTimer = null
+        reminderWebView = null
+        reminderActionArea = null
+        reminderCard = null
+        reminderShowingBack = false
         val card = reminderView
         reminderView = null
         if (card != null && card.isAttachedToWindow) windowManager.removeView(card)
@@ -828,7 +890,12 @@ class ReminderMonitorService : Service() {
         const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
         const val EXTRA_CONFIG_JSON = "configJson"
         const val EXTRA_CONFIG_PATH = "configPath"
-        private const val NOTIFICATION_CHANNEL_ID = "huanri_reminders"
+
+        /** 与 Flutter 侧约定的监控配置文件（同一私有目录）。 */
+        const val DEFAULT_CONFIG_FILE_NAME = "huanri_monitor_config.json"
+
+        private const val NOTIFICATION_CHANNEL_ID = "huanri_monitor_silent"
+        private const val LEGACY_CHANNEL_ID = "huanri_reminders"
         private const val NOTIFICATION_ID = 1001
         const val PREFERENCES_NAME = "huanri_monitor"
         const val ENABLED_KEY = "enabled"
