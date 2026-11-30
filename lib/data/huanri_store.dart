@@ -42,11 +42,8 @@ class HuanriStore extends ChangeNotifier {
       }
       if (rule.source == ContentSource.collection &&
           rule.collectionName != '全部卡片') {
-        final bool hasMatchingCard = cards.any((StudyCard card) {
-          return card.tag.isNotEmpty &&
-              (rule.collectionName.contains(card.tag) ||
-                  card.tag.contains(rule.collectionName));
-        });
+        final bool hasMatchingCard = cards.any((StudyCard card) =>
+            card.tag.isNotEmpty && rule.matchesTag(card.tag));
         if (!hasMatchingCard) return '“${rule.appName}”规则对应的卡片集中没有卡片。';
       }
     }
@@ -440,7 +437,7 @@ class HuanriStore extends ChangeNotifier {
       }
       return rule.source == ContentSource.collection &&
           card.tag.isNotEmpty &&
-          rule.collectionName.contains(card.tag);
+          rule.matchesTag(card.tag);
     }).length;
   }
 
@@ -496,12 +493,11 @@ class HuanriStore extends ChangeNotifier {
       } else if (rule.source == ContentSource.collection &&
           rule.collectionName != '全部卡片' &&
           !cards.any((StudyCard card) =>
-              card.tag.isNotEmpty &&
-              (rule.collectionName.contains(card.tag) ||
-                  card.tag.contains(rule.collectionName)))) {
+              card.tag.isNotEmpty && rule.matchesTag(card.tag))) {
         rules[index] = rule.copyWith(
           source: ContentSource.random,
           collectionName: '全部卡片',
+          collectionNames: const <String>[],
         );
       }
     }

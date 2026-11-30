@@ -320,7 +320,10 @@ class RulesPage extends StatelessWidget {
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: <Widget>[
-                                            Text(rule.appName,
+                                            Text(
+                                                rule.effectivePackages.length > 1
+                                                    ? '${rule.appName} 等${rule.effectivePackages.length}个应用'
+                                                    : rule.appName,
                                                 style: const TextStyle(
                                                     fontSize: 16,
                                                     fontWeight: FontWeight.w600,
@@ -1087,12 +1090,16 @@ class _RuleFormPageState extends State<RuleFormPage> {
 
   late String appName;
   late String appPackageName;
+  late List<String> appPackageNames;
+  late List<String> appDisplayNames;
   late TriggerType trigger;
+  late List<String> selectedTriggers;
   late ContentSource source;
   late CloseType closeType;
   late int minutes;
   late int seconds;
   late String collectionName;
+  late List<String> selectedCollections;
   late int? fixedCardId;
 
   @override
@@ -1101,6 +1108,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
     final StudyRule? rule = widget.original;
     appName = rule?.appName ?? '选择提醒 App';
     appPackageName = rule?.packageName ?? '';
+    appPackageNames = rule?.effectivePackages ??
+        (appPackageName.isEmpty ? <String>[] : <String>[appPackageName]);
+    appDisplayNames = (rule?.appNames.isEmpty ?? true)
+        ? <String>[appName]
+        : List<String>.of(rule!.appNames);
+    selectedTriggers = rule?.effectiveTriggers ??
+        <String>[TriggerType.onOpen.name];
     trigger = rule?.trigger ?? TriggerType.onOpen;
     source = rule?.source ?? ContentSource.random;
     closeType = rule?.closeType ?? CloseType.manual;
@@ -1111,6 +1125,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
         .firstWhere((String tag) => tag.isNotEmpty, orElse: () => '');
     collectionName =
         rule?.collectionName ?? (firstTag.isEmpty ? '全部卡片' : '$firstTag集');
+    selectedCollections = List<String>.of(rule?.effectiveCollections ??
+        <String>[collectionName]);
     fixedCardId = rule?.fixedCardId;
     _loadInstalledApps();
   }
@@ -1145,55 +1161,62 @@ class _RuleFormPageState extends State<RuleFormPage> {
   Future<void> _chooseApp() async {
     final List<InstalledApplication> apps =
         List<InstalledApplication>.of(installedApps);
-    if (appPackageName.isNotEmpty &&
-        !apps.any(
-            (InstalledApplication app) => app.packageName == appPackageName)) {
-      apps.insert(
-          0, InstalledApplication(packageName: appPackageName, label: appName));
+    for (int i = 0; i < appPackageNames.length; i++) {
+      final String pkg = appPackageNames[i];
+      final String label = i < appDisplayNames.length
+          ? appDisplayNames[i]
+          : pkg;
+      if (!apps.any((InstalledApplication app) => app.packageName == pkg)) {
+        apps.insert(0, InstalledApplication(packageName: pkg, label: label));
+      }
     }
     if (apps.isEmpty) {
       showInfo(context, '没有可选择的 App', appLoadError ?? '设备上暂时没有可提醒的应用。');
       return;
     }
-    final InstalledApplication? selected =
-        await showModalBottomSheet<InstalledApplication>(
+    final List<InstalledApplication>? selected =
+        await showModalBottomSheet<List<InstalledApplication>>(
       context: context,
       backgroundColor: canvas,
       isScrollControlled: true,
       builder: (BuildContext context) => AppPickerSheet(
         apps: apps,
-        selectedPackageName: appPackageName,
+        selectedPackageNames: appPackageNames,
+        multiSelect: true,
       ),
     );
-    if (selected != null) {
+    if (selected != null && selected.isNotEmpty) {
       setState(() {
-        appName = selected.label;
-        appPackageName = selected.packageName;
+        appPackageNames =
+            selected.map((app) => app.packageName).toList();
+        appDisplayNames = selected.map((app) => app.label).toList();
+        appName = appDisplayNames.first;
+        appPackageName = appPackageNames.first;
       });
     }
   }
 
   Future<void> _chooseCollection() async {
-    final List<String> collections = availableCollections;
-    final String? selected = await showModalBottomSheet<String>(
+    final Set<String> options = <String>{...availableCollections};
+    options.addAll(selectedCollections);
+    final List<String> ordered = <String>[
+      ...options.where((String name) => name != '全部卡片'),
+      '全部卡片',
+    ];
+    final List<String>? selected = await showModalBottomSheet<List<String>>(
       context: context,
-      builder: (BuildContext context) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          const Padding(
-              padding: EdgeInsets.all(18),
-              child: Text('选择卡片集',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600))),
-          for (final String name in collections)
-            ListTile(
-                title: Text(name),
-                trailing: name == collectionName
-                    ? const Icon(Icons.check_circle_rounded, color: primary)
-                    : null,
-                onTap: () => Navigator.pop(context, name)),
-        ]),
-      ),
+      backgroundColor: canvas,
+      isScrollControlled: true,
+      builder: (BuildContext context) =>
+          _MultiSelectSheet(title: '选择卡片集（可多选）', options: ordered, initialSelected: selectedCollections),
     );
-    if (selected != null) setState(() => collectionName = selected);
+    if (selected != null && selected.isNotEmpty) {
+      setState(() {
+        selectedCollections = selected;
+        collectionName = selected.first;
+        source = ContentSource.collection;
+      });
+    }
   }
 
   Future<void> _chooseFixedCard() async {
@@ -1247,24 +1270,44 @@ class _RuleFormPageState extends State<RuleFormPage> {
   }
 
   Future<void> _save() async {
-    if (appPackageName.isEmpty) {
-      showInfo(context, '请选择目标 App', '选择一款已安装的 App 后再保存提醒规则。');
+    if (appPackageNames.isEmpty) {
+      showInfo(context, '请选择目标 App', '选择至少一款已安装的 App 后再保存提醒规则。');
+      return;
+    }
+    if (selectedTriggers.isEmpty) {
+      showInfo(context, '请选择触发时机', '至少勾选一种触发时机。');
       return;
     }
     if (source == ContentSource.fixed && fixedCardId == null) {
       showInfo(context, '请选择固定卡片', '选择一张卡片后再保存这条规则。');
       return;
     }
+    if (source == ContentSource.collection && selectedCollections.isEmpty) {
+      showInfo(context, '请选择卡片集', '选择至少一个卡片集。');
+      return;
+    }
+    final TriggerType primaryTrigger = selectedTriggers.first ==
+            TriggerType.afterMinutes.name
+        ? TriggerType.afterMinutes
+        : TriggerType.onOpen;
     final StudyRule updated = StudyRule(
       id: widget.original?.id ?? widget.store.nextId(),
-      appName: appName,
-      packageName: appPackageName,
-      trigger: trigger,
+      appName: appDisplayNames.first,
+      packageName: appPackageNames.first,
+      packageNames: appPackageNames,
+      appNames: appDisplayNames,
+      trigger: primaryTrigger,
+      triggerNames: selectedTriggers,
       minutes: minutes,
       source: source,
       closeType: closeType,
       seconds: seconds,
-      collectionName: collectionName,
+      collectionName: source == ContentSource.collection &&
+              selectedCollections.isNotEmpty
+          ? selectedCollections.first
+          : collectionName,
+      collectionNames:
+          source == ContentSource.collection ? selectedCollections : const <String>[],
       fixedCardId: fixedCardId,
     );
     await widget.store.saveRule(widget.original, updated);
@@ -1306,7 +1349,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
                             ),
                             const SizedBox(width: 12),
                             Expanded(
-                                child: Text(appName,
+                                child: Text(
+                                    appPackageNames.length > 1
+                                        ? '$appName 等 ${appPackageNames.length} 个应用'
+                                        : appName,
                                     style: const TextStyle(fontSize: 15))),
                             const Text('选择',
                                 style: TextStyle(color: primary, fontSize: 13)),
@@ -1327,28 +1373,44 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 ]),
           ),
           FormSection(
-            title: '触发时机',
+            title: '触发时机（可多选）',
             child: Row(children: <Widget>[
               Expanded(
                   child: ChoiceTile(
                       title: '打开 App 时',
                       subtitle: '每次进入时提醒',
-                      selected: trigger == TriggerType.onOpen,
-                      onTap: () =>
-                          setState(() => trigger = TriggerType.onOpen))),
+                      selected: selectedTriggers
+                          .contains(TriggerType.onOpen.name),
+                      onTap: () => setState(() {
+                            if (selectedTriggers
+                                .contains(TriggerType.onOpen.name)) {
+                              selectedTriggers
+                                  .remove(TriggerType.onOpen.name);
+                            } else {
+                              selectedTriggers.add(TriggerType.onOpen.name);
+                            }
+                          }))),
               const SizedBox(width: 10),
               Expanded(
                   child: ChoiceTile(
                       title: '使用满 $minutes 分钟',
-                      subtitle: '累计使用达到时长后',
-                      selected: trigger == TriggerType.afterMinutes,
+                      subtitle: selectedTriggers
+                              .contains(TriggerType.afterMinutes.name)
+                          ? '已启用，点按调整时长'
+                          : '累计使用达到时长后',
+                      selected: selectedTriggers
+                          .contains(TriggerType.afterMinutes.name),
                       onTap: () async {
                         final int? value =
                             await showNumberPicker(context, '使用分钟数', minutes);
                         if (value != null) {
                           setState(() {
-                            trigger = TriggerType.afterMinutes;
                             minutes = value;
+                            if (!selectedTriggers
+                                .contains(TriggerType.afterMinutes.name)) {
+                              selectedTriggers
+                                  .add(TriggerType.afterMinutes.name);
+                            }
                           });
                         }
                       })),
@@ -1365,7 +1427,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
               const Divider(height: 1),
               SelectRow(
                   title: '指定卡片集轮播',
-                  subtitle: collectionName,
+                  subtitle: source == ContentSource.collection &&
+                          selectedCollections.isNotEmpty
+                      ? selectedCollections.join('、')
+                      : '可多选卡片集',
                   selected: source == ContentSource.collection,
                   onTap: _chooseCollection,
                   onSelected: () =>
@@ -1433,12 +1498,14 @@ class _RuleFormPageState extends State<RuleFormPage> {
 class AppPickerSheet extends StatefulWidget {
   const AppPickerSheet({
     required this.apps,
-    required this.selectedPackageName,
+    required this.selectedPackageNames,
+    this.multiSelect = false,
     super.key,
   });
 
   final List<InstalledApplication> apps;
-  final String selectedPackageName;
+  final List<String> selectedPackageNames;
+  final bool multiSelect;
 
   @override
   State<AppPickerSheet> createState() => _AppPickerSheetState();
@@ -1446,6 +1513,9 @@ class AppPickerSheet extends StatefulWidget {
 
 class _AppPickerSheetState extends State<AppPickerSheet> {
   final TextEditingController searchController = TextEditingController();
+  late final Set<String> selected = <String>{
+    ...widget.selectedPackageNames
+  };
   String query = '';
 
   @override
@@ -1514,6 +1584,8 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                     itemCount: filteredApps.length,
                     itemBuilder: (BuildContext context, int index) {
                       final InstalledApplication app = filteredApps[index];
+                      final bool isSelected =
+                          selected.contains(app.packageName);
                       return ListTile(
                         leading: InstalledApplicationIcon(
                           packageName: app.packageName,
@@ -1521,14 +1593,121 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                               StudyRule.iconForPackage(app.packageName),
                         ),
                         title: Text(app.label),
-                        trailing: app.packageName == widget.selectedPackageName
+                        trailing: isSelected
                             ? const Icon(Icons.check_circle_rounded,
                                 color: primary)
                             : null,
-                        onTap: () => Navigator.pop(context, app),
+                        onTap: () {
+                          if (widget.multiSelect) {
+                            setState(() {
+                              if (isSelected) {
+                                selected.remove(app.packageName);
+                              } else {
+                                selected.add(app.packageName);
+                              }
+                            });
+                          } else {
+                            Navigator.pop(context, <InstalledApplication>[app]);
+                          }
+                        },
                       );
                     },
                   ),
+          ),
+          if (widget.multiSelect)
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(
+                        context,
+                        widget.apps
+                            .where((InstalledApplication app) =>
+                                selected.contains(app.packageName))
+                            .toList(growable: false)),
+                    child: Text('完成（已选 ${selected.length} 个）'),
+                  ),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// 通用多选底部弹层：返回选中的选项列表。
+class _MultiSelectSheet extends StatefulWidget {
+  const _MultiSelectSheet({
+    required this.title,
+    required this.options,
+    required this.initialSelected,
+  });
+
+  final String title;
+  final List<String> options;
+  final List<String> initialSelected;
+
+  @override
+  State<_MultiSelectSheet> createState() => _MultiSelectSheetState();
+}
+
+class _MultiSelectSheetState extends State<_MultiSelectSheet> {
+  late final Set<String> selected = <String>{...widget.initialSelected};
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.6,
+        child: Column(children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: Text(widget.title,
+                style: const TextStyle(
+                    fontSize: 17, fontWeight: FontWeight.w600)),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              children: <Widget>[
+                for (final String option in widget.options)
+                  ListTile(
+                    title: Text(option),
+                    trailing: selected.contains(option)
+                        ? const Icon(Icons.check_circle_rounded,
+                            color: primary)
+                        : const Icon(Icons.radio_button_unchecked,
+                            color: muted),
+                    onTap: () => setState(() {
+                      if (selected.contains(option)) {
+                        selected.remove(option);
+                      } else {
+                        selected.add(option);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  onPressed: () =>
+                      Navigator.pop(context, selected.toList(growable: false)),
+                  child: Text('完成（已选 ${selected.length} 个）'),
+                ),
+              ),
+            ),
           ),
         ]),
       ),

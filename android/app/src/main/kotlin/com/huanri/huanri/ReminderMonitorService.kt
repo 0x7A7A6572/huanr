@@ -110,10 +110,12 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id")
             if (previousById[ruleId]?.toString() == rule.toString()) continue
             firedDurationRules.remove(ruleId.toString())
-            if (rule.optString("packageName") != foregroundPackage) continue
-            when (rule.optString("trigger")) {
-                "onOpen" -> triggerOpenRule(rule, bypassCooldown = true)
-                "afterMinutes" -> hasNewDurationRule = true
+            if (!rulePackages(rule).contains(foregroundPackage)) continue
+            if (ruleHasTrigger(rule, "onOpen")) {
+                triggerOpenRule(rule, bypassCooldown = true)
+            }
+            if (ruleHasTrigger(rule, "afterMinutes")) {
+                hasNewDurationRule = true
             }
         }
         if (hasNewDurationRule && foregroundPackage.isNotBlank()) {
@@ -218,17 +220,22 @@ class ReminderMonitorService : Service() {
 
     private fun handleOpenRules(packageName: String) {
         val rule = readRules().firstOrNull {
-            it.optString("packageName") == packageName && it.optString("trigger") == "onOpen"
+            rulePackages(it).contains(packageName) && ruleHasTrigger(it, "onOpen")
         } ?: return
         triggerOpenRule(rule)
     }
 
     private fun triggerOpenRule(rule: JSONObject, bypassCooldown: Boolean = false) {
-        val packageName = rule.optString("packageName")
+        val packages = rulePackages(rule)
         val now = System.currentTimeMillis()
-        val lastTriggeredAt = lastOpenReminderAt[packageName] ?: 0L
-        if (!bypassCooldown && now - lastTriggeredAt < ON_OPEN_COOLDOWN_MS) return
-        if (showReminder(rule)) lastOpenReminderAt[packageName] = now
+        // 任一目标包过了冷却期即可触发；触发后所有包统一记录冷却。
+        val cooled = packages.any { pkg ->
+            now - (lastOpenReminderAt[pkg] ?: 0L) >= ON_OPEN_COOLDOWN_MS
+        }
+        if (!bypassCooldown && !cooled) return
+        if (showReminder(rule)) {
+            packages.forEach { lastOpenReminderAt[it] = now }
+        }
     }
 
     private fun handleDurationRules(packageName: String, now: Long) {
@@ -240,7 +247,8 @@ class ReminderMonitorService : Service() {
             foregroundUsageAtSessionStart + activeSessionUsage
         }
         val rules = readRules().filter {
-            it.optString("packageName") == packageName && it.optString("trigger") == "afterMinutes"
+            rulePackages(it).contains(packageName) &&
+                ruleHasTrigger(it, "afterMinutes")
         }
         for (rule in rules) {
             val ruleId = rule.optInt("id").toString()
@@ -283,8 +291,8 @@ class ReminderMonitorService : Service() {
         val previousPackage = foregroundPackage
         if (previousPackage.isNotBlank() && foregroundSince > 0L) {
             val hasDurationRule = readRules().any {
-                it.optString("packageName") == previousPackage &&
-                    it.optString("trigger") == "afterMinutes"
+                rulePackages(it).contains(previousPackage) &&
+                    ruleHasTrigger(it, "afterMinutes")
             }
             if (hasDurationRule) {
                 val sessionStart = maxOf(foregroundSince, dayStartMillis(now))
@@ -358,6 +366,40 @@ class ReminderMonitorService : Service() {
         return List(source.length()) { index -> source.getJSONObject(index) }
     }
 
+    /** 规则的目标包名列表；兼容旧单值字段 packageNames 缺省。 */
+    private fun rulePackages(rule: JSONObject): List<String> {
+        val arr = rule.optJSONArray("packageNames")
+        if (arr != null && arr.length() > 0) {
+            return (0 until arr.length())
+                .map { arr.optString(it) }
+                .filter { it.isNotBlank() }
+        }
+        val legacy = rule.optString("packageName")
+        return if (legacy.isNotBlank()) listOf(legacy) else emptyList()
+    }
+
+    /** 规则是否包含某触发时机；兼容旧单值 triggers 缺省。 */
+    private fun ruleHasTrigger(rule: JSONObject, trigger: String): Boolean {
+        val arr = rule.optJSONArray("triggers")
+        if (arr != null && arr.length() > 0) {
+            for (i in 0 until arr.length()) {
+                if (arr.optString(i) == trigger) return true
+            }
+            return false
+        }
+        return rule.optString("trigger") == trigger
+    }
+
+    /** 规则的卡片集列表；兼容旧单值 collectionNames 缺省。 */
+    private fun ruleCollections(rule: JSONObject): List<String> {
+        val arr = rule.optJSONArray("collectionNames")
+        if (arr != null && arr.length() > 0) {
+            return (0 until arr.length()).map { arr.optString(it) }
+        }
+        val legacy = rule.optString("collectionName")
+        return if (legacy.isNotBlank()) listOf(legacy) else emptyList()
+    }
+
     private fun readCards(): List<JSONObject> {
         val root = JSONObject(configJson)
         val source = root.optJSONArray("cards") ?: JSONArray()
@@ -370,13 +412,15 @@ class ReminderMonitorService : Service() {
         return when (rule.optString("source")) {
             "fixed" -> cards.firstOrNull { it.optInt("id") == rule.optInt("fixedCardId", -1) }
             "collection" -> {
-                val collection = rule.optString("collectionName")
-                if (collection == "全部卡片") {
+                val collections = ruleCollections(rule)
+                if (collections.any { it == "全部卡片" }) {
                     cards.randomOrNull()
                 } else {
-                    val matching = cards.filter {
-                        val tag = it.optString("tag")
-                        tag.isNotBlank() && (collection.contains(tag) || tag.contains(collection))
+                    val matching = cards.filter { card ->
+                        val tag = card.optString("tag")
+                        tag.isNotBlank() && collections.any { collection ->
+                            collection.contains(tag) || tag.contains(collection)
+                        }
                     }
                     matching.randomOrNull()
                 }
