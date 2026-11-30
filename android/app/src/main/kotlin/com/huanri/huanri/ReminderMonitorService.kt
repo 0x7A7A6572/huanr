@@ -49,6 +49,7 @@ class ReminderMonitorService : Service() {
     private val firedDurationRules = mutableSetOf<String>()
     private val firedReviveRules = mutableSetOf<String>()
     private var reviveCountdownTimer: CountDownTimer? = null
+    private var lockRewardLabel: TextView? = null
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
     private val lastAdNotificationAt = mutableMapOf<String, Long>()
     private val adNotificationCount = mutableMapOf<String, Int>()
@@ -339,10 +340,13 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val requiredMs = modeConfig(rule, "afterMinutes", "minutes", "minutes", 30)
                 .coerceAtLeast(1) * 60_000L
-            if (totalUsageMs >= requiredMs && firedDurationRules.add(ruleId)) {
+            if (totalUsageMs >= requiredMs && ruleId !in firedDurationRules) {
                 if (monitorMode == MODE_ACCESSIBILITY) saveAccessibilityUsageState()
-                showReminder(rule)
-                return
+                // 只有真正弹出来才算当天已触发（免打扰/已有卡片时不算）
+                if (showReminder(rule)) {
+                    firedDurationRules.add(ruleId)
+                    return
+                }
             }
         }
     }
@@ -907,12 +911,13 @@ class ReminderMonitorService : Service() {
         rule: JSONObject,
         preview: Boolean,
         lockSeconds: Int = 0,
+        adStyle: String = "",
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         previewMode = preview
         reminderRule = rule
-        val root = buildReminderCard(card, rule, lockSeconds)
+        val root = buildReminderCard(card, rule, lockSeconds, adStyle)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
         windowManager.addView(root, overlayParams(touchable = true))
@@ -1037,6 +1042,7 @@ class ReminderMonitorService : Service() {
         card: JSONObject,
         rule: JSONObject,
         lockSeconds: Int = 0,
+        adStyle: String = "",
     ): View {
         val type = card.optString("type")
         val typeLabel = when (type) {
@@ -1088,6 +1094,34 @@ class ReminderMonitorService : Service() {
             setPadding(dp(12), dp(7), dp(12), dp(7))
             background = roundedBackground(panelColor, dp(20).toFloat(), accent)
         })
+        if (adStyle == "rewarded") {
+            // 激励广告头部：广告 ▾ + 「N 秒后可获得奖励」 + 关闭
+            topBar.removeAllViews()
+            topBar.setPadding(dp(18), dp(14), dp(18), dp(6))
+            topBar.addView(TextView(this).apply {
+                text = "广告 ▾"
+                textSize = 11f
+                setTextColor(0xFF8E8E8E.toInt())
+                setPadding(dp(9), dp(4), dp(9), dp(4))
+                background = roundedBackground(0x14000000, dp(12).toFloat())
+            })
+            val rewardLabel = TextView(this).apply {
+                text = "${lockSeconds.coerceAtLeast(15)} 秒后可获得奖励"
+                textSize = 11f
+                setTextColor(0xFF8E8E8E.toInt())
+                setPadding(dp(10), 0, 0, 0)
+            }
+            topBar.addView(rewardLabel)
+            topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            topBar.addView(TextView(this).apply {
+                text = "✕ 关闭"
+                textSize = 13f
+                setTextColor(0xFF7A7A7A.toInt())
+                setPadding(dp(10), dp(4), 0, dp(4))
+                setOnClickListener { closeReminder() }
+            })
+            lockRewardLabel = rewardLabel
+        }
         container.addView(topBar)
 
         val content = LinearLayout(this).apply {
@@ -1180,6 +1214,47 @@ class ReminderMonitorService : Service() {
         }
         reminderActionArea = actionArea
         reminderAccent = accent
+        // 激励广告底部品牌条：图标 + 名称 + 查看详情
+        if (adStyle == "rewarded") {
+            val brandBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                background = roundedBackground(0xFFFFFFFF.toInt(), dp(16).toFloat())
+            }
+            val logo = ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) }
+            brandBar.addView(logo, LinearLayout.LayoutParams(dp(34), dp(34)))
+            val nameBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), 0, 0, 0)
+            }
+            nameBox.addView(TextView(this).apply {
+                text = "广告学习法"
+                textSize = 13f
+                setTextColor(0xFF2D2D2D.toInt())
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            })
+            nameBox.addView(TextView(this).apply {
+                text = "一起把注意力抢回来"
+                textSize = 11f
+                setTextColor(0xFF8A8A8A.toInt())
+            })
+            brandBar.addView(nameBox, LinearLayout.LayoutParams(0, -2, 1f))
+            brandBar.addView(TextView(this).apply {
+                text = "查看详情"
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                background = roundedBackground(0xFF3D7778.toInt(), dp(10).toFloat())
+                setOnClickListener { closeReminder() }
+            })
+            container.addView(brandBar, LinearLayout.LayoutParams(-1, -2).apply {
+                leftMargin = dp(22)
+                rightMargin = dp(22)
+                bottomMargin = dp(14)
+            })
+        }
         reminderCard = card
         return container
     }
@@ -1272,12 +1347,14 @@ class ReminderMonitorService : Service() {
             override fun onTick(millisUntilFinished: Long) {
                 remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
                 button.text = "还需 ${remaining} 秒"
+                lockRewardLabel?.text = "$remaining 秒后可获得奖励"
             }
 
             override fun onFinish() {
                 button.isEnabled = true
                 button.alpha = 1f
                 button.text = "继续使用 App"
+                lockRewardLabel?.text = "已看完，奖励已到账"
                 button.setOnClickListener { completeReview() }
             }
         }.start()
@@ -1301,20 +1378,28 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val requiredMs = modeConfig(rule, "revive", "minutes", "minutes", 60)
                 .coerceAtLeast(1) * 60_000L
-            if (totalUsageMs >= requiredMs && firedReviveRules.add(ruleId)) {
-                showReviveCard(rule)
-                return
+            if (totalUsageMs >= requiredMs && ruleId !in firedReviveRules) {
+                // 只有真正弹出来才算当天已触发（免打扰/已有卡片时不算）
+                if (showReviveCard(rule)) {
+                    firedReviveRules.add(ruleId)
+                    return
+                }
             }
         }
     }
 
-    private fun showReviveCard(rule: JSONObject) {
-        if (reminderView != null) return
-        if (isQuietHours(System.currentTimeMillis())) return
-        val card = chooseCard(rule) ?: return
+    private fun showReviveCard(rule: JSONObject): Boolean {
+        if (reminderView != null) return false
+        if (isQuietHours(System.currentTimeMillis())) return false
+        val card = chooseCard(rule) ?: return false
         val lockSeconds = modeConfig(rule, "revive", "lockSeconds", "lockSeconds", 15)
             .coerceAtLeast(5)
-        displayCard(card, rule, preview = false, lockSeconds = lockSeconds)
+        return displayCard(
+            card, rule,
+            preview = false,
+            lockSeconds = lockSeconds,
+            adStyle = "rewarded",
+        )
     }
 
     /** 「立即测试」：直接展示对应模式的广告，跳过延迟/免打扰判断。 */
@@ -1333,11 +1418,7 @@ class ReminderMonitorService : Service() {
             }
             "revive" -> {
                 val rule = rules.firstOrNull { ruleHasTrigger(it, "revive") } ?: return
-                val card = chooseCard(rule) ?: return
-                val lockSeconds =
-                    modeConfig(rule, "revive", "lockSeconds", "lockSeconds", 15)
-                        .coerceAtLeast(5)
-                displayCard(card, rule, preview = false, lockSeconds = lockSeconds)
+                showReviveCard(rule)
             }
             else -> Unit
         }
@@ -1430,6 +1511,7 @@ class ReminderMonitorService : Service() {
         closeTimer = null
         reviveCountdownTimer?.cancel()
         reviveCountdownTimer = null
+        lockRewardLabel = null
         reminderWebView = null
         reminderActionArea = null
         reminderCard = null

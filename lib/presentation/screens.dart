@@ -1008,14 +1008,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     await openSettings();
   }
 
-  Future<void> _testAd(String mode) async {
-    final bool ok = await bridge.testAdMode(mode);
-    if (!mounted) return;
-    if (!ok) {
-      showInfo(context, '测试失败', '请先在「学习」页开启提醒服务，并确认悬浮窗权限已开启。');
-    }
-  }
-
   Future<void> _pickQuietHour({required bool isStart}) async {
     final int current = isStart
         ? widget.store.quietStartHour
@@ -1145,48 +1137,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                   onTap: widget.store.quietHoursEnabled
                       ? () => _pickQuietHour(isStart: false)
                       : null,
-                ),
-              ]),
-            ),
-            const SizedBox(height: 24),
-            const SectionTitle('立即测试'),
-            const SizedBox(height: 10),
-            Card(
-              child: Column(children: <Widget>[
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.redeem_rounded,
-                      size: 20, color: primary),
-                  title: const Text('悬浮红包',
-                      style: TextStyle(fontSize: 14, color: ink)),
-                  subtitle: const Text('在屏幕左上角显示红包',
-                      style: TextStyle(fontSize: 12, color: muted)),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
-                  onTap: () => _testAd('floating'),
-                ),
-                const Divider(height: 1, indent: 16),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.notifications_active_outlined,
-                      size: 20, color: primary),
-                  title: const Text('通知栏广告',
-                      style: TextStyle(fontSize: 14, color: ink)),
-                  subtitle: const Text('立即推送一条通知',
-                      style: TextStyle(fontSize: 12, color: muted)),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
-                  onTap: () => _testAd('notification'),
-                ),
-                const Divider(height: 1, indent: 16),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.lock_clock_rounded,
-                      size: 20, color: primary),
-                  title: const Text('看广告复活',
-                      style: TextStyle(fontSize: 14, color: ink)),
-                  subtitle: const Text('直接弹出锁定卡，走完整倒计时',
-                      style: TextStyle(fontSize: 12, color: muted)),
-                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
-                  onTap: () => _testAd('revive'),
                 ),
               ]),
             ),
@@ -1444,12 +1394,39 @@ class _RuleFormPageState extends State<RuleFormPage> {
   }
 
   Widget _buildModeConfig(TriggerType type, RuleMode mode) {
-    if (type == TriggerType.notification || type == TriggerType.floating) {
-      return _buildNotificationConfig(type, mode);
+    final Widget body = switch (type) {
+      TriggerType.notification || TriggerType.floating =>
+        _buildNotificationConfig(type, mode),
+      TriggerType.revive => _buildReviveConfig(mode),
+      _ => _buildBasicModeConfig(type, mode),
+    };
+    // 「立即测试」放在模式配置里，方便就地验证（绕过延迟与免打扰）
+    if (type == TriggerType.notification ||
+        type == TriggerType.floating ||
+        type == TriggerType.revive) {
+      return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            body,
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () => _testAd(type.name),
+                icon: const Icon(Icons.play_circle_outline_rounded, size: 16),
+                label: const Text('立即测试'),
+                style: TextButton.styleFrom(
+                  foregroundColor: primary,
+                  visualDensity: VisualDensity.compact,
+                  textStyle: const TextStyle(fontSize: 13),
+                ),
+              ),
+            ),
+          ]);
     }
-    if (type == TriggerType.revive) {
-      return _buildReviveConfig(mode);
-    }
+    return body;
+  }
+
+  Widget _buildBasicModeConfig(TriggerType type, RuleMode mode) {
     return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1672,8 +1649,16 @@ class _RuleFormPageState extends State<RuleFormPage> {
     }
   }
 
-  Future<void> _chooseApp() async {
-    // 首次点击「选择」时才读取应用列表（懒加载），之后走缓存
+  /// 就地测试某个广告模式（绕过随机延迟与免打扰，需要提醒服务运行中）。
+  Future<void> _testAd(String mode) async {
+    final bool ok = await bridge.testAdMode(mode);
+    if (!mounted) return;
+    if (!ok) {
+      showInfo(context, '测试失败', '请先在「学习」页开启提醒服务，并确认悬浮窗权限已开启。');
+    }
+  }
+
+  Future<void> _chooseApp() async {    // 首次点击「选择」时才读取应用列表（懒加载），之后走缓存
     if (installedApps.isEmpty) {
       setState(() => loadingApps = true);
       await _loadInstalledApps();
