@@ -71,6 +71,15 @@ class AndroidBridge {
   Future<void> updateMonitoringConfigFromFile() =>
       _channel.invokeMethod<void>('updateMonitoringConfigFromFile');
 
+  /// 用原生悬浮卡组件预览一张卡片（与真实提醒完全同一套渲染，不计统计）。
+  Future<bool> previewReminderCard(String cardJson) async {
+    final bool? ok = await _channel.invokeMethod<bool>(
+      'previewReminderCard',
+      <String, Object?>{'cardJson': cardJson},
+    );
+    return ok ?? false;
+  }
+
   Future<bool> _readBool(String method) async {
     final bool? value = await _channel.invokeMethod<bool>(method);
     if (value == null) throw StateError('原生接口 $method 未返回状态');

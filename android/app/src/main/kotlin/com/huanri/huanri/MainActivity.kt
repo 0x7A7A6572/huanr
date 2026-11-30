@@ -44,6 +44,12 @@ class MainActivity : FlutterActivity() {
                     "startMonitoringFromFile" ->
                         startMonitoringFromFile(call.argument<String>("path"), result)
                     "updateMonitoringConfigFromFile" -> updateMonitoringConfigFromFile(result)
+                    "previewReminderCard" -> result.success(
+                        ReminderMonitorService.requestPreview(
+                            this,
+                            call.argument<String>("cardJson").orEmpty(),
+                        )
+                    )
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)
@@ -216,10 +222,14 @@ class MainActivity : FlutterActivity() {
             return
         }
         val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
-        val monitorMode = if (hasUsageAccess()) {
-            ReminderMonitorService.MODE_USAGE
-        } else {
-            ReminderMonitorService.MODE_ACCESSIBILITY
+        // 双通道并重：无障碍负责「打开时」即时触发，使用情况负责时长统计。
+        val hasUsage = hasUsageAccess()
+        val hasAccessibility = hasAccessibilityServiceEnabled()
+        val monitorMode = when {
+            hasUsage && hasAccessibility -> ReminderMonitorService.MODE_BOTH
+            hasUsage -> ReminderMonitorService.MODE_USAGE
+            hasAccessibility -> ReminderMonitorService.MODE_ACCESSIBILITY
+            else -> ReminderMonitorService.MODE_USAGE
         }
         preferences
             .edit()
@@ -273,10 +283,14 @@ class MainActivity : FlutterActivity() {
             return
         }
         val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
-        val monitorMode = if (hasUsageAccess()) {
-            ReminderMonitorService.MODE_USAGE
-        } else {
-            ReminderMonitorService.MODE_ACCESSIBILITY
+        // 双通道并重：无障碍负责「打开时」即时触发，使用情况负责时长统计。
+        val hasUsage = hasUsageAccess()
+        val hasAccessibility = hasAccessibilityServiceEnabled()
+        val monitorMode = when {
+            hasUsage && hasAccessibility -> ReminderMonitorService.MODE_BOTH
+            hasUsage -> ReminderMonitorService.MODE_USAGE
+            hasAccessibility -> ReminderMonitorService.MODE_ACCESSIBILITY
+            else -> ReminderMonitorService.MODE_USAGE
         }
         preferences
             .edit()

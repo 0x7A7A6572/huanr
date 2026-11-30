@@ -12,9 +12,17 @@
     --code: #F3F6F9;
   }
   * { -webkit-tap-highlight-color: transparent; }
-  html, body {
+  html {
     margin: 0; padding: 0; width: 100%; height: 100%;
     background: transparent; overflow: hidden;
+  }
+  body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent;
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
   }
   #wrap {
     box-sizing: border-box;
@@ -178,9 +186,29 @@
       }
     };
     window.renderCard(__CONTENT__, __HINT__);
-    document.addEventListener('click', function () {
-      if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
-    });
+    // 点击卡片翻面；滑动浏览不触发（位移超过 8px 视为滚动）
+    (function () {
+      var startX = 0, startY = 0, moved = false;
+      document.addEventListener('touchstart', function (e) {
+        var t = e.touches[0];
+        startX = t.clientX; startY = t.clientY; moved = false;
+      }, { passive: true });
+      document.addEventListener('touchmove', function (e) {
+        var t = e.touches[0];
+        if (Math.abs(t.clientX - startX) > 8 || Math.abs(t.clientY - startY) > 8) {
+          moved = true;
+        }
+      }, { passive: true });
+      document.addEventListener('touchend', function () {
+        if (moved) return;
+        if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
+      }, { passive: true });
+      // 无触摸设备（测试/无障碍点击）时退回 click
+      document.addEventListener('click', function (e) {
+        if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+        if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
+      });
+    })();
   </script>
 </body>
 </html>

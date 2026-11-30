@@ -64,6 +64,7 @@ class StudyRule {
     this.appNames = const <String>[],
     this.triggerNames = const <String>[],
     this.collectionNames = const <String>[],
+    this.openCooldownSeconds = 60,
   });
 
   final int id;
@@ -93,6 +94,9 @@ class StudyRule {
   /// 全部卡片集（source == collection 时生效）。
   final List<String> collectionNames;
   final int? fixedCardId;
+
+  /// 「打开 App 时」同一应用的再次触发冷却（秒），0 表示不限制。
+  final int openCooldownSeconds;
 
   List<String> get effectivePackages =>
       packageNames.isEmpty ? <String>[packageName] : packageNames;
@@ -137,6 +141,7 @@ class StudyRule {
             : appNames,
         'triggerNames': effectiveTriggers,
         'collectionNames': effectiveCollections,
+        'openCooldownSeconds': openCooldownSeconds,
       };
 
   factory StudyRule.fromJson(Map<String, Object?> json) {
@@ -168,6 +173,7 @@ class StudyRule {
       appNames: readList('appNames', 'appName'),
       triggerNames: readList('triggers', 'trigger'),
       collectionNames: readList('collectionNames', 'collectionName'),
+      openCooldownSeconds: (json['openCooldownSeconds'] as int?) ?? 60,
     );
   }
 
@@ -177,6 +183,7 @@ class StudyRule {
     List<String>? collectionNames,
     int? fixedCardId,
     bool clearFixedCardId = false,
+    int? openCooldownSeconds,
   }) {
     return StudyRule(
       id: id,
@@ -193,6 +200,7 @@ class StudyRule {
       collectionName: collectionName ?? this.collectionName,
       collectionNames: collectionNames ?? this.collectionNames,
       fixedCardId: clearFixedCardId ? null : fixedCardId ?? this.fixedCardId,
+      openCooldownSeconds: openCooldownSeconds ?? this.openCooldownSeconds,
     );
   }
 

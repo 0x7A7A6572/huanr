@@ -53,6 +53,8 @@ class ReminderMonitorService : Service() {
     private var reminderShowingBack = false
     private var reminderAccent = 0xFF3D7778.toInt()
     private var cardTemplateHtml: String? = null
+    private var previewMode = false
+    private var previewOnlyService = false
     private var closeTimer: CountDownTimer? = null
 
     private val monitorTask = object : Runnable {
@@ -74,6 +76,16 @@ class ReminderMonitorService : Service() {
         createNotificationChannel()
         startAsForegroundService()
         val previousConfig = configJson
+        // 预览请求：只展示指定卡片，不进入监控循环
+        if (intent?.action == ACTION_PREVIEW) {
+            val cardJson = intent.getStringExtra(EXTRA_CARD_JSON).orEmpty()
+            if (cardJson.isNotBlank()) {
+                previewOnlyService = !getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(ENABLED_KEY, false)
+                showPreviewCard(cardJson)
+            }
+            return START_NOT_STICKY
+        }
         val requestedConfigPath = intent?.getStringExtra(EXTRA_CONFIG_PATH)
         val requestedConfig = intent?.getStringExtra(EXTRA_CONFIG_JSON)
         if (!requestedConfigPath.isNullOrBlank()) {
@@ -263,9 +275,10 @@ class ReminderMonitorService : Service() {
     private fun triggerOpenRule(rule: JSONObject, bypassCooldown: Boolean = false) {
         val packages = rulePackages(rule)
         val now = System.currentTimeMillis()
-        // 任一目标包过了冷却期即可触发；触发后所有包统一记录冷却。
-        val cooled = packages.any { pkg ->
-            now - (lastOpenReminderAt[pkg] ?: 0L) >= ON_OPEN_COOLDOWN_MS
+        // 冷却时间由规则配置（openCooldownSeconds），0 表示每次进入都触发
+        val cooldownMs = rule.optInt("openCooldownSeconds", 60).coerceAtLeast(0) * 1000L
+        val cooled = cooldownMs == 0L || packages.any { pkg ->
+            now - (lastOpenReminderAt[pkg] ?: 0L) >= cooldownMs
         }
         if (!bypassCooldown && !cooled) return
         if (showReminder(rule)) {
@@ -320,30 +333,36 @@ class ReminderMonitorService : Service() {
     }
 
     private fun handleAccessibilityForegroundChanged(packageName: String) {
-        if (monitorMode != MODE_ACCESSIBILITY || packageName == foregroundPackage) return
-        val now = System.currentTimeMillis()
-        resetDailyUsageIfNeeded(now)
-        val previousPackage = foregroundPackage
-        if (previousPackage.isNotBlank() && foregroundSince > 0L) {
-            val hasDurationRule = readRules().any {
-                rulePackages(it).contains(previousPackage) &&
-                    ruleHasTrigger(it, "afterMinutes")
+        if (packageName.isBlank() || packageName == foregroundPackage) return
+        if (monitorMode == MODE_ACCESSIBILITY) {
+            val now = System.currentTimeMillis()
+            resetDailyUsageIfNeeded(now)
+            val previousPackage = foregroundPackage
+            if (previousPackage.isNotBlank() && foregroundSince > 0L) {
+                val hasDurationRule = readRules().any {
+                    rulePackages(it).contains(previousPackage) &&
+                        ruleHasTrigger(it, "afterMinutes")
+                }
+                if (hasDurationRule) {
+                    val sessionStart = maxOf(foregroundSince, dayStartMillis(now))
+                    val sessionUsage = (now - sessionStart).coerceAtLeast(0L)
+                    accessibilityUsageMs[previousPackage] =
+                        (accessibilityUsageMs[previousPackage] ?: 0L) + sessionUsage
+                }
             }
-            if (hasDurationRule) {
-                val sessionStart = maxOf(foregroundSince, dayStartMillis(now))
-                val sessionUsage = (now - sessionStart).coerceAtLeast(0L)
-                accessibilityUsageMs[previousPackage] =
-                    (accessibilityUsageMs[previousPackage] ?: 0L) + sessionUsage
+            foregroundPackage = packageName
+            foregroundSince = now
+            foregroundUsageAtSessionStart = 0L
+            if (packageName.isNotBlank()) {
+                handleOpenRules(packageName)
+                handleDurationRules(packageName, now)
             }
+            saveAccessibilityUsageState()
+            return
         }
-        foregroundPackage = packageName
-        foregroundSince = now
-        foregroundUsageAtSessionStart = 0L
-        if (packageName.isNotBlank()) {
-            handleOpenRules(packageName)
-            handleDurationRules(packageName, now)
-        }
-        saveAccessibilityUsageState()
+        // 使用情况（或双通道）模式下，无障碍只负责「打开时」的即时触发：
+        // 计时状态仍以 UsageStats 为准，避免两套来源互相覆盖。
+        handleOpenRules(packageName)
     }
 
     private fun restoreAccessibilityUsageState(timestamp: Long) {
@@ -467,7 +486,25 @@ class ReminderMonitorService : Service() {
     private fun showReminder(rule: JSONObject): Boolean {
         if (reminderView != null) return false
         val card = chooseCard(rule) ?: return false
+        return displayCard(card, rule, preview = false)
+    }
+
+    /** 预览：直接展示指定卡片，手动关闭、不计入复习统计。 */
+    fun showPreviewCard(cardJson: String) {
+        val card = runCatching { JSONObject(cardJson) }.getOrNull() ?: return
+        val rule = JSONObject().apply {
+            put("id", -1)
+            put("closeType", "manual")
+            put("source", "fixed")
+            put("fixedCardId", card.optInt("id", -1))
+        }
+        displayCard(card, rule, preview = true)
+    }
+
+    private fun displayCard(card: JSONObject, rule: JSONObject, preview: Boolean): Boolean {
+        if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
+        previewMode = preview
         val root = buildReminderCard(card, rule)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
@@ -863,7 +900,10 @@ class ReminderMonitorService : Service() {
     }
 
     private fun completeReview() {
-        sendBroadcast(Intent(ACTION_REVIEWED).setPackage(packageName))
+        // 预览不计入复习统计
+        if (!previewMode) {
+            sendBroadcast(Intent(ACTION_REVIEWED).setPackage(packageName))
+        }
         closeReminder()
     }
 
@@ -874,12 +914,16 @@ class ReminderMonitorService : Service() {
         reminderActionArea = null
         reminderCard = null
         reminderShowingBack = false
+        previewMode = false
+        val previewOnly = previewOnlyService
+        previewOnlyService = false
         val card = reminderView
         reminderView = null
         if (card != null && card.isAttachedToWindow) windowManager.removeView(card)
         val scrim = scrimView
         scrimView = null
         if (scrim != null && scrim.isAttachedToWindow) windowManager.removeView(scrim)
+        if (previewOnly) stopSelf()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -887,6 +931,8 @@ class ReminderMonitorService : Service() {
     companion object {
         const val ACTION_START = "cn.huanri.app.action.START_MONITOR"
         const val ACTION_UPDATE = "cn.huanri.app.action.UPDATE_MONITOR"
+        const val ACTION_PREVIEW = "cn.huanri.app.action.PREVIEW_CARD"
+        const val EXTRA_CARD_JSON = "cardJson"
         const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
         const val EXTRA_CONFIG_JSON = "configJson"
         const val EXTRA_CONFIG_PATH = "configPath"
@@ -902,6 +948,7 @@ class ReminderMonitorService : Service() {
         const val MODE_KEY = "mode"
         const val MODE_USAGE = "usage"
         const val MODE_ACCESSIBILITY = "accessibility"
+        const val MODE_BOTH = "both"
         private const val CONFIG_KEY = "config"
         private const val ACCESSIBILITY_DATE_KEY = "accessibilityUsageDate"
         private const val ACCESSIBILITY_USAGE_KEY = "accessibilityUsage"
@@ -915,6 +962,28 @@ class ReminderMonitorService : Service() {
 
         @Volatile
         private var activeInstance: ReminderMonitorService? = null
+
+        /** 请求展示一张卡片预览（与真实提醒共用同一原生渲染组件）。 */
+        fun requestPreview(context: Context, cardJson: String): Boolean {
+            val service = activeInstance
+            if (service != null) {
+                service.handler.post { service.showPreviewCard(cardJson) }
+                return true
+            }
+            return try {
+                val intent = Intent(context, ReminderMonitorService::class.java)
+                    .setAction(ACTION_PREVIEW)
+                    .putExtra(EXTRA_CARD_JSON, cardJson)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+                true
+            } catch (error: Exception) {
+                false
+            }
+        }
 
         fun onAccessibilityForegroundChanged(packageName: String) {
             val service = activeInstance ?: return

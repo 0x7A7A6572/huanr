@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -1149,6 +1150,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
   late String collectionName;
   late List<String> selectedCollections;
   late int? fixedCardId;
+  late int openCooldownSeconds;
+  bool showTriggerDetails = false;
 
   @override
   void initState() {
@@ -1176,28 +1179,46 @@ class _RuleFormPageState extends State<RuleFormPage> {
     selectedCollections = List<String>.of(rule?.effectiveCollections ??
         <String>[collectionName]);
     fixedCardId = rule?.fixedCardId;
-    _loadInstalledApps();
+    openCooldownSeconds = rule?.openCooldownSeconds ?? 60;
+    // 应用列表改为懒加载：进入编辑页不再预拉取（会卡顿），
+    // 只在用户点「选择」时加载，并全局缓存供下次秒开。
   }
 
+  /// 已安装应用列表缓存（跨规则编辑页共享）。
+  static List<InstalledApplication>? _cachedApps;
+  static String? _cachedAppsError;
+
   Future<void> _loadInstalledApps() async {
+    if (installedApps.isEmpty && _cachedApps != null) {
+      setState(() {
+        installedApps = List<InstalledApplication>.of(_cachedApps!);
+        loadingApps = false;
+        appLoadError = null;
+      });
+      return;
+    }
     setState(() {
       loadingApps = true;
       appLoadError = null;
     });
     try {
       final List<InstalledApplication> apps = await bridge.getInstalledApps();
+      _cachedApps = List<InstalledApplication>.of(apps);
+      _cachedAppsError = null;
       if (!mounted) return;
       setState(() {
         installedApps = apps;
         loadingApps = false;
       });
     } on PlatformException catch (error) {
+      _cachedAppsError = error.message ?? error.code;
       if (!mounted) return;
       setState(() {
         appLoadError = error.message ?? error.code;
         loadingApps = false;
       });
     } catch (error) {
+      _cachedAppsError = error.toString();
       if (!mounted) return;
       setState(() {
         appLoadError = error.toString();
@@ -1207,6 +1228,12 @@ class _RuleFormPageState extends State<RuleFormPage> {
   }
 
   Future<void> _chooseApp() async {
+    // 首次点击「选择」时才读取应用列表（懒加载），之后走缓存
+    if (installedApps.isEmpty) {
+      setState(() => loadingApps = true);
+      await _loadInstalledApps();
+      if (!mounted) return;
+    }
     final List<InstalledApplication> apps =
         List<InstalledApplication>.of(installedApps);
     for (int i = 0; i < appPackageNames.length; i++) {
@@ -1219,7 +1246,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
       }
     }
     if (apps.isEmpty) {
-      showInfo(context, '没有可选择的 App', appLoadError ?? '设备上暂时没有可提醒的应用。');
+      showInfo(context, '没有可选择的 App',
+          _cachedAppsError ?? appLoadError ?? '设备上暂时没有可提醒的应用。');
       return;
     }
     final List<InstalledApplication>? selected =
@@ -1357,6 +1385,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
       collectionNames:
           source == ContentSource.collection ? selectedCollections : const <String>[],
       fixedCardId: fixedCardId,
+      openCooldownSeconds: openCooldownSeconds,
     );
     await widget.store.saveRule(widget.original, updated);
     if (!mounted) return;
@@ -1465,6 +1494,65 @@ class _RuleFormPageState extends State<RuleFormPage> {
                           });
                         }
                       })),
+            ]),
+          ),
+          // 触发细节（可折叠）：把「短时间不重复触发」等参数暴露出来
+          FormSection(
+            title: '触发细节',
+            child: Column(children: <Widget>[
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => setState(
+                    () => showTriggerDetails = !showTriggerDetails),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(children: <Widget>[
+                    const Expanded(
+                      child: Text('同一 App 再次触发间隔',
+                          style: TextStyle(fontSize: 14, color: ink)),
+                    ),
+                    Text(
+                      openCooldownSeconds <= 0
+                          ? '不限制'
+                          : '$openCooldownSeconds 秒',
+                      style: const TextStyle(fontSize: 13, color: primary),
+                    ),
+                    Icon(
+                      showTriggerDetails
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 20,
+                      color: muted,
+                    ),
+                  ]),
+                ),
+              ),
+              if (showTriggerDetails)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      for (final int value in <int>[0, 30, 60, 120, 300, 600])
+                        ChoiceChip(
+                          label: Text(value == 0 ? '不限制' : '$value 秒'),
+                          selected: openCooldownSeconds == value,
+                          onSelected: (_) =>
+                              setState(() => openCooldownSeconds = value),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                ),
+              if (showTriggerDetails)
+                const Padding(
+                  padding: EdgeInsets.only(top: 8),
+                  child: Text(
+                    '间隔越短，「打开 App 就弹」越频繁；0 表示每次进入都弹。',
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ),
             ]),
           ),
           FormSection(
@@ -2327,6 +2415,8 @@ class _ReminderDialogState extends State<ReminderDialog> {
   }
 }
 
+/// 预览提醒效果：直接调用原生悬浮卡组件，与真实提醒使用同一套渲染，
+/// 保证「预览所见 = 实际弹出」。预览不计入复习统计、手动关闭。
 Future<void> showReminderPreview(BuildContext context, HuanriStore store,
     {StudyCard? card}) async {
   final StudyCard selected = card ??
@@ -2335,11 +2425,10 @@ Future<void> showReminderPreview(BuildContext context, HuanriStore store,
           type: StudyCardType.flip,
           front: '先添加一张学习卡片',
           back: '卡片会显示在这里');
-  await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.20),
-      builder: (BuildContext context) =>
-          ReminderDialog(store: store, card: selected));
+  final bool ok = await AndroidBridge()
+      .previewReminderCard(jsonEncode(selected.toJson()));
+  if (ok || !context.mounted) return;
+  showInfo(context, '预览失败', '无法显示提醒卡片，请确认已开启悬浮窗权限，且提醒服务未被系统限制。');
 }
 
 Future<int?> showNumberPicker(
