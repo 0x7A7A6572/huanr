@@ -28,6 +28,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -54,6 +55,10 @@ class ReminderMonitorService : Service() {
     private val adSessionDelayMs = mutableMapOf<String, Long>()
     private var adSessionPackage = ""
     private var redPacketView: View? = null
+    private var redPacketPackage = ""
+    private var redPacketRuleId: String? = null
+    private var redPacketAnimator: android.animation.ObjectAnimator? = null
+    private var redPacketBreatheY: android.animation.ObjectAnimator? = null
     private val lastRedPacketAt = mutableMapOf<String, Long>()
     private val redPacketCount = mutableMapOf<String, Int>()
     private val redPacketSessionStart = mutableMapOf<String, Long>()
@@ -482,6 +487,9 @@ class ReminderMonitorService : Service() {
     private fun handleFloatingRules(packageName: String, now: Long) {
         if (packageName.isBlank()) return
         if (!Settings.canDrawOverlays(this)) return
+        // 多 App 方案：红包只属于弹出时所在的那个 App；切走到别的 App 就收起，
+        // 回到原 App 且未点击时重新出现（不重新计时）。
+        if (redPacketView != null && redPacketPackage != packageName) removeRedPacket()
         if (redPacketView != null) return
         if (packageName != adSessionPackage) {
             adSessionPackage = packageName
@@ -512,32 +520,57 @@ class ReminderMonitorService : Service() {
             val last = lastRedPacketAt[ruleId] ?: 0L
             val dueAt = if (last == 0L) firstDueAt else maxOf(firstDueAt, last + intervalMs)
             if (now < dueAt) continue
-            if (showRedPacket()) {
-                lastRedPacketAt[ruleId] = now
-                redPacketCount[ruleId] = sent + 1
-            }
+            showRedPacket(ruleId)
+            return
         }
     }
 
-    /** 在屏幕上随机位置飘出一个红包，点击打开资料，8 秒后自动消失。 */
-    private fun showRedPacket(): Boolean {
+    /**
+     * 在目标 App 内随机位置飘出一个红包：呼吸缩放 + 文案气泡（3 秒后收起）。
+     * 不点击不会消失；点击后展示资料并 toast「是学习大礼包哦~」。
+     */
+    private fun showRedPacket(ruleId: String): Boolean {
         if (redPacketView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         val bitmap = loadRedPacketBitmap() ?: return false
         return try {
-            val size = dp(88)
+            val packetSize = dp(64)
             val metrics = resources.displayMetrics
             val image = ImageView(this).apply {
                 setImageBitmap(bitmap)
                 scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            val bubble = TextView(this).apply {
+                text = RED_PACKET_BUBBLE_TEXT
+                textSize = 12f
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = roundedBackground(0xFFE8453C.toInt(), dp(14).toFloat())
+                alpha = 0f
+            }
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
+                    rightMargin = dp(6)
+                    gravity = Gravity.CENTER_VERTICAL
+                })
+                addView(image, LinearLayout.LayoutParams(packetSize, packetSize))
                 setOnClickListener {
+                    val clickedRuleId = redPacketRuleId
                     removeRedPacket()
+                    Toast.makeText(this@ReminderMonitorService, "是学习大礼包哦~", Toast.LENGTH_SHORT).show()
                     showAdCard()
+                    // 只有点击过才计入间隔与每日次数；不点击就一直在
+                    if (clickedRuleId != null) {
+                        lastRedPacketAt[clickedRuleId] = System.currentTimeMillis()
+                        redPacketCount[clickedRuleId] = (redPacketCount[clickedRuleId] ?: 0) + 1
+                    }
                 }
             }
             val params = WindowManager.LayoutParams(
-                size,
-                size,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 } else {
@@ -550,14 +583,33 @@ class ReminderMonitorService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (Math.random() * (metrics.widthPixels - size - dp(24))).toInt().coerceAtLeast(dp(8))
-                y = (dp(140) +
-                    Math.random() * (metrics.heightPixels - dp(420))).toInt()
+                x = (Math.random() * (metrics.widthPixels - dp(260) - dp(16)))
+                    .toInt().coerceAtLeast(dp(8))
+                y = (dp(160) + Math.random() * (metrics.heightPixels - dp(460))).toInt()
             }
-            windowManager.addView(image, params)
-            redPacketView = image
-            handler.removeCallbacks(removeRedPacketTask)
-            handler.postDelayed(removeRedPacketTask, 8_000L)
+            windowManager.addView(container, params)
+            redPacketView = container
+            redPacketPackage = foregroundPackage
+            redPacketRuleId = ruleId
+            // 呼吸效果：缩放来回循环，吸引注意力
+            redPacketAnimator = ObjectAnimator.ofFloat(image, View.SCALE_X, 1f, 0.88f, 1f).apply {
+                duration = 1100
+                repeatCount = ObjectAnimator.INFINITE
+            }
+            val breatheY = ObjectAnimator.ofFloat(image, View.SCALE_Y, 1f, 0.88f, 1f).apply {
+                duration = 1100
+                repeatCount = ObjectAnimator.INFINITE
+            }
+            redPacketBreatheY = breatheY
+            redPacketAnimator?.start()
+            breatheY.start()
+            // 文案气泡：弹出 → 停留 3 秒 → 收起
+            bubble.animate().alpha(1f).setDuration(220).start()
+            handler.postDelayed({
+                if (redPacketView === container) {
+                    bubble.animate().alpha(0f).setDuration(300).start()
+                }
+            }, 3_200L)
             true
         } catch (error: Exception) {
             false
@@ -566,6 +618,12 @@ class ReminderMonitorService : Service() {
 
     private fun removeRedPacket() {
         handler.removeCallbacks(removeRedPacketTask)
+        redPacketAnimator?.cancel()
+        redPacketBreatheY?.cancel()
+        redPacketAnimator = null
+        redPacketBreatheY = null
+        redPacketPackage = ""
+        redPacketRuleId = null
         val view = redPacketView ?: return
         redPacketView = null
         if (view.isAttachedToWindow) {
@@ -1319,6 +1377,10 @@ class ReminderMonitorService : Service() {
         )
 
         private const val AD_CHANNEL_ID = "huanri_ad_notifications"
+
+        /** 悬浮红包的气泡文案：出现时展示，3 秒后收起。 */
+        private const val RED_PACKET_BUBBLE_TEXT = "你有一个红包待领取"
+
         private const val AD_NOTIFICATION_ID_BASE = 3000
         private const val AD_REQUEST_CODE_BASE = 7000
         const val EXTRA_OPEN_REMINDER = "openReminder"
