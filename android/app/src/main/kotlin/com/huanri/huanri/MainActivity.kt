@@ -37,12 +37,13 @@ class MainActivity : FlutterActivity() {
         dispatchOpenReminder()
     }
 
-    /** 通知栏广告被点击：打开 App 并用原生悬浮卡展示一张学习资料。 */
+    /** 通知栏广告被点击：打开 App 并用原生悬浮卡展示该规则配置的学习资料。 */
     private fun dispatchOpenReminder() {
         val intent = pendingOpenReminder ?: return
         if (!intent.getBooleanExtra(ReminderMonitorService.EXTRA_OPEN_REMINDER, false)) return
         pendingOpenReminder = null
-        ReminderMonitorService.showAdCardFromNotification()
+        val ruleId = intent.getIntExtra(ReminderMonitorService.EXTRA_RULE_ID, -1)
+        ReminderMonitorService.showAdCardFromNotification(ruleId)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

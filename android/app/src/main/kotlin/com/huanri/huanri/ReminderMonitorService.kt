@@ -47,6 +47,8 @@ class ReminderMonitorService : Service() {
     private var monitorMode = MODE_USAGE
     private val accessibilityUsageMs = mutableMapOf<String, Long>()
     private val firedDurationRules = mutableSetOf<String>()
+    private val firedReviveRules = mutableSetOf<String>()
+    private var reviveCountdownTimer: CountDownTimer? = null
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
     private val lastAdNotificationAt = mutableMapOf<String, Long>()
     private val adNotificationCount = mutableMapOf<String, Int>()
@@ -253,6 +255,7 @@ class ReminderMonitorService : Service() {
         if (monitorMode == MODE_ACCESSIBILITY) {
             if (foregroundPackage.isNotBlank()) {
                 handleDurationRules(foregroundPackage, now)
+                handleReviveRules(foregroundPackage, now)
                 handleNotificationRules(foregroundPackage, now)
                 handleFloatingRules(foregroundPackage, now)
             }
@@ -280,6 +283,7 @@ class ReminderMonitorService : Service() {
         lastEventTimestamp = maxOf(lastEventTimestamp, now)
         if (foregroundPackage.isNotBlank()) {
             handleDurationRules(foregroundPackage, now)
+            handleReviveRules(foregroundPackage, now)
             handleNotificationRules(foregroundPackage, now)
             handleFloatingRules(foregroundPackage, now)
         }
@@ -552,19 +556,27 @@ class ReminderMonitorService : Service() {
                 background = roundedBackground(0xFFE8453C.toInt(), dp(14).toFloat())
                 alpha = 0f
             }
+            // 图片在左、文案在右（对齐极速版样式）
             val container = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                addView(image, LinearLayout.LayoutParams(packetSize, packetSize))
                 addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
-                    rightMargin = dp(6)
+                    leftMargin = dp(6)
                     gravity = Gravity.CENTER_VERTICAL
                 })
-                addView(image, LinearLayout.LayoutParams(packetSize, packetSize))
                 setOnClickListener {
                     val clickedRuleId = redPacketRuleId
                     removeRedPacket()
-                    Toast.makeText(this@ReminderMonitorService, "是学习大礼包哦~", Toast.LENGTH_SHORT).show()
-                    showAdCard()
+                    showAdCard(clickedRuleId?.toIntOrNull() ?: -1)
+                    // Toast 延后一点，避免被刚弹出的全屏卡片盖住
+                    handler.postDelayed({
+                        Toast.makeText(
+                            this@ReminderMonitorService,
+                            "是学习大礼包哦~",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }, 600L)
                     // 只有点击过才计入间隔与每日次数；不点击就一直在
                     if (clickedRuleId != null) {
                         lastRedPacketAt[clickedRuleId] = System.currentTimeMillis()
@@ -653,6 +665,7 @@ class ReminderMonitorService : Service() {
 
         usageDateKey = dateKey
         firedDurationRules.clear()
+        firedReviveRules.clear()
         if (monitorMode == MODE_ACCESSIBILITY) accessibilityUsageMs.clear()
         if (foregroundPackage.isNotBlank()) {
             foregroundSince = dayStartMillis(timestamp)
@@ -871,25 +884,35 @@ class ReminderMonitorService : Service() {
         displayCard(card, rule, preview = true)
     }
 
-    /** 通知栏广告被点击：用同一套原生卡片展示一张随机资料（计入复习）。 */
-    fun showAdCard() {
-        val cards = readCards()
-        if (cards.isEmpty()) return
-        val card = cards.random()
-        val rule = JSONObject().apply {
+    /** 通知栏广告被点击：用同一套原生卡片展示资料（按规则数据源抽卡）。 */
+    fun showAdCard(ruleId: Int) {
+        val rules = readRules()
+        val rule = if (ruleId >= 0) {
+            rules.firstOrNull { it.optInt("id") == ruleId }
+        } else {
+            null
+        }
+        val card = if (rule != null) chooseCard(rule) else readCards().randomOrNull()
+        if (card == null) return
+        val displayRule = rule ?: JSONObject().apply {
             put("id", -1)
             put("closeType", "manual")
             put("source", "random")
         }
-        displayCard(card, rule, preview = false)
+        displayCard(card, displayRule, preview = false)
     }
 
-    private fun displayCard(card: JSONObject, rule: JSONObject, preview: Boolean): Boolean {
+    private fun displayCard(
+        card: JSONObject,
+        rule: JSONObject,
+        preview: Boolean,
+        lockSeconds: Int = 0,
+    ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         previewMode = preview
         reminderRule = rule
-        val root = buildReminderCard(card, rule)
+        val root = buildReminderCard(card, rule, lockSeconds)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
         windowManager.addView(root, overlayParams(touchable = true))
@@ -1010,7 +1033,11 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun buildReminderCard(card: JSONObject, rule: JSONObject): View {
+    private fun buildReminderCard(
+        card: JSONObject,
+        rule: JSONObject,
+        lockSeconds: Int = 0,
+    ): View {
         val type = card.optString("type")
         val typeLabel = when (type) {
             "knowledge" -> "知识点卡"
@@ -1132,10 +1159,21 @@ class ReminderMonitorService : Service() {
         val skip = actionButton("跳过", filled = false)
         skip.setOnClickListener { closeReminder() }
         val skipParams = LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
-        actionArea.addView(skip, skipParams)
+        // 「看广告复活」锁定模式：不给跳过按钮，必须等倒计时
+        if (lockSeconds <= 0) actionArea.addView(skip, skipParams)
         container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
 
-        if (type == "flip") {
+        if (lockSeconds > 0) {
+            // 右上角不太明显的关闭按钮（应急出口）
+            topBar.addView(TextView(this).apply {
+                text = "×"
+                textSize = 17f
+                setTextColor(0x558A8A8A)
+                setPadding(dp(10), 0, 0, 0)
+                setOnClickListener { closeReminder() }
+            })
+            startLockCountdown(primaryButton, lockSeconds)
+        } else if (type == "flip") {
             primaryButton.setOnClickListener { flipCardToBack() }
         } else {
             primaryButton.setOnClickListener { completeReview() }
@@ -1223,8 +1261,63 @@ class ReminderMonitorService : Service() {
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
 
-    private fun onCardTapped() {
-        val card = reminderCard ?: return
+    /** 「看广告复活」：按钮锁定倒计时，看满才能继续用 App。 */
+    private fun startLockCountdown(button: TextView, lockSeconds: Int) {
+        reviveCountdownTimer?.cancel()
+        var remaining = lockSeconds
+        button.isEnabled = false
+        button.alpha = 0.55f
+        button.text = "还需 ${remaining} 秒"
+        reviveCountdownTimer = object : CountDownTimer(lockSeconds * 1000L, 1000L) {
+            override fun onTick(millisUntilFinished: Long) {
+                remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
+                button.text = "还需 ${remaining} 秒"
+            }
+
+            override fun onFinish() {
+                button.isEnabled = true
+                button.alpha = 1f
+                button.text = "继续使用 App"
+                button.setOnClickListener { completeReview() }
+            }
+        }.start()
+    }
+
+    // ---------------- 看广告复活 ----------------
+
+    private fun handleReviveRules(packageName: String, now: Long) {
+        if (packageName.isBlank()) return
+        val activeSessionStart = maxOf(foregroundSince, dayStartMillis(now))
+        val activeSessionUsage = (now - activeSessionStart).coerceAtLeast(0L)
+        val totalUsageMs = if (monitorMode == MODE_ACCESSIBILITY) {
+            (accessibilityUsageMs[packageName] ?: 0L) + activeSessionUsage
+        } else {
+            foregroundUsageAtSessionStart + activeSessionUsage
+        }
+        val rules = readRules().filter {
+            rulePackages(it).contains(packageName) && ruleHasTrigger(it, "revive")
+        }
+        for (rule in rules) {
+            val ruleId = rule.optInt("id").toString()
+            val requiredMs = modeConfig(rule, "revive", "minutes", "minutes", 60)
+                .coerceAtLeast(1) * 60_000L
+            if (totalUsageMs >= requiredMs && firedReviveRules.add(ruleId)) {
+                showReviveCard(rule)
+                return
+            }
+        }
+    }
+
+    private fun showReviveCard(rule: JSONObject) {
+        if (reminderView != null) return
+        if (isQuietHours(System.currentTimeMillis())) return
+        val card = chooseCard(rule) ?: return
+        val lockSeconds = modeConfig(rule, "revive", "lockSeconds", "lockSeconds", 15)
+            .coerceAtLeast(5)
+        displayCard(card, rule, preview = false, lockSeconds = lockSeconds)
+    }
+
+    private fun onCardTapped() {        val card = reminderCard ?: return
         if (card.optString("type") == "flip" && !reminderShowingBack) {
             flipCardToBack()
         }
@@ -1309,6 +1402,8 @@ class ReminderMonitorService : Service() {
     private fun closeReminder() {
         closeTimer?.cancel()
         closeTimer = null
+        reviveCountdownTimer?.cancel()
+        reviveCountdownTimer = null
         reminderWebView = null
         reminderActionArea = null
         reminderCard = null
@@ -1418,10 +1513,10 @@ class ReminderMonitorService : Service() {
             }
         }
 
-        /** 通知点击：让运行中的服务用原生卡展示一张资料（与真实提醒同一渲染）。 */
-        fun showAdCardFromNotification(): Boolean {
+        /** 通知点击：让运行中的服务用原生卡展示资料（按规则数据源抽卡）。 */
+        fun showAdCardFromNotification(ruleId: Int): Boolean {
             val service = activeInstance ?: return false
-            service.handler.post { service.showAdCard() }
+            service.handler.post { service.showAdCard(ruleId) }
             return true
         }
 

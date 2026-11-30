@@ -49,9 +49,9 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.onOpen ||
         TriggerType.afterMinutes ||
         TriggerType.notification ||
-        TriggerType.floating =>
+        TriggerType.floating ||
+        TriggerType.revive =>
           true,
-        TriggerType.revive => false,
       };
 
   /// 该模式默认配置。
@@ -76,7 +76,7 @@ extension TriggerTypeMeta on TriggerType {
           },
         TriggerType.revive => <String, Object?>{
             'minutes': 60,
-            'requiredCards': 3,
+            'lockSeconds': 15,
           },
       };
 }

@@ -1397,6 +1397,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
     if (type == TriggerType.notification || type == TriggerType.floating) {
       return _buildNotificationConfig(type, mode);
     }
+    if (type == TriggerType.revive) {
+      return _buildReviveConfig(mode);
+    }
     return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1443,6 +1446,62 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 visualDensity: VisualDensity.compact,
               ),
           ]),
+        ]);
+  }
+
+  /// 看广告复活：用满 X 分钟后锁定，必须看满 Y 秒才能继续用。
+  Widget _buildReviveConfig(RuleMode mode) {
+    final int lockSeconds = mode.intOf('lockSeconds', 15);
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(children: <Widget>[
+            const Text('连续使用满',
+                style: TextStyle(fontSize: 13, color: ink)),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 72,
+              child: TextFormField(
+                initialValue: '${mode.minutes}',
+                keyboardType: TextInputType.number,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 14),
+                decoration: const InputDecoration(
+                    isDense: true,
+                    contentPadding:
+                        EdgeInsets.symmetric(vertical: 8, horizontal: 8)),
+                onChanged: (String value) {
+                  final int? parsed = int.tryParse(value.trim());
+                  if (parsed != null && parsed > 0) {
+                    _updateMode(
+                        TriggerType.revive, <String, Object?>{'minutes': parsed});
+                  }
+                },
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Text('分钟后锁定', style: TextStyle(fontSize: 13, color: ink)),
+          ]),
+          const Padding(
+            padding: EdgeInsets.only(top: 10, bottom: 6),
+            child: Text('必须看知识点满多久才能关闭',
+                style: TextStyle(fontSize: 12, color: muted)),
+          ),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final int seconds in <int>[10, 15, 30, 60])
+              ChoiceChip(
+                label: Text('$seconds 秒'),
+                selected: lockSeconds == seconds,
+                onSelected: (_) => _updateMode(TriggerType.revive,
+                    <String, Object?>{'lockSeconds': seconds}),
+                visualDensity: VisualDensity.compact,
+              ),
+          ]),
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('倒计时期间不能关闭（右上角留了一个小 ×）。',
+                style: TextStyle(fontSize: 12, color: muted)),
+          ),
         ]);
   }
 
