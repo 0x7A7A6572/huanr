@@ -103,7 +103,7 @@ class LlmService {
         executeTool,
     void Function(String delta)? onTextDelta,
     void Function(String toolName)? onToolCall,
-    int maxToolRounds = 6,
+    int maxToolRounds = 20,
   }) async {
     final List<Map<String, Object?>> messages = <Map<String, Object?>>[
       <String, Object?>{'role': 'system', 'content': systemPrompt},
