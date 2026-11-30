@@ -57,6 +57,7 @@ class ReminderMonitorService : Service() {
     private var redPacketView: View? = null
     private var redPacketPackage = ""
     private var redPacketRuleId: String? = null
+    private var adNotificationId = 20_000
     private var redPacketAnimator: android.animation.ObjectAnimator? = null
     private var redPacketBreatheY: android.animation.ObjectAnimator? = null
     private val lastRedPacketAt = mutableMapOf<String, Long>()
@@ -436,7 +437,10 @@ class ReminderMonitorService : Service() {
                     .setContentIntent(pending)
                     .build()
             }
-            manager.notify(AD_NOTIFICATION_ID_BASE + ruleId, notification)
+            // 每条通知用独立 id，这样才能像真实 App 一样堆叠，而不是互相覆盖
+            adNotificationId += 1
+            val notifyId = adNotificationId
+            manager.notify(notifyId, notification)
             true
         } catch (error: Exception) {
             false
@@ -583,9 +587,9 @@ class ReminderMonitorService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (Math.random() * (metrics.widthPixels - dp(260) - dp(16)))
-                    .toInt().coerceAtLeast(dp(8))
-                y = (dp(160) + Math.random() * (metrics.heightPixels - dp(460))).toInt()
+                // 跟极速版一样：固定在左上角、左贴边留 18dp
+                x = dp(18)
+                y = dp(150)
             }
             windowManager.addView(container, params)
             redPacketView = container
