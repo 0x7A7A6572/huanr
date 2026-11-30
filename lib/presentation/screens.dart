@@ -195,7 +195,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                                     Text(
                                         monitoring
                                             ? '打开目标 App 或达到时长时会弹出学习卡片'
-                                            : '开启后，换日会在后台检查你设置的提醒规则',
+                                            : '开启后，广告学习法会在后台检查你设置的提醒规则',
                                         style: const TextStyle(
                                             fontSize: 12, color: muted)),
                                   ],
@@ -1019,7 +1019,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       builder: (BuildContext context) => AlertDialog(
         title: const Text('启用无障碍备用触发'),
         content: const Text(
-          '启用后，换日会接收 Android 的窗口切换事件，并只读取事件中的应用包名，用来判断是否打开了你配置的目标 App、计算其前台时长。不会读取屏幕文字或输入内容，也不会代你点击。信息只在本机处理，不会上传。你可以随时在系统设置中关闭此服务。',
+          '启用后，广告学习法会接收 Android 的窗口切换事件，并只读取事件中的应用包名，用来判断是否打开了你配置的目标 App、计算其前台时长。不会读取屏幕文字或输入内容，也不会代你点击。信息只在本机处理，不会上传。你可以随时在系统设置中关闭此服务。',
         ),
         actions: <Widget>[
           TextButton(
@@ -1107,7 +1107,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                     enabled: false,
                     statusLabel: '查看说明',
                     onPressed: () => showInfo(context, '自启动权限',
-                        '部分 Android 厂商会在电池或应用管理中提供自启动设置。请允许“换日”在后台运行。')),
+                        '部分 Android 厂商会在电池或应用管理中提供自启动设置。请允许“广告学习法”在后台运行。')),
                 const Divider(height: 1, indent: 54),
                 PermissionRow(
                     icon: Icons.battery_saver_outlined,
@@ -1125,10 +1125,11 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                 ListTile(
                     leading:
                         const Icon(Icons.info_outline_rounded, color: muted),
-                    title: const Text('关于换日'),
+                    title: const Text('关于广告学习法'),
                     trailing:
                         const Icon(Icons.chevron_right_rounded, color: muted),
-                    onTap: () => showInfo(context, '换日', '把碎片时间变成一次轻松的主动回忆。')),
+                    onTap: () => showInfo(context, '广告学习法',
+                        '把广告抓注意力的手法用在学习上：你打开 App 的那一刻，就是学习的一刻。')),
                 const Divider(height: 1, indent: 54),
                 ListTile(
                     leading: const Icon(Icons.feedback_outlined, color: muted),

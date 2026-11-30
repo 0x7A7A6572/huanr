@@ -188,7 +188,7 @@ class ReminderMonitorService : Service() {
             "后台运行（静默）",
             NotificationManager.IMPORTANCE_MIN,
         ).apply {
-            description = "换日后台监控时显示，静默不打扰"
+            description = "广告学习法后台监控时显示，静默不打扰"
             setShowBadge(false)
             setSound(null, null)
             enableVibration(false)
@@ -209,7 +209,7 @@ class ReminderMonitorService : Service() {
         }
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
-            .setContentTitle("换日正在运行")
+            .setContentTitle("广告学习法正在运行")
             .setContentText("按你的规则准备轻量学习提醒")
             .setOngoing(true)
             .setOnlyAlertOnce(true)

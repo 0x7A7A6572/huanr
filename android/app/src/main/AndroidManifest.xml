@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
-        android:label="换日"
+        android:label="广告学习法"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -44,7 +44,7 @@
         <service
             android:name=".HuanriAccessibilityService"
             android:exported="true"
-            android:label="换日无障碍备用触发"
+            android:label="广告学习法·无障碍触发"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

@@ -639,7 +639,7 @@ class _AssistantPageState extends State<AssistantPage> {
   // ------------------------- 发送 -------------------------
 
   String get _systemPrompt => <String>[
-        '你是「换日」App 内置的学习助手。换日是一款 Android 学习提醒应用：在用户打开目标应用或累计使用一段时间后，弹出学习卡片进行主动回忆。',
+        '你是「广告学习法」App 内置的学习助手。「广告学习法」是一款 Android 学习提醒应用：把广告抓注意力的那套手法用在学习上——在用户打开目标应用或累计使用一段时间后，用醒目的卡片吸引注意力，弹出学习卡片进行主动回忆。',
         '用户的资料库是学习资料的集合，每条资料有唯一 id、类型（翻转卡 flip / 知识点 knowledge / 轻任务 task）和一个标签（tag，即分类）。',
         '你拥有资料库的完整管理能力：',
         '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',
