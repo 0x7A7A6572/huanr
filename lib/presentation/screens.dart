@@ -9,8 +9,6 @@ import '../domain/models.dart';
 import '../services/android_bridge.dart';
 
 import 'assistant_page.dart';
-import 'bottom_bar_view.dart';
-import 'tab_icon_data.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({required this.store, super.key});
@@ -23,41 +21,6 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int selectedTab = 0;
-  late final List<TabIconData> tabIconsList = <TabIconData>[
-    TabIconData(
-      index: 0,
-      imagePath: 'assets/fitness_app/tab_1.png',
-      selectedImagePath: 'assets/fitness_app/tab_1s.png',
-      isSelected: true,
-    ),
-    TabIconData(
-      index: 1,
-      imagePath: 'assets/fitness_app/tab_2.png',
-      selectedImagePath: 'assets/fitness_app/tab_2s.png',
-      isSelected: false,
-    ),
-    TabIconData(
-      index: 2,
-      imagePath: 'assets/fitness_app/tab_3.png',
-      selectedImagePath: 'assets/fitness_app/tab_3s.png',
-      isSelected: false,
-    ),
-    TabIconData(
-      index: 3,
-      imagePath: 'assets/fitness_app/tab_4.png',
-      selectedImagePath: 'assets/fitness_app/tab_4s.png',
-      isSelected: false,
-    ),
-  ];
-
-  void _selectTab(int index) {
-    setState(() {
-      selectedTab = index;
-      for (final TabIconData tab in tabIconsList) {
-        tab.isSelected = tab.index == index;
-      }
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,40 +30,26 @@ class _HomePageState extends State<HomePage> {
       AssistantPage(store: widget.store),
       ProfilePage(store: widget.store),
     ];
-    // 模板原版结构：底栏悬浮叠在 body Stack 上，而不是 Scaffold.bottomNavigationBar
-    // （后者会给出全高约束，Column 默认 max 会把底栏撑成整屏）。
     return Scaffold(
       backgroundColor: canvas,
-      body: Stack(
-        children: <Widget>[
-          Positioned.fill(
-            child: Padding(
-              padding: EdgeInsets.only(
-                  bottom: MediaQuery.of(context).padding.bottom + 128),
-              child: SafeArea(
-                bottom: false,
-                child: pages[selectedTab],
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            // 显式高度上限：62px 形状 + 38px 圆钮上探 + 底部安全区。
-            // 不给紧约束的话内层 Column(max) 会把白底撑成整屏。
-            child: SizedBox(
-              height: MediaQuery.of(context).padding.bottom + 100,
-              child: BottomBarView(
-                tabIconsList: tabIconsList,
-                changeIndex: _selectTab,
-                addClick: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                        builder: (BuildContext context) =>
-                            CardFormPage(store: widget.store))),
-              ),
-            ),
-          ),
+      body: SafeArea(bottom: false, child: pages[selectedTab]),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: selectedTab,
+        onDestinationSelected: (int index) =>
+            setState(() => selectedTab = index),
+        backgroundColor: Colors.white,
+        indicatorColor: softTeal,
+        height: 68,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        destinations: const <NavigationDestination>[
+          NavigationDestination(
+              icon: Icon(Icons.school_outlined), label: '学习'),
+          NavigationDestination(
+              icon: Icon(Icons.library_books_outlined), label: '资料库'),
+          NavigationDestination(
+              icon: Icon(Icons.smart_toy_outlined), label: '助手'),
+          NavigationDestination(
+              icon: Icon(Icons.person_outline_rounded), label: '我的'),
         ],
       ),
     );
@@ -435,6 +384,7 @@ class _CardsPageState extends State<CardsPage> {
   final TextEditingController searchController = TextEditingController();
   String searchQuery = '';
   String? activeTag;
+  bool showFilters = false;
 
   HuanriStore get store => widget.store;
 
@@ -537,45 +487,136 @@ class _CardsPageState extends State<CardsPage> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                    selectedCardIds.isEmpty
-                        ? '共 ${store.cards.length} 条资料 · 今日已复习 ${store.reviewedToday} 条'
-                        : '共 ${store.cards.length} 条资料',
-                    style: const TextStyle(fontSize: 13, color: muted)),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
-              child: TextField(
-                controller: searchController,
-                onChanged: (String value) => setState(() => searchQuery = value),
-                decoration: InputDecoration(
-                  hintText: '搜索内容或标签',
-                  prefixIcon: const Icon(Icons.search_rounded,
-                      size: 20, color: muted),
-                  isDense: true,
-                  suffixIcon: searchQuery.isEmpty
-                      ? null
-                      : IconButton(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: const BorderRadius.all(Radius.circular(38.0)),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                        color: Colors.grey.withValues(alpha: 0.2),
+                        offset: const Offset(0, 2),
+                        blurRadius: 8.0),
+                  ],
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 16, right: 8),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.search_rounded,
+                          size: 22, color: muted),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: searchController,
+                          onChanged: (String value) =>
+                              setState(() => searchQuery = value),
+                          style: const TextStyle(
+                              fontFamily: 'WorkSans', fontSize: 16),
+                          decoration: const InputDecoration(
+                            hintText: '搜索内容或标签',
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            filled: false,
+                            isDense: true,
+                            contentPadding:
+                                EdgeInsets.symmetric(vertical: 16),
+                          ),
+                        ),
+                      ),
+                      if (searchQuery.isNotEmpty)
+                        IconButton(
                           icon: const Icon(Icons.close_rounded,
-                              size: 18, color: muted),
+                              size: 20, color: muted),
                           onPressed: () {
                             searchController.clear();
                             setState(() => searchQuery = '');
                           },
+                        )
+                      else
+                        Container(
+                          decoration: BoxDecoration(
+                            color: primary,
+                            borderRadius: const BorderRadius.all(
+                                Radius.circular(38.0)),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                  color: Colors.grey.withValues(alpha: 0.4),
+                                  offset: const Offset(0, 2),
+                                  blurRadius: 8.0),
+                            ],
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: const BorderRadius.all(
+                                  Radius.circular(38.0)),
+                              onTap: () => setState(
+                                  () => showFilters = !showFilters),
+                              child: const Padding(
+                                padding: EdgeInsets.all(14.0),
+                                child: Icon(Icons.search_rounded,
+                                    size: 20, color: Colors.white),
+                              ),
+                            ),
+                          ),
                         ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            if (allTags.isNotEmpty)
+            // 模板筛选行：'N 条资料' + '筛选' + sort 图标（点按展开标签行）
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8.0),
+                      child: Text(
+                        selectedCardIds.isEmpty
+                            ? '${store.cards.length} 条资料 · 今日已复习 ${store.reviewedToday} 条'
+                            : '${filteredCards.length} / ${store.cards.length} 条资料',
+                        style: const TextStyle(fontWeight: FontWeight.w100, fontSize: 16, color: ink),
+                      ),
+                    ),
+                  ),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius:
+                          const BorderRadius.all(Radius.circular(4.0)),
+                      onTap: () => setState(() => showFilters = !showFilters),
+                      child: const Padding(
+                        padding: EdgeInsets.only(left: 8),
+                        child: Row(
+                          children: <Widget>[
+                            Text('筛选',
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w100,
+                                    fontSize: 16,
+                                    color: ink)),
+                            Padding(
+                              padding: EdgeInsets.all(8.0),
+                              child: Icon(Icons.sort,
+                                  color: primary, size: 22),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (showFilters && allTags.isNotEmpty)
               SizedBox(
                 height: 40,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
                   children: <Widget>[
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
@@ -585,9 +626,11 @@ class _CardsPageState extends State<CardsPage> {
                         onSelected: (bool selected) =>
                             setState(() => activeTag = null),
                         labelStyle: TextStyle(
+                            fontFamily: 'WorkSans',
                             fontSize: 12,
-                            color: activeTag == null ? primary : muted),
-                        selectedColor: softTeal,
+                            color:
+                                activeTag == null ? Colors.white : muted),
+                        selectedColor: primary,
                         showCheckmark: false,
                         visualDensity: VisualDensity.compact,
                       ),
@@ -602,8 +645,10 @@ class _CardsPageState extends State<CardsPage> {
                           onSelected: (bool value) => setState(
                               () => activeTag = selected ? null : tag),
                           labelStyle: TextStyle(
-                              fontSize: 12, color: selected ? primary : muted),
-                          selectedColor: softTeal,
+                              fontFamily: 'WorkSans',
+                              fontSize: 12,
+                              color: selected ? Colors.white : muted),
+                          selectedColor: primary,
                           showCheckmark: false,
                           visualDensity: VisualDensity.compact,
                         ),
@@ -655,76 +700,169 @@ class _CardsPageState extends State<CardsPage> {
                             const SizedBox(height: 12),
                         itemBuilder: (BuildContext context, int index) {
                           final StudyCard card = cards[index];
-                        return Card(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () {
-                              if (selectedCardIds.isNotEmpty) {
-                                setState(() {
-                                  if (!selectedCardIds.add(card.id)) {
-                                    selectedCardIds.remove(card.id);
-                                  }
-                                });
-                              } else {
-                                _editCard(context, card);
-                              }
-                            },
-                            onLongPress: () => setState(() {
-                              selectedCardIds.add(card.id);
-                            }),
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Row(children: <Widget>[
-                                    Pill(label: card.typeLabel),
-                                    if (card.tag.isNotEmpty) ...<Widget>[
-                                      const SizedBox(width: 8),
-                                      Text(card.tag,
-                                          style: const TextStyle(
-                                              fontSize: 12, color: muted))
-                                    ],
-                                    const Spacer(),
-                                    if (selectedCardIds.isNotEmpty)
-                                      Icon(
-                                        selectedCardIds.contains(card.id)
-                                            ? Icons.check_circle_rounded
-                                            : Icons.radio_button_unchecked,
-                                        color: selectedCardIds.contains(card.id)
-                                            ? primary
-                                            : muted,
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: const BorderRadius.all(
+                                  Radius.circular(16.0)),
+                              boxShadow: <BoxShadow>[
+                                BoxShadow(
+                                    color: Colors.grey.withValues(alpha: 0.2),
+                                    offset: const Offset(0, 2),
+                                    blurRadius: 8.0),
+                              ],
+                            ),
+                            child: InkWell(
+                              borderRadius: const BorderRadius.all(
+                                  Radius.circular(16.0)),
+                              onTap: () {
+                                if (selectedCardIds.isNotEmpty) {
+                                  setState(() {
+                                    if (!selectedCardIds.add(card.id)) {
+                                      selectedCardIds.remove(card.id);
+                                    }
+                                  });
+                                } else {
+                                  _editCard(context, card);
+                                }
+                              },
+                              onLongPress: () => setState(() {
+                                selectedCardIds.add(card.id);
+                              }),
+                              child: ClipRRect(
+                                borderRadius: const BorderRadius.all(
+                                    Radius.circular(16.0)),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    // 模板房卡的"图片区"：青绿渐变横带，承载标签与类型
+                                    Stack(
+                                      children: <Widget>[
+                                        Container(
+                                          height: 76,
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              colors: <Color>[
+                                                primary,
+                                                HexColor('#34877F'),
+                                              ],
+                                              begin: Alignment.topLeft,
+                                              end: Alignment.bottomRight,
+                                            ),
+                                          ),
+                                          child: Center(
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: <Widget>[
+                                                Icon(
+                                                  card.type ==
+                                                          StudyCardType
+                                                              .knowledge
+                                                      ? Icons
+                                                          .lightbulb_outline_rounded
+                                                      : card.type ==
+                                                              StudyCardType
+                                                                  .task
+                                                          ? Icons
+                                                              .checklist_rounded
+                                                          : Icons
+                                                              .flip_rounded,
+                                                  color: Colors.white,
+                                                  size: 20,
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Text(
+                                                  card.tag.isEmpty
+                                                      ? card.typeLabel
+                                                      : card.tag,
+                                                  style: const TextStyle(
+                                                    fontFamily: 'WorkSans',
+                                                    fontWeight:
+                                                        FontWeight.w600,
+                                                    fontSize: 16,
+                                                    color: Colors.white,
+                                                    letterSpacing: 0.6,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                        if (selectedCardIds.isNotEmpty)
+                                          Positioned(
+                                            top: 8,
+                                            right: 8,
+                                            child: Icon(
+                                              selectedCardIds
+                                                      .contains(card.id)
+                                                  ? Icons.check_circle_rounded
+                                                  : Icons.radio_button_unchecked,
+                                              color: Colors.white,
+                                              size: 24,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          16, 12, 16, 12),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(card.front,
+                                              maxLines: 3,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  fontSize: 16,
+                                                  height: 1.4,
+                                                  color: ink,
+                                                  fontWeight:
+                                                      FontWeight.w600)),
+                                          if (card.type ==
+                                                  StudyCardType.flip &&
+                                              card.back
+                                                  .isNotEmpty) ...<Widget>[
+                                            const SizedBox(height: 6),
+                                            Text(card.back,
+                                                maxLines: 2,
+                                                overflow:
+                                                    TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 14,
+                                                    color: muted)),
+                                          ],
+                                          const SizedBox(height: 12),
+                                          Row(children: <Widget>[
+                                            Icon(Icons.link_rounded,
+                                                size: 15,
+                                                color:
+                                                    muted.withValues(alpha: 0.8)),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                                '被 ${store.referenceCountFor(card)} 条规则引用',
+                                                style: TextStyle(
+                                                    fontSize: 14,
+                                                    color: muted
+                                                        .withValues(
+                                                            alpha: 0.8))),
+                                            const Spacer(),
+                                            Text(
+                                              card.typeLabel,
+                                              style: const TextStyle(
+                                                  fontSize: 14,
+                                                  color: brand,
+                                                  fontWeight:
+                                                      FontWeight.w500),
+                                            ),
+                                          ]),
+                                        ],
                                       ),
-                                  ]),
-                                  const SizedBox(height: 12),
-                                  Text(card.front,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                          fontSize: 15,
-                                          height: 1.5,
-                                          color: ink,
-                                          fontWeight: FontWeight.w500)),
-                                  if (card.type == StudyCardType.flip &&
-                                      card.back.isNotEmpty) ...<Widget>[
-                                    const SizedBox(height: 6),
-                                    Text(card.back,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            fontSize: 13, color: muted)),
+                                    ),
                                   ],
-                                  const SizedBox(height: 12),
-                                  Row(children: <Widget>[
-                                    const Icon(Icons.link_rounded,
-                                        size: 15, color: muted),
-                                    const SizedBox(width: 5),
-                                    Text(
-                                        '被 ${store.referenceCountFor(card)} 条规则引用',
-                                        style: const TextStyle(
-                                            fontSize: 12, color: muted))
-                                  ]),
-                                ],
+                                ),
                               ),
                             ),
                           ),

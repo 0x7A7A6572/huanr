@@ -22,8 +22,7 @@ class HuanriApp extends StatelessWidget {
           surface: Colors.white,
           onSurface: ink,
         ),
-        textTheme: FitnessAppTheme.textTheme,
-        fontFamily: FitnessAppTheme.fontName,
+        fontFamily: HotelAppTheme.fontName,
         appBarTheme: const AppBarTheme(
           backgroundColor: canvas,
           foregroundColor: ink,
@@ -43,9 +42,9 @@ class HuanriApp extends StatelessWidget {
             backgroundColor: primary,
             foregroundColor: Colors.white,
             shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24)),
+                borderRadius: BorderRadius.circular(32)),
             textStyle: const TextStyle(
-                fontFamily: FitnessAppTheme.fontName,
+                fontFamily: HotelAppTheme.fontName,
                 fontWeight: FontWeight.w600,
                 fontSize: 15),
           ),
