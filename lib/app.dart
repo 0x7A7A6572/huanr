@@ -4,6 +4,9 @@ import 'app_theme.dart';
 import 'data/huanri_store.dart';
 import 'presentation/screens.dart';
 
+/// 全局导航 key：通知栏广告点击后需要从原生回调里打开资料。
+final GlobalKey<NavigatorState> huanriNavigatorKey = GlobalKey<NavigatorState>();
+
 class HuanriApp extends StatelessWidget {
   const HuanriApp({required this.store, super.key});
 
@@ -12,6 +15,7 @@ class HuanriApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: huanriNavigatorKey,
       title: '广告学习法',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

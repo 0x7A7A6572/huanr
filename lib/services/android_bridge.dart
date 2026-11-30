@@ -11,8 +11,19 @@ class AndroidBridge {
   static const MethodChannel _channel = MethodChannel('cn.huanri.app/android');
 
   static void registerReviewHandler(
-      Future<void> Function(int? cardId) onReviewed) {
+      Future<void> Function(int? cardId) onReviewed,
+      {void Function(int ruleId)? onOpenReminder}) {
     _channel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'openReminder') {
+        final Object? args = call.arguments;
+        int ruleId = -1;
+        if (args is Map) {
+          final Object? raw = args['ruleId'];
+          if (raw is int) ruleId = raw;
+        }
+        onOpenReminder?.call(ruleId);
+        return;
+      }
       if (call.method != 'reviewed') {
         throw MissingPluginException('不支持的原生回调：${call.method}');
       }

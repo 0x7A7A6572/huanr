@@ -23,6 +23,31 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private lateinit var channel: MethodChannel
     private var reviewReceiverRegistered = false
+    private var pendingOpenReminder: Intent? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingOpenReminder = intent
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingOpenReminder = intent
+        dispatchOpenReminder()
+    }
+
+    /** 通知栏广告被点击：通知 Flutter 展示一张学习资料。 */
+    private fun dispatchOpenReminder() {
+        val intent = pendingOpenReminder ?: return
+        if (!intent.getBooleanExtra(ReminderMonitorService.EXTRA_OPEN_REMINDER, false)) return
+        pendingOpenReminder = null
+        if (!::channel.isInitialized) return
+        channel.invokeMethod(
+            "openReminder",
+            mapOf("ruleId" to intent.getIntExtra(ReminderMonitorService.EXTRA_RULE_ID, -1)),
+        )
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -66,6 +91,7 @@ class MainActivity : FlutterActivity() {
             }
         }
         registerReviewReceiver()
+        dispatchOpenReminder()
     }
 
     private fun hasUsageAccess(): Boolean {

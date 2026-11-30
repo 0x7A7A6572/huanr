@@ -4,6 +4,7 @@ import android.animation.ObjectAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -45,6 +46,9 @@ class ReminderMonitorService : Service() {
     private val accessibilityUsageMs = mutableMapOf<String, Long>()
     private val firedDurationRules = mutableSetOf<String>()
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
+    private val lastAdNotificationAt = mutableMapOf<String, Long>()
+    private val adNotificationCount = mutableMapOf<String, Int>()
+    private var notificationDateKey = ""
     private var scrimView: View? = null
     private var reminderView: View? = null
     private var reminderWebView: WebView? = null
@@ -227,8 +231,12 @@ class ReminderMonitorService : Service() {
         if (!Settings.canDrawOverlays(this)) return
         val now = System.currentTimeMillis()
         resetDailyUsageIfNeeded(now)
+        resetDailyNotificationCountIfNeeded(now)
         if (monitorMode == MODE_ACCESSIBILITY) {
-            if (foregroundPackage.isNotBlank()) handleDurationRules(foregroundPackage, now)
+            if (foregroundPackage.isNotBlank()) {
+                handleDurationRules(foregroundPackage, now)
+                handleNotificationRules(foregroundPackage, now)
+            }
             return
         }
         val events = usageStatsManager.queryEvents(lastEventTimestamp, now)
@@ -251,7 +259,10 @@ class ReminderMonitorService : Service() {
             lastEventTimestamp = maxOf(lastEventTimestamp, event.timeStamp + 1L)
         }
         lastEventTimestamp = maxOf(lastEventTimestamp, now)
-        if (foregroundPackage.isNotBlank()) handleDurationRules(foregroundPackage, now)
+        if (foregroundPackage.isNotBlank()) {
+            handleDurationRules(foregroundPackage, now)
+            handleNotificationRules(foregroundPackage, now)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -318,6 +329,100 @@ class ReminderMonitorService : Service() {
             dayStartMillis(timestamp),
             timestamp,
         ).firstOrNull { it.packageName == packageName }?.totalTimeInForeground ?: 0L
+    }
+
+    // ---------------- 通知栏广告 ----------------
+
+    private fun handleNotificationRules(packageName: String, now: Long) {
+        if (packageName.isBlank()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val rules = readRules().filter {
+            rulePackages(it).contains(packageName) && ruleHasTrigger(it, "notification")
+        }
+        for (rule in rules) {
+            val ruleId = rule.optInt("id").toString()
+            val cooldownSec = modeConfig(
+                rule, "notification", "cooldownSeconds", "openCooldownSeconds", 300,
+            ).coerceAtLeast(60)
+            val last = lastAdNotificationAt[ruleId] ?: 0L
+            if (now - last < cooldownSec * 1000L) continue
+            val dailyLimit = modeConfig(rule, "notification", "dailyLimit", "dailyLimit", 8)
+            val sent = adNotificationCount[ruleId] ?: 0
+            if (sent >= dailyLimit) continue
+            if (postAdNotification(rule)) {
+                lastAdNotificationAt[ruleId] = now
+                adNotificationCount[ruleId] = sent + 1
+            }
+        }
+    }
+
+    private fun postAdNotification(rule: JSONObject): Boolean {
+        return try {
+            ensureAdChannel()
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ruleId = rule.optInt("id")
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(EXTRA_OPEN_REMINDER, true)
+                putExtra(EXTRA_RULE_ID, ruleId)
+            }
+            val pending = PendingIntent.getActivity(
+                this,
+                ruleId + AD_REQUEST_CODE_BASE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, AD_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                    .setContentTitle(AD_NOTIFICATION_TITLES.random())
+                    .setContentText("点击查看详情")
+                    .setAutoCancel(true)
+                    .setContentIntent(pending)
+                    .build()
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+                    .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                    .setContentTitle(AD_NOTIFICATION_TITLES.random())
+                    .setContentText("点击查看详情")
+                    .setAutoCancel(true)
+                    .setContentIntent(pending)
+                    .build()
+            }
+            manager.notify(AD_NOTIFICATION_ID_BASE + ruleId, notification)
+            true
+        } catch (error: Exception) {
+            false
+        }
+    }
+
+    private fun ensureAdChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (manager.getNotificationChannel(AD_CHANNEL_ID) != null) return
+        val channel = NotificationChannel(
+            AD_CHANNEL_ID,
+            "广告推送",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "通知栏广告：点开是学习资料"
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun resetDailyNotificationCountIfNeeded(timestamp: Long) {
+        val calendar = Calendar.getInstance().apply { timeInMillis = timestamp }
+        val dateKey = "${calendar.get(Calendar.YEAR)}-${calendar.get(Calendar.DAY_OF_YEAR)}"
+        if (dateKey == notificationDateKey) return
+        notificationDateKey = dateKey
+        adNotificationCount.clear()
     }
 
     private fun resetDailyUsageIfNeeded(timestamp: Long) {
@@ -1017,6 +1122,22 @@ class ReminderMonitorService : Service() {
             "你关注的商品降价了",
             "红包即将过期",
         )
+
+        /** 通知栏广告专用文案（更像系统通知）。 */
+        private val AD_NOTIFICATION_TITLES = listOf(
+            "你的快递在驿站放了 3 天",
+            "1 笔退款已到账，点击查看",
+            "你关注的商品降价了，限时 3 折",
+            "有人给你留言了",
+            "你的红包即将过期",
+            "你有一条新的学习提醒",
+        )
+
+        private const val AD_CHANNEL_ID = "huanri_ad_notifications"
+        private const val AD_NOTIFICATION_ID_BASE = 3000
+        private const val AD_REQUEST_CODE_BASE = 7000
+        const val EXTRA_OPEN_REMINDER = "openReminder"
+        const val EXTRA_RULE_ID = "ruleId"
 
         @Volatile
         var isRunning: Boolean = false
