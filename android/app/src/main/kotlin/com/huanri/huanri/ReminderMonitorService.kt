@@ -560,10 +560,29 @@ class ReminderMonitorService : Service() {
         }
     }
 
+    /** 悬浮卡是原生视图，无法渲染 Markdown/图片：剥离标记后按纯文本显示。 */
+    private fun stripMarkdown(source: String): String {
+        if (source.isBlank()) return source
+        var text = source
+        text = text.replace(Regex("""!\[([^\]]*)]\([^)]*\)"""), "$1")
+        text = text.replace(Regex("""\[([^\]]*)]\([^)]*\)"""), "$1")
+        text = text.replace(Regex("""`{1,3}([^`]*)`{1,3}"""), "$1")
+        text = text.replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
+        text = text.replace(Regex("""(?<!\*)\*([^*]+)\*(?!\*)"""), "$1")
+        text = text.replace(Regex("""__([^_]+)__"""), "$1")
+        text = text.replace(Regex("""~~([^~]+)~~"""), "$1")
+        text = text.replace(Regex("""(?m)^\s{0,3}#{1,6}\s*"""), "")
+        text = text.replace(Regex("""(?m)^\s{0,3}> ?"""), "")
+        text = text.replace(Regex("""(?m)^\s{0,3}[-*+]\s+"""), "· ")
+        text = text.replace(Regex("""(?m)^\s{0,3}\d+\.\s+"""), "")
+        text = text.replace(Regex("""(?m)^\s{0,3}([-*_]\s*){3,}\s*$"""), "")
+        return text.trim()
+    }
+
     private fun buildReminderCard(card: JSONObject, rule: JSONObject): View {
         val type = card.optString("type")
-        val front = card.optString("front")
-        val back = card.optString("back")
+        val front = stripMarkdown(card.optString("front"))
+        val back = stripMarkdown(card.optString("back"))
         val typeLabel = when (type) {
             "knowledge" -> "知识点卡"
             "task" -> "轻任务卡"

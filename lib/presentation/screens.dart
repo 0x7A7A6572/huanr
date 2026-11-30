@@ -10,6 +10,7 @@ import '../services/android_bridge.dart';
 
 import 'assistant_page.dart';
 import 'content_pack_page.dart';
+import 'markdown_view.dart';
 import 'quiz_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -842,22 +843,15 @@ class _CardsPageState extends State<CardsPage> {
                                         ),
                                     ]),
                                     const SizedBox(height: 12),
-                                    Text(card.front,
-                                        maxLines: 3,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                            fontSize: 16,
-                                            height: 1.5,
-                                            color: ink,
-                                            fontWeight: FontWeight.w600)),
+                                    MarkdownView(card.front,
+                                        fontSize: 16, maxLines: 3),
                                     if (card.type == StudyCardType.flip &&
                                         card.back.isNotEmpty) ...<Widget>[
                                       const SizedBox(height: 6),
-                                      Text(card.back,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              fontSize: 14, color: muted)),
+                                      MarkdownView(card.back,
+                                          fontSize: 14,
+                                          color: muted,
+                                          maxLines: 2),
                                     ],
                                     const SizedBox(height: 14),
                                     Row(children: <Widget>[
@@ -1864,32 +1858,26 @@ class _CardFormPageState extends State<CardFormPage> {
                   : type == StudyCardType.knowledge
                       ? '知识点内容'
                       : '任务短句',
-              child: TextFormField(
+              child: MarkdownField(
                 controller: frontController,
-                minLines: 3,
-                maxLines: 6,
-                decoration: InputDecoration(
-                    hintText: type == StudyCardType.flip
-                        ? '例如：abandon'
-                        : type == StudyCardType.knowledge
-                            ? '写下想记住的知识点'
-                            : '例如：起来活动一下'),
-                validator: (String? value) =>
-                    value == null || value.trim().isEmpty ? '请填写卡片内容' : null,
+                required: true,
+                requiredMessage: '请填写卡片内容',
+                hintText: type == StudyCardType.flip
+                    ? '例如：abandon，或 **粗体** / - 列表 / ![](图片链接)'
+                    : type == StudyCardType.knowledge
+                        ? '支持 Markdown：标题、列表、代码块、图片'
+                        : '例如：起来活动一下',
               ),
             ),
             if (type == StudyCardType.flip)
               FormSection(
                 title: '背面（答案/释义）',
-                child: TextFormField(
-                    controller: backController,
-                    minLines: 3,
-                    maxLines: 6,
-                    decoration: const InputDecoration(hintText: '例如：v. 放弃；抛弃'),
-                    validator: (String? value) =>
-                        value == null || value.trim().isEmpty
-                            ? '请填写答案或释义'
-                            : null),
+                child: MarkdownField(
+                  controller: backController,
+                  required: true,
+                  requiredMessage: '请填写答案或释义',
+                  hintText: '例如：v. 放弃；抛弃（支持 Markdown）',
+                ),
               ),
             FormSection(
               title: '标签（可选）',
@@ -2237,16 +2225,11 @@ class _ReminderDialogState extends State<ReminderDialog> {
                                       },
                                     );
                                   },
-                                  child: Text(
+                                  child: MarkdownView(
                                     showingAnswer ? card.back : card.front,
+                                    fontSize: showingAnswer ? 21 : 30,
+                                    alignment: WrapAlignment.center,
                                     key: ValueKey<bool>(showingAnswer),
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: showingAnswer ? 21 : 30,
-                                      height: 1.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: ink,
-                                    ),
                                   ),
                                 ),
                               ),
@@ -2265,16 +2248,8 @@ class _ReminderDialogState extends State<ReminderDialog> {
                         ),
                       if (card.type == StudyCardType.task)
                         const SizedBox(height: 22),
-                      Text(card.front,
-                          textAlign: card.type == StudyCardType.task
-                              ? TextAlign.center
-                              : TextAlign.left,
-                          style: TextStyle(
-                              fontSize:
-                                  card.type == StudyCardType.task ? 25 : 21,
-                              height: 1.6,
-                              fontWeight: FontWeight.w500,
-                              color: ink)),
+                      MarkdownView(card.front,
+                          fontSize: card.type == StudyCardType.task ? 25 : 21),
                     ],
                     if (card.type == StudyCardType.flip)
                       Padding(

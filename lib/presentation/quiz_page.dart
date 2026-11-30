@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app_theme.dart';
 import '../data/huanri_store.dart';
 import '../domain/models.dart';
+import 'markdown_view.dart';
 
 /// 手动刷题：按标签筛选（或全部/随机），横滑切换上一题/下一题，点击卡片翻面。
 class QuizPage extends StatefulWidget {
@@ -362,17 +363,12 @@ class _QuizPageState extends State<QuizPage> {
                 // 避免每帧重排导致的闪烁。
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
-                  child: Text(
+                  child: MarkdownView(
                     flipped
                         ? (card.back.isEmpty ? '（这张卡没有背面内容）' : card.back)
                         : card.front,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: flipped ? 20 : 26,
-                      height: 1.6,
-                      fontWeight: FontWeight.w600,
-                      color: ink,
-                    ),
+                    fontSize: flipped ? 20 : 26,
+                    alignment: WrapAlignment.center,
                   ),
                 ),
               ),
