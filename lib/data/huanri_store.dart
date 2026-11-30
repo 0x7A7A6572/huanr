@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -50,8 +51,41 @@ class HuanriStore extends ChangeNotifier {
     return null;
   }
 
+  String _statePath = '';
+  String _configPath = '';
+
+  Future<String> _resolveStatePath() async {
+    if (_statePath.isNotEmpty) return _statePath;
+    try {
+      _statePath = await _androidBridge.appStatePath();
+    } catch (_) {
+      _statePath = '';
+    }
+    return _statePath;
+  }
+
+  Future<String> _resolveConfigPath() async {
+    if (_configPath.isNotEmpty) return _configPath;
+    try {
+      _configPath = await _androidBridge.monitorConfigPath();
+    } catch (_) {
+      _configPath = '';
+    }
+    return _configPath;
+  }
+
+  Future<String?> _readStateJson() async {
+    final String path = await _resolveStatePath();
+    if (path.isNotEmpty) {
+      final File file = File(path);
+      if (await file.exists()) return file.readAsString();
+      return null;
+    }
+    return _androidBridge.readAppState();
+  }
+
   Future<void> load() async {
-    final String? savedState = await _androidBridge.readAppState();
+    final String? savedState = await _readStateJson();
     if (savedState == null) {
       cards.addAll(_starterCards());
       _nextId = cards.length + 1;
@@ -399,10 +433,26 @@ class HuanriStore extends ChangeNotifier {
       'chatHistory': chatHistoryJson,
       'chatSummary': chatSummary,
     };
-    await _androidBridge.writeAppState(jsonEncode(state));
+    final String encoded = jsonEncode(state);
+    final String path = await _resolveStatePath();
+    if (path.isNotEmpty) {
+      final File file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(encoded, flush: true);
+    } else {
+      await _androidBridge.writeAppState(encoded);
+    }
     final bool monitoring = await _androidBridge.isMonitoring();
     if (monitoring) {
-      await _androidBridge.updateMonitoringConfig(monitorConfigJson);
+      final String configPath = await _resolveConfigPath();
+      if (configPath.isNotEmpty) {
+        final File configFile = File(configPath);
+        await configFile.parent.create(recursive: true);
+        await configFile.writeAsString(monitorConfigJson, flush: true);
+        await _androidBridge.updateMonitoringConfigFromFile();
+      } else {
+        await _androidBridge.updateMonitoringConfig(monitorConfigJson);
+      }
     }
   }
 
@@ -528,6 +578,20 @@ class HuanriStore extends ChangeNotifier {
     chatHistoryJson = historyJson;
     chatSummary = summary;
     await _persist();
+  }
+
+  /// 启动提醒服务：先把监控配置写入私有文件，再让原生按路径读取，
+  /// 避免大配置 JSON 超过 Binder 事务上限。
+  Future<void> startMonitoring() async {
+    final String configPath = await _resolveConfigPath();
+    if (configPath.isEmpty) {
+      await _androidBridge.startMonitoring(monitorConfigJson);
+      return;
+    }
+    final File configFile = File(configPath);
+    await configFile.parent.create(recursive: true);
+    await configFile.writeAsString(monitorConfigJson, flush: true);
+    await _androidBridge.startMonitoringFromFile(configPath);
   }
 
   String _dateKey(DateTime date) {

@@ -67,8 +67,15 @@ class ReminderMonitorService : Service() {
         createNotificationChannel()
         startAsForegroundService()
         val previousConfig = configJson
+        val requestedConfigPath = intent?.getStringExtra(EXTRA_CONFIG_PATH)
         val requestedConfig = intent?.getStringExtra(EXTRA_CONFIG_JSON)
-        if (!requestedConfig.isNullOrBlank()) {
+        if (!requestedConfigPath.isNullOrBlank()) {
+            // 配置走私有文件，避免超过 Binder 事务上限
+            val file = java.io.File(requestedConfigPath)
+            if (file.exists()) {
+                configJson = runCatching { file.readText() }.getOrDefault("")
+            }
+        } else if (!requestedConfig.isNullOrBlank()) {
             configJson = requestedConfig
             getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
                 .edit()
@@ -802,6 +809,7 @@ class ReminderMonitorService : Service() {
         const val ACTION_UPDATE = "cn.huanri.app.action.UPDATE_MONITOR"
         const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
         const val EXTRA_CONFIG_JSON = "configJson"
+        const val EXTRA_CONFIG_PATH = "configPath"
         private const val NOTIFICATION_CHANNEL_ID = "huanri_reminders"
         private const val NOTIFICATION_ID = 1001
         const val PREFERENCES_NAME = "huanri_monitor"

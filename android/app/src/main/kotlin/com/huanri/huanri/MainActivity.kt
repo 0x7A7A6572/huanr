@@ -18,6 +18,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private lateinit var channel: MethodChannel
@@ -38,6 +39,11 @@ class MainActivity : FlutterActivity() {
                     "isMonitoring" -> result.success(isMonitoringEnabled())
                     "readAppState" -> result.success(readAppState())
                     "writeAppState" -> writeAppState(call.argument<String>("value"), result)
+                    "getAppStatePath" -> result.success(appStateFile().absolutePath)
+                    "getMonitorConfigPath" -> result.success(monitorConfigFile().absolutePath)
+                    "startMonitoringFromFile" ->
+                        startMonitoringFromFile(call.argument<String>("path"), result)
+                    "updateMonitoringConfigFromFile" -> updateMonitoringConfigFromFile(result)
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)
@@ -90,20 +96,37 @@ class MainActivity : FlutterActivity() {
         getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
             .getBoolean(ReminderMonitorService.ENABLED_KEY, false)
 
-    private fun readAppState(): String? =
-        getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+    /** 应用状态与监控配置都走私有目录文件：数据量大时避免 Binder(1MB) 事务超限。 */
+    private fun appStateFile(): File = File(filesDir, "huanri_app_state.json")
+
+    private fun monitorConfigFile(): File = File(filesDir, "huanri_monitor_config.json")
+
+    private fun readAppState(): String? {
+        val file = appStateFile()
+        if (file.exists()) return file.readText()
+        // 从旧版 SharedPreferences 迁移一次
+        val legacy = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
             .getString(APP_STATE_KEY, null)
+        if (legacy != null) {
+            file.parentFile?.mkdirs()
+            file.writeText(legacy)
+        }
+        return legacy
+    }
 
     private fun writeAppState(value: String?, result: MethodChannel.Result) {
         if (value == null) {
             result.error("invalid_app_state", "本地应用数据不能为空", null)
             return
         }
-        getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(APP_STATE_KEY, value)
-            .apply()
-        result.success(null)
+        try {
+            val file = appStateFile()
+            file.parentFile?.mkdirs()
+            file.writeText(value)
+            result.success(null)
+        } catch (error: Exception) {
+            result.error("android_bridge_error", error.message ?: "写入本地数据失败", null)
+        }
     }
 
     private fun hasNotificationPermission(): Boolean {
@@ -232,6 +255,64 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(this, ReminderMonitorService::class.java)
             .setAction(action)
             .putExtra(ReminderMonitorService.EXTRA_CONFIG_JSON, configJson)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        result.success(null)
+    }
+
+    private fun startMonitoringFromFile(path: String?, result: MethodChannel.Result) {
+        if (path.isNullOrBlank() || !File(path).exists()) {
+            result.error("invalid_config", "提醒规则配置文件不存在", null)
+            return
+        }
+        if ((!hasUsageAccess() && !hasAccessibilityServiceEnabled()) || !Settings.canDrawOverlays(this)) {
+            result.error("permissions_required", "请开启使用情况访问或无障碍备用触发，并开启悬浮窗权限", null)
+            return
+        }
+        val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        val monitorMode = if (hasUsageAccess()) {
+            ReminderMonitorService.MODE_USAGE
+        } else {
+            ReminderMonitorService.MODE_ACCESSIBILITY
+        }
+        preferences
+            .edit()
+            .putBoolean(ReminderMonitorService.ENABLED_KEY, true)
+            .putString(ReminderMonitorService.MODE_KEY, monitorMode)
+            .apply()
+        val intent = Intent(this, ReminderMonitorService::class.java)
+            .setAction(ReminderMonitorService.ACTION_START)
+            .putExtra(ReminderMonitorService.EXTRA_CONFIG_PATH, path)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        result.success(null)
+    }
+
+    private fun updateMonitoringConfigFromFile(result: MethodChannel.Result) {
+        val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+        if (!preferences.getBoolean(ReminderMonitorService.ENABLED_KEY, false)) {
+            result.success(null)
+            return
+        }
+        val file = monitorConfigFile()
+        if (!file.exists()) {
+            result.success(null)
+            return
+        }
+        val action = if (ReminderMonitorService.isRunning) {
+            ReminderMonitorService.ACTION_UPDATE
+        } else {
+            ReminderMonitorService.ACTION_START
+        }
+        val intent = Intent(this, ReminderMonitorService::class.java)
+            .setAction(action)
+            .putExtra(ReminderMonitorService.EXTRA_CONFIG_PATH, file.absolutePath)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {

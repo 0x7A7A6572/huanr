@@ -130,7 +130,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
         showInfo(context, '还差一点准备', readinessIssue);
         return;
       }
-      await bridge.startMonitoring(widget.store.monitorConfigJson);
+      await widget.store.startMonitoring();
     }
     await _refreshStatus();
   }

@@ -43,6 +43,34 @@ class AndroidBridge {
         <String, Object?>{'value': value},
       );
 
+  /// 应用状态文件路径（应用私有目录）：大 JSON 直接走文件，绕开 Binder 1MB 上限。
+  Future<String> appStatePath() async {
+    final String? path = await _channel.invokeMethod<String>('getAppStatePath');
+    if (path == null || path.isEmpty) {
+      throw StateError('原生接口未返回应用状态文件路径');
+    }
+    return path;
+  }
+
+  /// 监控配置（规则+卡片）文件路径。
+  Future<String> monitorConfigPath() async {
+    final String? path =
+        await _channel.invokeMethod<String>('getMonitorConfigPath');
+    if (path == null || path.isEmpty) {
+      throw StateError('原生接口未返回监控配置文件路径');
+    }
+    return path;
+  }
+
+  Future<void> startMonitoringFromFile(String path) =>
+      _channel.invokeMethod<void>(
+        'startMonitoringFromFile',
+        <String, Object?>{'path': path},
+      );
+
+  Future<void> updateMonitoringConfigFromFile() =>
+      _channel.invokeMethod<void>('updateMonitoringConfigFromFile');
+
   Future<bool> _readBool(String method) async {
     final bool? value = await _channel.invokeMethod<bool>(method);
     if (value == null) throw StateError('原生接口 $method 未返回状态');
