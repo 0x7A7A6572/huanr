@@ -10,12 +10,19 @@ class InstalledApplication {
 class AndroidBridge {
   static const MethodChannel _channel = MethodChannel('cn.huanri.app/android');
 
-  static void registerReviewHandler(Future<void> Function() onReviewed) {
+  static void registerReviewHandler(
+      Future<void> Function(int? cardId) onReviewed) {
     _channel.setMethodCallHandler((MethodCall call) async {
       if (call.method != 'reviewed') {
         throw MissingPluginException('不支持的原生回调：${call.method}');
       }
-      await onReviewed();
+      final Object? args = call.arguments;
+      int? cardId;
+      if (args is Map) {
+        final Object? raw = args['cardId'];
+        if (raw is int && raw >= 0) cardId = raw;
+      }
+      await onReviewed(cardId);
     });
   }
 

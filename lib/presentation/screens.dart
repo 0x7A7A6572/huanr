@@ -262,6 +262,25 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                  if (widget.store.cards.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(children: <Widget>[
+                        const Icon(Icons.local_fire_department_rounded,
+                            size: 15, color: brand),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '已掌握 ${widget.store.masteredCount} / ${widget.store.cards.length} 条'
+                            ' · 超过 ${(widget.store.masteredCount * 100 / widget.store.cards.length).clamp(0, 99).toStringAsFixed(0)}% 的人',
+                            style: const TextStyle(
+                                fontSize: 12, color: muted),
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -867,6 +886,23 @@ class _CardsPageState extends State<CardsPage> {
                                               fontSize: 13,
                                               color: muted.withValues(
                                                   alpha: 0.8))),
+                                      const Spacer(),
+                                      if (card.mastered)
+                                        const Row(children: <Widget>[
+                                          Icon(Icons.check_circle_rounded,
+                                              size: 14, color: primary),
+                                          SizedBox(width: 3),
+                                          Text('已掌握',
+                                              style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: primary)),
+                                        ])
+                                      else
+                                        Text(
+                                          '还差 ${StudyCard.masteryHits - card.hits} 刀',
+                                          style: const TextStyle(
+                                              fontSize: 12, color: brand),
+                                        ),
                                     ]),
                                   ],
                                 ),
@@ -1903,6 +1939,7 @@ class _CardFormPageState extends State<CardFormPage> {
       front: frontController.text.trim(),
       back: type == StudyCardType.flip ? backController.text.trim() : '',
       tag: tagController.text.trim(),
+      hits: widget.original?.hits ?? 0,
     );
     await widget.store.saveCard(widget.original, updated);
     if (!mounted) return;

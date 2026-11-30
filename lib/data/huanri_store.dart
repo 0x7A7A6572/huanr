@@ -555,7 +555,11 @@ class HuanriStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> markReviewed() async {
+  /// 已掌握的卡片数（砍一刀砍满）。
+  int get masteredCount =>
+      cards.where((StudyCard card) => card.mastered).length;
+
+  Future<void> markReviewed({int? cardId}) async {
     final String today = _dateKey(DateTime.now());
     final String yesterday =
         _dateKey(DateTime.now().subtract(const Duration(days: 1)));
@@ -564,8 +568,24 @@ class HuanriStore extends ChangeNotifier {
       _reviewedDate = today;
     }
     reviewedToday++;
+    if (cardId != null) markCardHit(cardId, persist: false);
     await _persist();
     notifyListeners();
+  }
+
+  /// 「砍一刀」进度 +1（同一张卡累计记住次数）。
+  void markCardHit(int cardId, {bool persist = true}) {
+    for (int index = 0; index < cards.length; index++) {
+      final StudyCard card = cards[index];
+      if (card.id != cardId) continue;
+      if (card.mastered) return;
+      cards[index] = card.copyWith(hits: card.hits + 1);
+      if (persist) {
+        _persist();
+        notifyListeners();
+      }
+      return;
+    }
   }
 
   Future<void> saveLlmConfig(String json) async {

@@ -15,6 +15,7 @@ class StudyCard {
     required this.front,
     this.back = '',
     this.tag = '',
+    this.hits = 0,
   });
 
   final int id;
@@ -23,12 +24,21 @@ class StudyCard {
   final String back;
   final String tag;
 
+  /// 「砍一刀」进度：累计记住次数，达到掌握所需次数即视为已掌握。
+  final int hits;
+
+  /// 掌握一张卡需要累计记住的次数。
+  static const int masteryHits = 3;
+
+  bool get mastered => hits >= masteryHits;
+
   Map<String, Object?> toJson() => <String, Object?>{
         'id': id,
         'type': type.name,
         'front': front,
         'back': back,
         'tag': tag,
+        'hits': hits,
       };
 
   factory StudyCard.fromJson(Map<String, Object?> json) {
@@ -38,8 +48,18 @@ class StudyCard {
       front: json['front'] as String,
       back: json['back'] as String,
       tag: json['tag'] as String,
+      hits: (json['hits'] as int?) ?? 0,
     );
   }
+
+  StudyCard copyWith({int? hits}) => StudyCard(
+        id: id,
+        type: type,
+        front: front,
+        back: back,
+        tag: tag,
+        hits: hits ?? this.hits,
+      );
 
   String get typeLabel => switch (type) {
         StudyCardType.flip => '翻转卡',

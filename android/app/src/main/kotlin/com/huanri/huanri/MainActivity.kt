@@ -359,7 +359,10 @@ class MainActivity : FlutterActivity() {
     private val reviewReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (::channel.isInitialized && intent.action == ReminderMonitorService.ACTION_REVIEWED) {
-                channel.invokeMethod("reviewed", null)
+                channel.invokeMethod(
+                    "reviewed",
+                    mapOf("cardId" to intent.getIntExtra("cardId", -1)),
+                )
             }
         }
     }

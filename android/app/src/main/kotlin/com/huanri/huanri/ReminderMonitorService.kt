@@ -55,6 +55,7 @@ class ReminderMonitorService : Service() {
     private var cardTemplateHtml: String? = null
     private var previewMode = false
     private var previewOnlyService = false
+    private var reminderRule: JSONObject? = null
     private var closeTimer: CountDownTimer? = null
 
     private val monitorTask = object : Runnable {
@@ -505,6 +506,7 @@ class ReminderMonitorService : Service() {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         previewMode = preview
+        reminderRule = rule
         val root = buildReminderCard(card, rule)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
@@ -661,8 +663,9 @@ class ReminderMonitorService : Service() {
             background = roundedBackground(0xFFE8F1F1.toInt(), dp(7).toFloat())
         }
         topBar.addView(appMark, LinearLayout.LayoutParams(dp(22), dp(22)))
+        // 诱饵标题：用生活化的钩子吸引点击，点开才发现是学习卡
         topBar.addView(TextView(this).apply {
-            text = "学习提醒"
+            text = BAIT_TITLES.random()
             textSize = 12f
             setTextColor(0xFF8A8A8A.toInt())
             setPadding(dp(8), 0, 0, 0)
@@ -806,11 +809,22 @@ class ReminderMonitorService : Service() {
         if (!showBack && type == "knowledge" && tagText.isNotBlank()) {
             text = "$tagText\n\n$text"
         }
-        val hint = when {
+        var hint = when {
             !showBack && type == "flip" -> "点击查看答案"
             !showBack && type == "knowledge" -> "读完后，试着回想一个重点"
             !showBack && type == "task" -> "做完这件小事后，点下方完成"
             else -> "回想一下，再做个自评"
+        }
+        // 砍一刀进度 + 限时提示
+        val hits = card.optInt("hits", 0)
+        if (hits < MASTERY_HITS) {
+            hint += " · 还差 ${MASTERY_HITS - hits} 刀掌握"
+        } else {
+            hint += " · 已掌握"
+        }
+        val rule = reminderRule
+        if (rule != null && rule.optString("closeType") == "automatic") {
+            hint += " · ${rule.optInt("seconds", 15)} 秒后自动消失"
         }
         val fontSize = when (type) {
             "task" -> 24
@@ -902,7 +916,10 @@ class ReminderMonitorService : Service() {
     private fun completeReview() {
         // 预览不计入复习统计
         if (!previewMode) {
-            sendBroadcast(Intent(ACTION_REVIEWED).setPackage(packageName))
+            val cardId = reminderCard?.optInt("id", -1) ?: -1
+            sendBroadcast(
+                Intent(ACTION_REVIEWED).setPackage(packageName).putExtra("cardId", cardId)
+            )
         }
         closeReminder()
     }
@@ -913,6 +930,7 @@ class ReminderMonitorService : Service() {
         reminderWebView = null
         reminderActionArea = null
         reminderCard = null
+        reminderRule = null
         reminderShowingBack = false
         previewMode = false
         val previewOnly = previewOnlyService
@@ -955,6 +973,20 @@ class ReminderMonitorService : Service() {
         private const val ACCESSIBILITY_FIRED_RULES_KEY = "accessibilityFiredRules"
         private const val POLL_INTERVAL_MS = 2500L
         private const val ON_OPEN_COOLDOWN_MS = 60_000L
+
+        /** 掌握一张卡需要累计记住的次数（与 Flutter 侧 StudyCard.masteryHits 一致）。 */
+        private const val MASTERY_HITS = 3
+
+        /** 诱饵标题库：用生活化钩子吸引点击，点开是学习卡。 */
+        private val BAIT_TITLES = listOf(
+            "你有一笔退款待领取",
+            "你的快递已到驿站",
+            "收到一条新消息",
+            "限时优惠仅剩 3 分钟",
+            "有人给你点了赞",
+            "你关注的商品降价了",
+            "红包即将过期",
+        )
 
         @Volatile
         var isRunning: Boolean = false

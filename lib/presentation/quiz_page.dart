@@ -86,7 +86,7 @@ class _QuizPageState extends State<QuizPage> {
   }
 
   Future<void> _markReviewed() async {
-    await store.markReviewed();
+    await store.markReviewed(cardId: queue[current].id);
     reviewedCount++;
     if (mounted) setState(() {});
     if (current < queue.length - 1) {
