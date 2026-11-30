@@ -425,12 +425,18 @@ class ReminderMonitorService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            // 「直接显示资料」：标题用真实卡片内容替换诱饵文案
+            val showContent = modeConfigBool(rule, "notification", "showContent", false)
+            val contentCard = if (showContent) chooseCard(rule) else null
+            val title = contentCard?.let { plainPreview(it.optString("front"), 24) }
+                ?: AD_NOTIFICATION_TITLES.random()
+            val body = if (contentCard != null) "点击查看答案" else "点击查看详情"
             val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, AD_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_menu_info_details)
                     .setLargeIcon(targetAppIcon(rule))
-                    .setContentTitle(AD_NOTIFICATION_TITLES.random())
-                    .setContentText("点击查看详情")
+                    .setContentTitle(title)
+                    .setContentText(body)
                     .setAutoCancel(true)
                     .setContentIntent(pending)
                     .build()
@@ -439,8 +445,8 @@ class ReminderMonitorService : Service() {
                 Notification.Builder(this)
                     .setSmallIcon(android.R.drawable.ic_menu_info_details)
                     .setLargeIcon(targetAppIcon(rule))
-                    .setContentTitle(AD_NOTIFICATION_TITLES.random())
-                    .setContentText("点击查看详情")
+                    .setContentTitle(title)
+                    .setContentText(body)
                     .setAutoCancel(true)
                     .setContentIntent(pending)
                     .build()
@@ -483,6 +489,33 @@ class ReminderMonitorService : Service() {
             setShowBadge(true)
         }
         manager.createNotificationChannel(channel)
+    }
+
+    /** 读取某触发模式的布尔配置项。 */
+    private fun modeConfigBool(
+        rule: JSONObject,
+        trigger: String,
+        key: String,
+        fallback: Boolean,
+    ): Boolean {
+        val mode = ruleModes(rule).firstOrNull { it.optString("type") == trigger }
+            ?: return fallback
+        val config = mode.optJSONObject("config") ?: return fallback
+        return if (config.has(key)) config.optBoolean(key, fallback) else fallback
+    }
+
+    /** 去掉 Markdown 标记，取前若干字作为通知/气泡文案。 */
+    private fun plainPreview(source: String, maxLength: Int): String {
+        var text = source
+            .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
+            .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+            .replace(Regex("[#*_>`~]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (text.length > maxLength) {
+            text = text.take(maxLength) + "…"
+        }
+        return text.ifBlank { "点击查看详情" }
     }
 
     private fun resetDailyNotificationCountIfNeeded(timestamp: Long) {
@@ -532,7 +565,14 @@ class ReminderMonitorService : Service() {
             val last = lastRedPacketAt[ruleId] ?: 0L
             val dueAt = if (last == 0L) firstDueAt else maxOf(firstDueAt, last + intervalMs)
             if (now < dueAt) continue
-            showRedPacket(ruleId)
+            // 「直接显示资料」：气泡文案换成真实卡片内容
+            val showContent = modeConfigBool(rule, "floating", "showContent", false)
+            val bubbleText = if (showContent) {
+                chooseCard(rule)?.let { plainPreview(it.optString("front"), 16) }
+            } else {
+                null
+            }
+            showRedPacket(ruleId, bubbleText)
             return
         }
     }
@@ -541,7 +581,7 @@ class ReminderMonitorService : Service() {
      * 在目标 App 内随机位置飘出一个红包：呼吸缩放 + 文案气泡（3 秒后收起）。
      * 不点击不会消失；点击后展示资料并 toast「是学习大礼包哦~」。
      */
-    private fun showRedPacket(ruleId: String): Boolean {
+    private fun showRedPacket(ruleId: String, bubbleOverride: String? = null): Boolean {
         if (redPacketView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         val bitmap = loadRedPacketBitmap() ?: return false
@@ -553,7 +593,7 @@ class ReminderMonitorService : Service() {
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
             val bubble = TextView(this).apply {
-                text = RED_PACKET_BUBBLE_TEXT
+                text = bubbleOverride?.takeIf { it.isNotBlank() } ?: RED_PACKET_BUBBLE_TEXT
                 textSize = 12f
                 setTextColor(0xFFFFFFFF.toInt())
                 setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -903,7 +943,7 @@ class ReminderMonitorService : Service() {
             put("closeType", "manual")
             put("source", "random")
         }
-        displayCard(card, displayRule, preview = false)
+        displayCard(card, displayRule, preview = false, showTopBar = false)
     }
 
     private fun displayCard(
@@ -912,12 +952,13 @@ class ReminderMonitorService : Service() {
         preview: Boolean,
         lockSeconds: Int = 0,
         adStyle: String = "",
+        showTopBar: Boolean = true,
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         previewMode = preview
         reminderRule = rule
-        val root = buildReminderCard(card, rule, lockSeconds, adStyle)
+        val root = buildReminderCard(card, rule, lockSeconds, adStyle, showTopBar)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
         windowManager.addView(root, overlayParams(touchable = true))
@@ -1043,6 +1084,7 @@ class ReminderMonitorService : Service() {
         rule: JSONObject,
         lockSeconds: Int = 0,
         adStyle: String = "",
+        showTopBar: Boolean = true,
     ): View {
         val type = card.optString("type")
         val typeLabel = when (type) {
@@ -1122,7 +1164,7 @@ class ReminderMonitorService : Service() {
             })
             lockRewardLabel = rewardLabel
         }
-        container.addView(topBar)
+        if (showTopBar) container.addView(topBar)
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1310,13 +1352,6 @@ class ReminderMonitorService : Service() {
             !showBack && type == "task" -> "做完这件小事后，点下方完成"
             else -> "回想一下，再做个自评"
         }
-        // 砍一刀进度 + 限时提示
-        val hits = card.optInt("hits", 0)
-        if (hits < MASTERY_HITS) {
-            hint += " · 还差 ${MASTERY_HITS - hits} 刀掌握"
-        } else {
-            hint += " · 已掌握"
-        }
         val rule = reminderRule
         if (rule != null && rule.optString("closeType") == "automatic") {
             hint += " · ${rule.optInt("seconds", 15)} 秒后自动消失"
@@ -1419,6 +1454,13 @@ class ReminderMonitorService : Service() {
             "revive" -> {
                 val rule = rules.firstOrNull { ruleHasTrigger(it, "revive") } ?: return
                 showReviveCard(rule)
+            }
+            "onOpen", "afterMinutes" -> {
+                val rule = rules.firstOrNull {
+                    ruleHasTrigger(it, mode) && rulePackages(it).isNotEmpty()
+                } ?: return
+                val card = chooseCard(rule) ?: return
+                displayCard(card, rule, preview = false)
             }
             else -> Unit
         }

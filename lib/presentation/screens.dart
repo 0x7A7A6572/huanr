@@ -886,23 +886,6 @@ class _CardsPageState extends State<CardsPage> {
                                               fontSize: 13,
                                               color: muted.withValues(
                                                   alpha: 0.8))),
-                                      const Spacer(),
-                                      if (card.mastered)
-                                        const Row(children: <Widget>[
-                                          Icon(Icons.check_circle_rounded,
-                                              size: 14, color: primary),
-                                          SizedBox(width: 3),
-                                          Text('已掌握',
-                                              style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: primary)),
-                                        ])
-                                      else
-                                        Text(
-                                          '还差 ${StudyCard.masteryHits - card.hits} 刀',
-                                          style: const TextStyle(
-                                              fontSize: 12, color: brand),
-                                        ),
                                     ]),
                                   ],
                                 ),
@@ -1401,9 +1384,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
       _ => _buildBasicModeConfig(type, mode),
     };
     // 「立即测试」放在模式配置里，方便就地验证（绕过延迟与免打扰）
-    if (type == TriggerType.notification ||
-        type == TriggerType.floating ||
-        type == TriggerType.revive) {
+    if (type.available) {
       return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -1587,10 +1568,20 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 visualDensity: VisualDensity.compact,
               ),
           ]),
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Text('免打扰时段在「我的 → 免打扰」里统一设置。',
-                style: TextStyle(fontSize: 12, color: muted)),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            value: mode.config['showContent'] == true,
+            onChanged: (bool value) => _updateMode(
+                type, <String, Object?>{'showContent': value}),
+            title: const Text('直接显示资料',
+                style: TextStyle(fontSize: 13, color: ink)),
+            subtitle: Text(
+              isFloating
+                  ? '关闭时气泡是「你有一个红包待领取」，开启后换成真实卡片内容'
+                  : '关闭时标题是诱导文案，开启后直接显示卡片内容',
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
           ),
         ]);
   }
