@@ -731,136 +731,91 @@ class _CardsPageState extends State<CardsPage> {
                               onLongPress: () => setState(() {
                                 selectedCardIds.add(card.id);
                               }),
-                              child: ClipRRect(
-                                borderRadius: const BorderRadius.all(
-                                    Radius.circular(16.0)),
+                              child: Padding(
+                                padding: const EdgeInsets.all(16),
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
-                                    // 模板房卡的"图片区"：青绿渐变横带，承载标签与类型
-                                    Stack(
-                                      children: <Widget>[
-                                        Container(
-                                          height: 76,
-                                          decoration: BoxDecoration(
-                                            gradient: LinearGradient(
-                                              colors: <Color>[
-                                                primary,
-                                                HexColor('#34877F'),
-                                              ],
-                                              begin: Alignment.topLeft,
-                                              end: Alignment.bottomRight,
-                                            ),
-                                          ),
-                                          child: Center(
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: <Widget>[
-                                                Icon(
-                                                  card.type ==
-                                                          StudyCardType
-                                                              .knowledge
-                                                      ? Icons
-                                                          .lightbulb_outline_rounded
-                                                      : card.type ==
-                                                              StudyCardType
-                                                                  .task
-                                                          ? Icons
-                                                              .checklist_rounded
-                                                          : Icons
-                                                              .flip_rounded,
-                                                  color: Colors.white,
-                                                  size: 20,
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Text(
-                                                  card.tag.isEmpty
-                                                      ? card.typeLabel
-                                                      : card.tag,
-                                                  style: const TextStyle(
-                                                    fontFamily: 'WorkSans',
-                                                    fontWeight:
-                                                        FontWeight.w600,
-                                                    fontSize: 16,
-                                                    color: Colors.white,
-                                                    letterSpacing: 0.6,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
+                                    // 标签行：分类 pill + 类型 pill + 多选圈
+                                    Row(children: <Widget>[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 10, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: softTeal,
+                                          borderRadius:
+                                              BorderRadius.circular(20),
                                         ),
-                                        if (selectedCardIds.isNotEmpty)
-                                          Positioned(
-                                            top: 8,
-                                            right: 8,
-                                            child: Icon(
-                                              selectedCardIds
-                                                      .contains(card.id)
-                                                  ? Icons.check_circle_rounded
-                                                  : Icons.radio_button_unchecked,
-                                              color: Colors.white,
-                                              size: 24,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                          16, 12, 16, 12),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: <Widget>[
-                                          Text(card.front,
-                                              maxLines: 3,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                  fontSize: 16,
-                                                  height: 1.4,
-                                                  color: ink,
-                                                  fontWeight:
-                                                      FontWeight.w600)),
-                                          if (card.type ==
-                                                  StudyCardType.flip &&
-                                              card.back
-                                                  .isNotEmpty) ...<Widget>[
-                                            const SizedBox(height: 6),
-                                            Text(card.back,
-                                                maxLines: 2,
-                                                overflow:
-                                                    TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                    fontSize: 14,
-                                                    color: muted)),
-                                          ],
-                                          const SizedBox(height: 12),
-                                          Row(children: <Widget>[
-                                            Icon(Icons.link_rounded,
-                                                size: 15,
-                                                color:
-                                                    muted.withValues(alpha: 0.8)),
-                                            const SizedBox(width: 5),
-                                            Text(
-                                                '被 ${store.referenceCountFor(card)} 条规则引用',
-                                                style: TextStyle(
-                                                    fontSize: 14,
-                                                    color: muted
-                                                        .withValues(
-                                                            alpha: 0.8))),
-                                            const Spacer(),
-                                            Text(
-                                              card.typeLabel,
-                                              style: const TextStyle(
-                                                  fontSize: 14,
-                                                  color: brand,
-                                                  fontWeight:
-                                                      FontWeight.w500),
-                                            ),
-                                          ]),
-                                        ],
+                                        child: Text(
+                                          card.tag.isEmpty
+                                              ? '未分类'
+                                              : card.tag,
+                                          style: const TextStyle(
+                                              fontFamily: 'WorkSans',
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w500,
+                                              color: brand),
+                                        ),
                                       ),
-                                    ),
+                                      const SizedBox(width: 8),
+                                      Icon(
+                                        card.type == StudyCardType.knowledge
+                                            ? Icons.lightbulb_outline_rounded
+                                            : card.type == StudyCardType.task
+                                                ? Icons.checklist_rounded
+                                                : Icons.flip_rounded,
+                                        size: 16,
+                                        color: muted,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(card.typeLabel,
+                                          style: const TextStyle(
+                                              fontSize: 12, color: muted)),
+                                      const Spacer(),
+                                      if (selectedCardIds.isNotEmpty)
+                                        Icon(
+                                          selectedCardIds.contains(card.id)
+                                              ? Icons.check_circle_rounded
+                                              : Icons.radio_button_unchecked,
+                                          color: selectedCardIds
+                                                  .contains(card.id)
+                                              ? primary
+                                              : muted,
+                                          size: 22,
+                                        ),
+                                    ]),
+                                    const SizedBox(height: 12),
+                                    Text(card.front,
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 16,
+                                            height: 1.5,
+                                            color: ink,
+                                            fontWeight: FontWeight.w600)),
+                                    if (card.type == StudyCardType.flip &&
+                                        card.back.isNotEmpty) ...<Widget>[
+                                      const SizedBox(height: 6),
+                                      Text(card.back,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontSize: 14, color: muted)),
+                                    ],
+                                    const SizedBox(height: 14),
+                                    Row(children: <Widget>[
+                                      Icon(Icons.link_rounded,
+                                          size: 15,
+                                          color: muted
+                                              .withValues(alpha: 0.8)),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                          '被 ${store.referenceCountFor(card)} 条规则引用',
+                                          style: TextStyle(
+                                              fontSize: 13,
+                                              color: muted.withValues(
+                                                  alpha: 0.8))),
+                                    ]),
                                   ],
                                 ),
                               ),
