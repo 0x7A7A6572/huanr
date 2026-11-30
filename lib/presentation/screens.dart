@@ -1394,8 +1394,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
   }
 
   Widget _buildModeConfig(TriggerType type, RuleMode mode) {
-    if (type == TriggerType.notification) {
-      return _buildNotificationConfig(mode);
+    if (type == TriggerType.notification || type == TriggerType.floating) {
+      return _buildNotificationConfig(type, mode);
     }
     return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1446,8 +1446,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
         ]);
   }
 
-  /// 通知栏广告的推送规则（参考大厂：进入后随机延迟 → 固定/抖动间隔 → 每日上限）。
-  Widget _buildNotificationConfig(RuleMode mode) {
+  /// 通知栏广告 / 悬浮广告的推送规则（大厂式：进入后随机延迟 → 抖动间隔 → 每日上限）。
+  Widget _buildNotificationConfig(TriggerType type, RuleMode mode) {
+    final bool isFloating = type == TriggerType.floating;
     final int delayMin = mode.intOf('delayMinSeconds', 60);
     final int delayMax = mode.intOf('delayMaxSeconds', 300);
     final int interval = mode.intOf('intervalMinutes', 20);
@@ -1459,7 +1460,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
     return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          label('进入目标 App 后，先随机等一段时间再发第一条'),
+          label(isFloating
+              ? '进入目标 App 后，先随机等一段时间再飘出红包'
+              : '进入目标 App 后，先随机等一段时间再发第一条'),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
             for (final List<int> range in <List<int>>[
               <int>[60, 180],
@@ -1469,11 +1472,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ChoiceChip(
                 label: Text('${range[0] ~/ 60}-${range[1] ~/ 60} 分钟'),
                 selected: delayMin == range[0] && delayMax == range[1],
-                onSelected: (_) => _updateMode(TriggerType.notification,
-                    <String, Object?>{
-                      'delayMinSeconds': range[0],
-                      'delayMaxSeconds': range[1],
-                    }),
+                onSelected: (_) => _updateMode(type, <String, Object?>{
+                  'delayMinSeconds': range[0],
+                  'delayMaxSeconds': range[1],
+                }),
                 visualDensity: VisualDensity.compact,
               ),
           ]),
@@ -1483,8 +1485,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ChoiceChip(
                 label: Text('$minutes 分钟'),
                 selected: interval == minutes,
-                onSelected: (_) => _updateMode(TriggerType.notification,
-                    <String, Object?>{'intervalMinutes': minutes}),
+                onSelected: (_) => _updateMode(
+                    type, <String, Object?>{'intervalMinutes': minutes}),
                 visualDensity: VisualDensity.compact,
               ),
           ]),
@@ -1494,8 +1496,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ChoiceChip(
                 label: Text('$limit 条'),
                 selected: dailyLimit == limit,
-                onSelected: (_) => _updateMode(TriggerType.notification,
-                    <String, Object?>{'dailyLimit': limit}),
+                onSelected: (_) => _updateMode(
+                    type, <String, Object?>{'dailyLimit': limit}),
                 visualDensity: VisualDensity.compact,
               ),
           ]),

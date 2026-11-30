@@ -25,6 +25,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -52,6 +53,13 @@ class ReminderMonitorService : Service() {
     private val adSessionStart = mutableMapOf<String, Long>()
     private val adSessionDelayMs = mutableMapOf<String, Long>()
     private var adSessionPackage = ""
+    private var redPacketView: View? = null
+    private val lastRedPacketAt = mutableMapOf<String, Long>()
+    private val redPacketCount = mutableMapOf<String, Int>()
+    private val redPacketSessionStart = mutableMapOf<String, Long>()
+    private val redPacketSessionDelay = mutableMapOf<String, Long>()
+    private var redPacketBitmap: android.graphics.Bitmap? = null
+    private val removeRedPacketTask = Runnable { removeRedPacket() }
     private var scrimView: View? = null
     private var reminderView: View? = null
     private var reminderWebView: WebView? = null
@@ -168,6 +176,7 @@ class ReminderMonitorService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(monitorTask)
         closeReminder()
+        removeRedPacket()
         if (activeInstance === this) activeInstance = null
         isRunning = false
         super.onDestroy()
@@ -239,6 +248,7 @@ class ReminderMonitorService : Service() {
             if (foregroundPackage.isNotBlank()) {
                 handleDurationRules(foregroundPackage, now)
                 handleNotificationRules(foregroundPackage, now)
+                handleFloatingRules(foregroundPackage, now)
             }
             return
         }
@@ -265,6 +275,7 @@ class ReminderMonitorService : Service() {
         if (foregroundPackage.isNotBlank()) {
             handleDurationRules(foregroundPackage, now)
             handleNotificationRules(foregroundPackage, now)
+            handleFloatingRules(foregroundPackage, now)
         }
     }
 
@@ -463,6 +474,114 @@ class ReminderMonitorService : Service() {
         if (dateKey == notificationDateKey) return
         notificationDateKey = dateKey
         adNotificationCount.clear()
+        redPacketCount.clear()
+    }
+
+    // ---------------- 悬浮广告（红包） ----------------
+
+    private fun handleFloatingRules(packageName: String, now: Long) {
+        if (packageName.isBlank()) return
+        if (!Settings.canDrawOverlays(this)) return
+        if (redPacketView != null) return
+        if (packageName != adSessionPackage) {
+            adSessionPackage = packageName
+            redPacketSessionStart.clear()
+            redPacketSessionDelay.clear()
+        }
+        val rules = readRules().filter {
+            rulePackages(it).contains(packageName) && ruleHasTrigger(it, "floating")
+        }
+        for (rule in rules) {
+            val ruleId = rule.optInt("id").toString()
+            val dailyLimit = modeConfig(rule, "floating", "dailyLimit", "dailyLimit", 8)
+            val sent = redPacketCount[ruleId] ?: 0
+            if (sent >= dailyLimit) continue
+            val sessionStart = redPacketSessionStart.getOrPut(ruleId) { now }
+            val delayMs = redPacketSessionDelay.getOrPut(ruleId) {
+                val minSeconds = modeConfig(rule, "floating", "delayMinSeconds", "delayMinSeconds", 60)
+                    .coerceAtLeast(10)
+                val maxSeconds = modeConfig(rule, "floating", "delayMaxSeconds", "delayMaxSeconds", 300)
+                    .coerceAtLeast(minSeconds)
+                (minSeconds + Random().nextInt(maxSeconds - minSeconds + 1)) * 1000L
+            }
+            val firstDueAt = sessionStart + delayMs
+            val intervalMinutes = modeConfig(rule, "floating", "intervalMinutes", "openCooldownSeconds", 20)
+                .coerceAtLeast(5)
+            val intervalMs = (intervalMinutes * 60_000L *
+                (0.7 + Random().nextDouble() * 0.6)).toLong()
+            val last = lastRedPacketAt[ruleId] ?: 0L
+            val dueAt = if (last == 0L) firstDueAt else maxOf(firstDueAt, last + intervalMs)
+            if (now < dueAt) continue
+            if (showRedPacket()) {
+                lastRedPacketAt[ruleId] = now
+                redPacketCount[ruleId] = sent + 1
+            }
+        }
+    }
+
+    /** 在屏幕上随机位置飘出一个红包，点击打开资料，8 秒后自动消失。 */
+    private fun showRedPacket(): Boolean {
+        if (redPacketView != null) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        val bitmap = loadRedPacketBitmap() ?: return false
+        return try {
+            val size = dp(88)
+            val metrics = resources.displayMetrics
+            val image = ImageView(this).apply {
+                setImageBitmap(bitmap)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setOnClickListener {
+                    removeRedPacket()
+                    showAdCard()
+                }
+            }
+            val params = WindowManager.LayoutParams(
+                size,
+                size,
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_PHONE
+                },
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (Math.random() * (metrics.widthPixels - size - dp(24))).toInt().coerceAtLeast(dp(8))
+                y = (dp(140) +
+                    Math.random() * (metrics.heightPixels - dp(420))).toInt()
+            }
+            windowManager.addView(image, params)
+            redPacketView = image
+            handler.removeCallbacks(removeRedPacketTask)
+            handler.postDelayed(removeRedPacketTask, 8_000L)
+            true
+        } catch (error: Exception) {
+            false
+        }
+    }
+
+    private fun removeRedPacket() {
+        handler.removeCallbacks(removeRedPacketTask)
+        val view = redPacketView ?: return
+        redPacketView = null
+        if (view.isAttachedToWindow) {
+            runCatching { windowManager.removeView(view) }
+        }
+    }
+
+    private fun loadRedPacketBitmap(): android.graphics.Bitmap? {
+        redPacketBitmap?.let { return it }
+        val bitmap = runCatching {
+            assets.open("red_packet.png").use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }
+        }.getOrNull() ?: return null
+        redPacketBitmap = bitmap
+        return bitmap
     }
 
     private fun resetDailyUsageIfNeeded(timestamp: Long) {

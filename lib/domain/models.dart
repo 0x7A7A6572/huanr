@@ -33,8 +33,7 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.onOpen => '一进目标 App，就像被开屏广告拦住',
         TriggerType.afterMinutes => '用了一阵子，插播一条广告',
         TriggerType.notification => '发一条勾人的通知，点击打开资料',
-        TriggerType.floating => '目标 App 内随机飘出悬浮红包，点击打开资料',
-        TriggerType.revive => '用太久就锁定，学够一定量才能继续用',
+        TriggerType.floating => '目标 App 内随机飘出悬浮红包，点击打开资料',        TriggerType.revive => '用太久就锁定，学够一定量才能继续用',
       };
 
   IconData get icon => switch (this) {
@@ -49,9 +48,10 @@ extension TriggerTypeMeta on TriggerType {
   bool get available => switch (this) {
         TriggerType.onOpen ||
         TriggerType.afterMinutes ||
-        TriggerType.notification =>
+        TriggerType.notification ||
+        TriggerType.floating =>
           true,
-        TriggerType.floating || TriggerType.revive => false,
+        TriggerType.revive => false,
       };
 
   /// 该模式默认配置。
@@ -68,7 +68,12 @@ extension TriggerTypeMeta on TriggerType {
             'intervalMinutes': 20,
             'dailyLimit': 8,
           },
-        TriggerType.floating => <String, Object?>{'cooldownSeconds': 600},
+        TriggerType.floating => <String, Object?>{
+            'delayMinSeconds': 60,
+            'delayMaxSeconds': 300,
+            'intervalMinutes': 20,
+            'dailyLimit': 8,
+          },
         TriggerType.revive => <String, Object?>{
             'minutes': 60,
             'requiredCards': 3,
