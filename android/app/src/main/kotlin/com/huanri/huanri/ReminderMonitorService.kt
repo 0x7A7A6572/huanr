@@ -49,6 +49,9 @@ class ReminderMonitorService : Service() {
     private val lastAdNotificationAt = mutableMapOf<String, Long>()
     private val adNotificationCount = mutableMapOf<String, Int>()
     private var notificationDateKey = ""
+    private val adSessionStart = mutableMapOf<String, Long>()
+    private val adSessionDelayMs = mutableMapOf<String, Long>()
+    private var adSessionPackage = ""
     private var scrimView: View? = null
     private var reminderView: View? = null
     private var reminderWebView: WebView? = null
@@ -341,19 +344,40 @@ class ReminderMonitorService : Service() {
         ) {
             return
         }
+        // 免打扰时段（23:00 - 08:00）不投放
+        val hour = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
+        if (hour >= 23 || hour < 8) return
+        if (packageName != adSessionPackage) {
+            adSessionPackage = packageName
+            adSessionStart.clear()
+            adSessionDelayMs.clear()
+        }
         val rules = readRules().filter {
             rulePackages(it).contains(packageName) && ruleHasTrigger(it, "notification")
         }
         for (rule in rules) {
             val ruleId = rule.optInt("id").toString()
-            val cooldownSec = modeConfig(
-                rule, "notification", "cooldownSeconds", "openCooldownSeconds", 300,
-            ).coerceAtLeast(60)
-            val last = lastAdNotificationAt[ruleId] ?: 0L
-            if (now - last < cooldownSec * 1000L) continue
             val dailyLimit = modeConfig(rule, "notification", "dailyLimit", "dailyLimit", 8)
             val sent = adNotificationCount[ruleId] ?: 0
             if (sent >= dailyLimit) continue
+            // 进入 App 后先随机等一段时间再发第一条（不再"一打开就弹"）
+            val sessionStart = adSessionStart.getOrPut(ruleId) { now }
+            val delayMs = adSessionDelayMs.getOrPut(ruleId) {
+                val minSeconds = modeConfig(rule, "notification", "delayMinSeconds", "delayMinSeconds", 60)
+                    .coerceAtLeast(10)
+                val maxSeconds = modeConfig(rule, "notification", "delayMaxSeconds", "delayMaxSeconds", 300)
+                    .coerceAtLeast(minSeconds)
+                (minSeconds + Random().nextInt(maxSeconds - minSeconds + 1)) * 1000L
+            }
+            val firstDueAt = sessionStart + delayMs
+            // 之后按间隔继续（间隔随机抖动 ±30%，像真实推送）
+            val intervalMinutes = modeConfig(rule, "notification", "intervalMinutes", "openCooldownSeconds", 20)
+                .coerceAtLeast(5)
+            val intervalMs = (intervalMinutes * 60_000L *
+                (0.7 + Random().nextDouble() * 0.6)).toLong()
+            val last = lastAdNotificationAt[ruleId] ?: 0L
+            val dueAt = if (last == 0L) firstDueAt else maxOf(firstDueAt, last + intervalMs)
+            if (now < dueAt) continue
             if (postAdNotification(rule)) {
                 lastAdNotificationAt[ruleId] = now
                 adNotificationCount[ruleId] = sent + 1
@@ -380,6 +404,7 @@ class ReminderMonitorService : Service() {
             val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, AD_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                    .setLargeIcon(targetAppIcon(rule))
                     .setContentTitle(AD_NOTIFICATION_TITLES.random())
                     .setContentText("点击查看详情")
                     .setAutoCancel(true)
@@ -389,6 +414,7 @@ class ReminderMonitorService : Service() {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
                     .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                    .setLargeIcon(targetAppIcon(rule))
                     .setContentTitle(AD_NOTIFICATION_TITLES.random())
                     .setContentText("点击查看详情")
                     .setAutoCancel(true)
@@ -402,8 +428,23 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun ensureAdChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    /** 通知大图标换成规则目标 App 的图标：看起来就像那个 App 推的通知。 */
+    private fun targetAppIcon(rule: JSONObject): android.graphics.Bitmap? {
+        val pkg = rulePackages(rule).firstOrNull() ?: return null
+        return runCatching {
+            val drawable = packageManager.getApplicationIcon(pkg)
+            val size = dp(64).coerceAtLeast(48)
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                size, size, android.graphics.Bitmap.Config.ARGB_8888,
+            )
+            val canvas = android.graphics.Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            bitmap
+        }.getOrNull()
+    }
+
+    private fun ensureAdChannel() {        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (manager.getNotificationChannel(AD_CHANNEL_ID) != null) return
         val channel = NotificationChannel(
@@ -635,6 +676,19 @@ class ReminderMonitorService : Service() {
             put("fixedCardId", card.optInt("id", -1))
         }
         displayCard(card, rule, preview = true)
+    }
+
+    /** 通知栏广告被点击：用同一套原生卡片展示一张随机资料（计入复习）。 */
+    fun showAdCard() {
+        val cards = readCards()
+        if (cards.isEmpty()) return
+        val card = cards.random()
+        val rule = JSONObject().apply {
+            put("id", -1)
+            put("closeType", "manual")
+            put("source", "random")
+        }
+        displayCard(card, rule, preview = false)
     }
 
     private fun displayCard(card: JSONObject, rule: JSONObject, preview: Boolean): Boolean {
@@ -1147,8 +1201,7 @@ class ReminderMonitorService : Service() {
         private var activeInstance: ReminderMonitorService? = null
 
         /** 请求展示一张卡片预览（与真实提醒共用同一原生渲染组件）。 */
-        fun requestPreview(context: Context, cardJson: String): Boolean {
-            val service = activeInstance
+        fun requestPreview(context: Context, cardJson: String): Boolean {            val service = activeInstance
             if (service != null) {
                 service.handler.post { service.showPreviewCard(cardJson) }
                 return true
@@ -1166,6 +1219,13 @@ class ReminderMonitorService : Service() {
             } catch (error: Exception) {
                 false
             }
+        }
+
+        /** 通知点击：让运行中的服务用原生卡展示一张资料（与真实提醒同一渲染）。 */
+        fun showAdCardFromNotification(): Boolean {
+            val service = activeInstance ?: return false
+            service.handler.post { service.showAdCard() }
+            return true
         }
 
         fun onAccessibilityForegroundChanged(packageName: String) {

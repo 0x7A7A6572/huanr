@@ -1324,6 +1324,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
   }
 
   Widget _buildModeConfig(TriggerType type, RuleMode mode) {
+    if (type == TriggerType.notification) {
+      return _buildNotificationConfig(mode);
+    }
     return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1357,8 +1360,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
             ]),
             const SizedBox(height: 10),
           ],
-          Text(type == TriggerType.notification ? '发送间隔' : '再次触发间隔',
-              style: const TextStyle(fontSize: 12, color: muted)),
+          const Text('再次触发间隔',
+              style: TextStyle(fontSize: 12, color: muted)),
           const SizedBox(height: 6),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
             for (final int seconds in _cooldownOptions(type))
@@ -1370,6 +1373,67 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 visualDensity: VisualDensity.compact,
               ),
           ]),
+        ]);
+  }
+
+  /// 通知栏广告的推送规则（参考大厂：进入后随机延迟 → 固定/抖动间隔 → 每日上限）。
+  Widget _buildNotificationConfig(RuleMode mode) {
+    final int delayMin = mode.intOf('delayMinSeconds', 60);
+    final int delayMax = mode.intOf('delayMaxSeconds', 300);
+    final int interval = mode.intOf('intervalMinutes', 20);
+    final int dailyLimit = mode.intOf('dailyLimit', 8);
+    Widget label(String text) => Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: Text(text, style: const TextStyle(fontSize: 12, color: muted)),
+        );
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          label('进入目标 App 后，先随机等一段时间再发第一条'),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final List<int> range in <List<int>>[
+              <int>[60, 180],
+              <int>[60, 300],
+              <int>[180, 600],
+            ])
+              ChoiceChip(
+                label: Text('${range[0] ~/ 60}-${range[1] ~/ 60} 分钟'),
+                selected: delayMin == range[0] && delayMax == range[1],
+                onSelected: (_) => _updateMode(TriggerType.notification,
+                    <String, Object?>{
+                      'delayMinSeconds': range[0],
+                      'delayMaxSeconds': range[1],
+                    }),
+                visualDensity: VisualDensity.compact,
+              ),
+          ]),
+          label('之后每隔（会随机抖动 ±30%）'),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final int minutes in <int>[10, 20, 30, 60])
+              ChoiceChip(
+                label: Text('$minutes 分钟'),
+                selected: interval == minutes,
+                onSelected: (_) => _updateMode(TriggerType.notification,
+                    <String, Object?>{'intervalMinutes': minutes}),
+                visualDensity: VisualDensity.compact,
+              ),
+          ]),
+          label('每天最多'),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final int limit in <int>[4, 8, 12, 20])
+              ChoiceChip(
+                label: Text('$limit 条'),
+                selected: dailyLimit == limit,
+                onSelected: (_) => _updateMode(TriggerType.notification,
+                    <String, Object?>{'dailyLimit': limit}),
+                visualDensity: VisualDensity.compact,
+              ),
+          ]),
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text('23:00 - 8:00 免打扰，不会推送。',
+                style: TextStyle(fontSize: 12, color: muted)),
+          ),
         ]);
   }
 

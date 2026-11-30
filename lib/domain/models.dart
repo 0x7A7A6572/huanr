@@ -63,7 +63,10 @@ extension TriggerTypeMeta on TriggerType {
             'cooldownSeconds': 0,
           },
         TriggerType.notification => <String, Object?>{
-            'cooldownSeconds': 300,
+            'delayMinSeconds': 60,
+            'delayMaxSeconds': 300,
+            'intervalMinutes': 20,
+            'dailyLimit': 8,
           },
         TriggerType.floating => <String, Object?>{'cooldownSeconds': 600},
         TriggerType.revive => <String, Object?>{
