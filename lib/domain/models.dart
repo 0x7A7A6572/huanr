@@ -4,33 +4,54 @@ enum StudyCardType { flip, knowledge, task }
 
 /// 触发模式：每一种都是「吸引注意力 + 弹学习卡」的一种形式。
 enum TriggerType {
-  /// 打开 App 时立刻弹出悬浮卡（卡屏/开屏感）
+  /// 开屏广告：打开目标 App 时立刻弹出悬浮卡
   onOpen,
 
-  /// 累计使用达到时长后弹出悬浮卡
+  /// 中场广告：累计使用达到时长后插播一条
   afterMinutes,
 
-  /// 通知栏投放一条诱饵通知，点开是学习卡
+  /// 通知栏广告：投放一条诱饵通知，点击打开资料
   notification,
+
+  /// 悬浮广告（占位）：目标 App 内随机飘出悬浮红包，点击打开资料
+  floating,
+
+  /// 看广告复活（占位）：用太久就锁定，学够一定的量才能继续用
+  revive,
 }
 
 extension TriggerTypeMeta on TriggerType {
   String get label => switch (this) {
-        TriggerType.onOpen => '打开 App 时',
-        TriggerType.afterMinutes => '使用满 N 分钟',
+        TriggerType.onOpen => '开屏广告',
+        TriggerType.afterMinutes => '中场广告',
         TriggerType.notification => '通知栏广告',
+        TriggerType.floating => '悬浮广告',
+        TriggerType.revive => '看广告复活',
       };
 
   String get description => switch (this) {
-        TriggerType.onOpen => '一进入目标 App，立刻用悬浮卡拦住你',
-        TriggerType.afterMinutes => '连续刷到一定时长后，才弹出提醒',
-        TriggerType.notification => '发一条勾人的通知，点开变成学习卡',
+        TriggerType.onOpen => '一进目标 App，就像被开屏广告拦住',
+        TriggerType.afterMinutes => '用了一阵子，插播一条广告',
+        TriggerType.notification => '发一条勾人的通知，点击打开资料',
+        TriggerType.floating => '目标 App 内随机飘出悬浮红包，点击打开资料',
+        TriggerType.revive => '用太久就锁定，学够一定量才能继续用',
       };
 
   IconData get icon => switch (this) {
         TriggerType.onOpen => Icons.open_in_new_rounded,
         TriggerType.afterMinutes => Icons.timer_outlined,
         TriggerType.notification => Icons.notifications_active_outlined,
+        TriggerType.floating => Icons.redeem_rounded,
+        TriggerType.revive => Icons.lock_clock_rounded,
+      };
+
+  /// 是否已实现；false 时在界面上展示为「开发中」占位。
+  bool get available => switch (this) {
+        TriggerType.onOpen ||
+        TriggerType.afterMinutes ||
+        TriggerType.notification =>
+          true,
+        TriggerType.floating || TriggerType.revive => false,
       };
 
   /// 该模式默认配置。
@@ -43,6 +64,11 @@ extension TriggerTypeMeta on TriggerType {
           },
         TriggerType.notification => <String, Object?>{
             'cooldownSeconds': 300,
+          },
+        TriggerType.floating => <String, Object?>{'cooldownSeconds': 600},
+        TriggerType.revive => <String, Object?>{
+            'minutes': 60,
+            'requiredCards': 3,
           },
       };
 }
@@ -356,10 +382,10 @@ class StudyRule {
   }
 
   String get triggerLabel {
-    if (modes.isEmpty) return '打开时';
+    if (modes.isEmpty) return '开屏广告';
     return modes
         .map((RuleMode mode) => mode.type == TriggerType.afterMinutes
-            ? '使用满 ${mode.minutes} 分钟'
+            ? '${mode.type.label} ${mode.minutes} 分钟'
             : mode.type.label)
         .join(' · ');
   }

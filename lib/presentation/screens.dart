@@ -1242,35 +1242,62 @@ class _RuleFormPageState extends State<RuleFormPage> {
         .where((RuleMode mode) => mode.type == type)
         .toList(growable: false);
     final RuleMode? mode = matched.isEmpty ? null : matched.first;
+    final bool usable = type.available;
     final bool on = mode != null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Container(
         decoration: BoxDecoration(
-          color: on ? const Color(0xFFF3FAF9) : Colors.white,
+          color: !usable
+              ? const Color(0xFFFAFAFA)
+              : (on ? const Color(0xFFF3FAF9) : Colors.white),
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-              color: on ? primary : const Color(0xFFE3E8F0),
+              color: on
+                  ? primary
+                  : (usable ? const Color(0xFFE3E8F0) : const Color(0xFFEDEFF2)),
               width: on ? 1.4 : 1),
         ),
         child: Column(children: <Widget>[
           InkWell(
             borderRadius: BorderRadius.circular(14),
-            onTap: () => _toggleMode(type),
+            onTap: usable
+                ? () => _toggleMode(type)
+                : () => showInfo(context, '即将支持',
+                    '「${type.label}」正在开发中，先看看其他模式吧。'),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(children: <Widget>[
-                Icon(type.icon, size: 20, color: on ? primary : muted),
+                Icon(type.icon,
+                    size: 20, color: usable ? (on ? primary : muted) : muted),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(type.label,
-                            style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: on ? primary : ink)),
+                        Row(children: <Widget>[
+                          Text(type.label,
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: usable
+                                      ? (on ? primary : ink)
+                                      : muted)),
+                          if (!usable) ...<Widget>[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEDEFF2),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Text('开发中',
+                                  style: TextStyle(
+                                      fontSize: 10, color: muted)),
+                            ),
+                          ],
+                        ]),
                         const SizedBox(height: 2),
                         Text(type.description,
                             style: const TextStyle(
@@ -1286,7 +1313,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ]),
             ),
           ),
-          if (on)
+          if (on && usable)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
               child: _buildModeConfig(type, mode),
