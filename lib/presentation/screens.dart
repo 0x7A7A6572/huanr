@@ -1396,21 +1396,24 @@ class _RuleFormPageState extends State<RuleFormPage> {
                       title: '使用满 $minutes 分钟',
                       subtitle: selectedTriggers
                               .contains(TriggerType.afterMinutes.name)
-                          ? '已启用，点按调整时长'
-                          : '累计使用达到时长后',
+                          ? '已启用，点按取消勾选'
+                          : '累计使用达到时长后，点按启用',
                       selected: selectedTriggers
                           .contains(TriggerType.afterMinutes.name),
                       onTap: () async {
+                        final bool isOn = selectedTriggers
+                            .contains(TriggerType.afterMinutes.name);
+                        if (isOn) {
+                          setState(() => selectedTriggers
+                              .remove(TriggerType.afterMinutes.name));
+                          return;
+                        }
                         final int? value =
                             await showNumberPicker(context, '使用分钟数', minutes);
                         if (value != null) {
                           setState(() {
                             minutes = value;
-                            if (!selectedTriggers
-                                .contains(TriggerType.afterMinutes.name)) {
-                              selectedTriggers
-                                  .add(TriggerType.afterMinutes.name);
-                            }
+                            selectedTriggers.add(TriggerType.afterMinutes.name);
                           });
                         }
                       })),
@@ -2126,12 +2129,20 @@ class _ReminderDialogState extends State<ReminderDialog> {
                   color: panelColor,
                   borderRadius: BorderRadius.circular(28),
                 ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: card.type == StudyCardType.knowledge
-                      ? CrossAxisAlignment.start
-                      : CrossAxisAlignment.center,
-                  children: <Widget>[
+                child: LayoutBuilder(
+                  builder:
+                      (BuildContext context, BoxConstraints constraints) {
+                    return SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                            minHeight: constraints.maxHeight),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment:
+                              card.type == StudyCardType.knowledge
+                                  ? CrossAxisAlignment.start
+                                  : CrossAxisAlignment.center,
+                          children: <Widget>[
                     if (card.type == StudyCardType.knowledge) ...<Widget>[
                       Text(card.tag.isEmpty ? '知识点' : card.tag,
                           style: const TextStyle(
@@ -2142,39 +2153,51 @@ class _ReminderDialogState extends State<ReminderDialog> {
                     ],
                     if (card.type == StudyCardType.flip)
                       Expanded(
-                        child: Center(
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 420),
-                            transitionBuilder:
-                                (Widget child, Animation<double> animation) {
-                              return AnimatedBuilder(
-                                animation: animation,
-                                child: child,
-                                builder: (BuildContext context, Widget? child) {
-                                  final double angle =
-                                      (1 - animation.value) * math.pi / 2;
-                                  return Transform(
-                                    alignment: Alignment.center,
-                                    transform: Matrix4.identity()
-                                      ..setEntry(3, 2, 0.001)
-                                      ..rotateY(angle),
-                                    child: child,
-                                  );
-                                },
-                              );
-                            },
-                            child: Text(
-                              showingAnswer ? card.back : card.front,
-                              key: ValueKey<bool>(showingAnswer),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: showingAnswer ? 21 : 30,
-                                height: 1.5,
-                                fontWeight: FontWeight.w600,
-                                color: ink,
+                        // 内容超高一屏时可上下滑动查看全文，不足一屏时居中
+                        child: CustomScrollView(
+                          slivers: <Widget>[
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: Center(
+                                child: AnimatedSwitcher(
+                                  duration:
+                                      const Duration(milliseconds: 420),
+                                  transitionBuilder: (Widget child,
+                                      Animation<double> animation) {
+                                    return AnimatedBuilder(
+                                      animation: animation,
+                                      child: child,
+                                      builder: (BuildContext context,
+                                          Widget? child) {
+                                        final double angle =
+                                            (1 - animation.value) *
+                                                math.pi /
+                                                2;
+                                        return Transform(
+                                          alignment: Alignment.center,
+                                          transform: Matrix4.identity()
+                                            ..setEntry(3, 2, 0.001)
+                                            ..rotateY(angle),
+                                          child: child,
+                                        );
+                                      },
+                                    );
+                                  },
+                                  child: Text(
+                                    showingAnswer ? card.back : card.front,
+                                    key: ValueKey<bool>(showingAnswer),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: showingAnswer ? 21 : 30,
+                                      height: 1.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: ink,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ),
                       )
                     else ...<Widget>[
@@ -2218,7 +2241,11 @@ class _ReminderDialogState extends State<ReminderDialog> {
                         child: Text('做完这件小事后，点下方完成',
                             style: TextStyle(fontSize: 13, color: muted)),
                       ),
-                  ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
