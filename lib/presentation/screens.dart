@@ -9,6 +9,7 @@ import '../domain/models.dart';
 import '../services/android_bridge.dart';
 
 import 'assistant_page.dart';
+import 'content_pack_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({required this.store, super.key});
@@ -470,6 +471,15 @@ class _CardsPageState extends State<CardsPage> {
                       child: const Text('取消'),
                     )
                   else ...<Widget>[
+                    TextButton.icon(
+                      onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                              builder: (BuildContext context) =>
+                                  ContentPackPage(store: store))),
+                      icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                      label: const Text('资料包'),
+                      style: TextButton.styleFrom(foregroundColor: primary),
+                    ),
                     TextButton.icon(
                       onPressed: () => Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
