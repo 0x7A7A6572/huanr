@@ -1,6 +1,5 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
 
@@ -211,37 +210,32 @@ class _MarkdownFieldState extends State<MarkdownField> {
           Container(
             height: 168,
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
             decoration: BoxDecoration(
               color: const Color(0xFFF7F8FA),
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFE3E8F0)),
             ),
-            child: TextFormField(
-              controller: widget.controller,
-              // expands 需要 minLines/maxLines 都为 null，父级需固定高度
-              minLines: null,
-              maxLines: null,
-              expands: true,
-              textAlignVertical: TextAlignVertical.top,
-              onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 14, height: 1.5, color: ink),
-              decoration: InputDecoration(
-                hintText: widget.hintText,
-                hintStyle: const TextStyle(fontSize: 13, color: muted),
-                filled: false,
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                isDense: true,
-                contentPadding: EdgeInsets.zero,
+            child: SingleChildScrollView(
+              child: TextFormField(
+                controller: widget.controller,
+                minLines: 1,
+                maxLines: null,
+                keyboardType: TextInputType.multiline,
+                onChanged: (_) => setState(() {}),
+                style: const TextStyle(fontSize: 14, height: 1.5, color: ink),
+                // collapsed：彻底去掉 Material 的填充/边框装饰，避免灰块遮挡文字
+                decoration: InputDecoration.collapsed(
+                  hintText: widget.hintText,
+                  hintStyle: const TextStyle(fontSize: 13, color: muted),
+                ),
+                validator: widget.required
+                    ? (String? value) =>
+                        value == null || value.trim().isEmpty
+                            ? widget.requiredMessage
+                            : null
+                    : null,
               ),
-              validator: widget.required
-                  ? (String? value) =>
-                      value == null || value.trim().isEmpty
-                          ? widget.requiredMessage
-                          : null
-                  : null,
             ),
           ),
       ],
