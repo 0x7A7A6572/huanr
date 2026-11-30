@@ -864,35 +864,201 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   Widget _buildEmptyHint() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Container(
-              width: 56,
-              height: 56,
-              decoration: const BoxDecoration(
-                  color: softTeal, shape: BoxShape.circle),
-              child:
-                  const Icon(Icons.smart_toy_outlined, color: primary, size: 28),
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      children: <Widget>[
+        const SizedBox(height: 8),
+        Row(children: <Widget>[
+          Container(
+            width: 44,
+            height: 44,
+            decoration:
+                const BoxDecoration(color: softTeal, shape: BoxShape.circle),
+            child: const Icon(Icons.smart_toy_outlined,
+                color: primary, size: 22),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text('我是你的学习助手',
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: ink)),
+                SizedBox(height: 2),
+                Text('能统计、检索、增删改你的资料库，也能按你的要求生成学习卡片',
+                    style: TextStyle(fontSize: 12, color: muted)),
+              ],
             ),
-            const SizedBox(height: 16),
-            const Text('我是你的学习助手',
-                style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    color: ink)),
-            const SizedBox(height: 8),
-            const Text(
-              '可以让我统计资料库、按标签检索资料、\n帮你把笔记整理成新的学习卡片。',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, height: 1.6, color: muted),
+          ),
+        ]),
+        const SizedBox(height: 20),
+        _guideSection(
+          title: '常用操作',
+          icon: Icons.flash_on_rounded,
+          items: <_GuideItem>[
+            const _GuideItem(
+              icon: Icons.pie_chart_outline_rounded,
+              label: '资料库统计',
+              prompt: '帮我统计一下资料库：总数、各标签分布、各类型分布，以及今天复习了多少。',
+            ),
+            const _GuideItem(
+              icon: Icons.search_rounded,
+              label: '按标签找资料',
+              prompt: '帮我找出「四级词汇」标签下的资料，列出前 10 条。',
+            ),
+            const _GuideItem(
+              icon: Icons.drive_file_rename_outline_rounded,
+              label: '整理标签',
+              prompt: '把「前端面试题」标签下，内容重复或过于相似的资料找出来，先列清单给我确认。',
             ),
           ],
         ),
+        const SizedBox(height: 18),
+        _guideSection(
+          title: '用 LLM 生成资料',
+          icon: Icons.auto_awesome_rounded,
+          items: <_GuideItem>[
+            const _GuideItem(
+              icon: Icons.add_circle_outline_rounded,
+              label: '按主题批量生成',
+              prompt: '帮我生成 10 条关于「计算机网络」的学习卡片，每条一句话写清一个知识点，标签用「计算机网络」。',
+            ),
+            const _GuideItem(
+              icon: Icons.content_paste_rounded,
+              label: '把笔记拆成卡片',
+              prompt: '把下面这段笔记拆成 5 张复习卡片，每张正面是一个问题、背面是答案，标签用「复习笔记」：\n\n',
+            ),
+            const _GuideItem(
+              icon: Icons.school_outlined,
+              label: '按考试出词卡',
+              prompt: '从资料库里挑 20 个「四级词汇」的单词，帮我做成一问一答的卡片，并告诉我哪些可能我还没掌握。',
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        // 使用说明卡片
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFFE8E8E8)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Row(children: <Widget>[
+                Icon(Icons.tips_and_updates_outlined,
+                    size: 18, color: brand),
+                SizedBox(width: 6),
+                Text('怎么让 AI 帮你造资料',
+                    style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: ink)),
+              ]),
+              const SizedBox(height: 10),
+              _stepText('1', '先告诉我主题、数量、想要的标签，比如「20 张考研英语高频词卡，标签用考研词汇」。'),
+              _stepText('2', '我会先列出准备好的内容，或直接调用工具写入资料库。'),
+              _stepText('3', '写入前你可以让我先给你看清单，确认后再写。'),
+              const SizedBox(height: 6),
+              Text('提示：生成的内容都落在本机资料库，不会上传你的笔记。',
+                  style: TextStyle(
+                      fontSize: 12,
+                      height: 1.5,
+                      color: muted.withValues(alpha: 0.9))),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _stepText(String index, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: 18,
+            height: 18,
+            alignment: Alignment.center,
+            decoration: const BoxDecoration(
+                color: softTeal, shape: BoxShape.circle),
+            child: Text(index,
+                style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: brand)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(text,
+                style: const TextStyle(
+                    fontSize: 12.5, height: 1.5, color: muted)),
+          ),
+        ],
       ),
+    );
+  }
+
+  Widget _guideSection({
+    required String title,
+    required IconData icon,
+    required List<_GuideItem> items,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(children: <Widget>[
+          Icon(icon, size: 16, color: primary),
+          const SizedBox(width: 6),
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: ink)),
+        ]),
+        const SizedBox(height: 10),
+        for (final _GuideItem item in items)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () {
+                inputController.text = item.prompt;
+                inputController.selection = TextSelection.fromPosition(
+                    TextPosition(offset: inputController.text.length));
+              },
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFE8E8E8)),
+                ),
+                child: Row(children: <Widget>[
+                  Icon(item.icon, size: 18, color: brand),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(item.label,
+                        style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: ink)),
+                  ),
+                  const Icon(Icons.north_west_rounded,
+                      size: 15, color: muted),
+                ]),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -985,39 +1151,80 @@ class _AssistantPageState extends State<AssistantPage> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: <Widget>[
-            Expanded(
-              child: TextField(
-                controller: inputController,
-                minLines: 1,
-                maxLines: 4,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (String value) => _send(),
-                enabled: !busy,
-                decoration: const InputDecoration(
-                  hintText: '问我资料库的事，或让我帮你加卡片…',
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: const Color(0xFFE3E8F0)),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                  color: Colors.grey.withValues(alpha: 0.10),
+                  offset: const Offset(0, 2),
+                  blurRadius: 8.0),
+            ],
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: inputController,
+                  minLines: 1,
+                  maxLines: 4,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (String value) => _send(),
+                  enabled: !busy,
+                  style: const TextStyle(fontSize: 14, height: 1.5),
+                  decoration: const InputDecoration(
+                    hintText: '问我资料库的事，或让我帮你加卡片…',
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    filled: false,
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            IconButton.filled(
-              onPressed: busy ? null : _send,
-              icon: busy
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.arrow_upward_rounded),
-              style: IconButton.styleFrom(
-                  backgroundColor: primary, foregroundColor: Colors.white),
-            ),
-          ],
+              const SizedBox(width: 4),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: IconButton.filled(
+                  onPressed: busy ? null : _send,
+                  icon: busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.arrow_upward_rounded, size: 20),
+                  style: IconButton.styleFrom(
+                      backgroundColor: primary,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(40, 40),
+                      maximumSize: const Size(40, 40),
+                      padding: EdgeInsets.zero),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// 引导卡片数据。
+class _GuideItem {
+  const _GuideItem({
+    required this.icon,
+    required this.label,
+    required this.prompt,
+  });
+
+  final IconData icon;
+  final String label;
+  final String prompt;
 }
