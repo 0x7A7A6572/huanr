@@ -907,12 +907,12 @@ class _AssistantPageState extends State<AssistantPage> {
             const _GuideItem(
               icon: Icons.search_rounded,
               label: '按标签找资料',
-              prompt: '帮我找出「四级词汇」标签下的资料，列出前 10 条。',
+              prompt: '帮我列出某个标签下的资料，先给我看有哪些标签，然后我选一个。',
             ),
             const _GuideItem(
               icon: Icons.drive_file_rename_outline_rounded,
               label: '整理标签',
-              prompt: '把「前端面试题」标签下，内容重复或过于相似的资料找出来，先列清单给我确认。',
+              prompt: '帮我找出内容重复或过于相似的资料，先列清单给我确认，不要直接删。',
             ),
           ],
         ),
@@ -934,7 +934,7 @@ class _AssistantPageState extends State<AssistantPage> {
             const _GuideItem(
               icon: Icons.school_outlined,
               label: '按考试出词卡',
-              prompt: '从资料库里挑 20 个「四级词汇」的单词，帮我做成一问一答的卡片，并告诉我哪些可能我还没掌握。',
+              prompt: '从资料里挑 20 个单词，帮我做成一问一答的卡片，并告诉我哪些可能我还没掌握。',
             ),
           ],
         ),
@@ -961,7 +961,7 @@ class _AssistantPageState extends State<AssistantPage> {
                         color: ink)),
               ]),
               const SizedBox(height: 10),
-              _stepText('1', '先告诉我主题、数量、想要的标签，比如「20 张考研英语高频词卡，标签用考研词汇」。'),
+              _stepText('1', '先告诉我主题、数量、想要的标签，比如「20 张英语高频词卡，标签用英语词汇」。'),
               _stepText('2', '我会先列出准备好的内容，或直接调用工具写入资料库。'),
               _stepText('3', '写入前你可以让我先给你看清单，确认后再写。'),
               const SizedBox(height: 6),
