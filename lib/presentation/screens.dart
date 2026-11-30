@@ -1178,17 +1178,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
   late String appPackageName;
   late List<String> appPackageNames;
   late List<String> appDisplayNames;
-  late TriggerType trigger;
-  late List<String> selectedTriggers;
+  late List<RuleMode> modes;
   late ContentSource source;
   late CloseType closeType;
-  late int minutes;
   late int seconds;
   late String collectionName;
   late List<String> selectedCollections;
   late int? fixedCardId;
-  late int openCooldownSeconds;
-  bool showTriggerDetails = false;
 
   @override
   void initState() {
@@ -1201,12 +1197,11 @@ class _RuleFormPageState extends State<RuleFormPage> {
     appDisplayNames = (rule?.appNames.isEmpty ?? true)
         ? <String>[appName]
         : List<String>.of(rule!.appNames);
-    selectedTriggers = rule?.effectiveTriggers ??
-        <String>[TriggerType.onOpen.name];
-    trigger = rule?.trigger ?? TriggerType.onOpen;
+    modes = rule == null
+        ? <RuleMode>[RuleMode(type: TriggerType.onOpen)]
+        : List<RuleMode>.of(rule.modes);
     source = rule?.source ?? ContentSource.random;
     closeType = rule?.closeType ?? CloseType.manual;
-    minutes = rule?.minutes ?? 30;
     seconds = rule?.seconds ?? 15;
     final String firstTag = widget.store.cards
         .map<String>((StudyCard card) => card.tag)
@@ -1216,9 +1211,150 @@ class _RuleFormPageState extends State<RuleFormPage> {
     selectedCollections = List<String>.of(rule?.effectiveCollections ??
         <String>[collectionName]);
     fixedCardId = rule?.fixedCardId;
-    openCooldownSeconds = rule?.openCooldownSeconds ?? 60;
     // 应用列表改为懒加载：进入编辑页不再预拉取（会卡顿），
     // 只在用户点「选择」时加载，并全局缓存供下次秒开。
+  }
+
+  void _toggleMode(TriggerType type) {
+    setState(() {
+      final int index =
+          modes.indexWhere((RuleMode mode) => mode.type == type);
+      if (index >= 0) {
+        modes.removeAt(index);
+      } else {
+        modes.add(RuleMode(type: type));
+      }
+    });
+  }
+
+  void _updateMode(TriggerType type, Map<String, Object?> patch) {
+    setState(() {
+      final int index =
+          modes.indexWhere((RuleMode mode) => mode.type == type);
+      if (index < 0) return;
+      modes[index] =
+          modes[index].withConfig(<String, Object?>{...modes[index].config, ...patch});
+    });
+  }
+
+  Widget _buildModeCard(TriggerType type) {
+    final List<RuleMode> matched = modes
+        .where((RuleMode mode) => mode.type == type)
+        .toList(growable: false);
+    final RuleMode? mode = matched.isEmpty ? null : matched.first;
+    final bool on = mode != null;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: on ? const Color(0xFFF3FAF9) : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: on ? primary : const Color(0xFFE3E8F0),
+              width: on ? 1.4 : 1),
+        ),
+        child: Column(children: <Widget>[
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => _toggleMode(type),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(children: <Widget>[
+                Icon(type.icon, size: 20, color: on ? primary : muted),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(type.label,
+                            style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: on ? primary : ink)),
+                        const SizedBox(height: 2),
+                        Text(type.description,
+                            style: const TextStyle(
+                                fontSize: 12, color: muted)),
+                      ]),
+                ),
+                Icon(
+                    on
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked,
+                    size: 22,
+                    color: on ? primary : muted),
+              ]),
+            ),
+          ),
+          if (on)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: _buildModeConfig(type, mode),
+            ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _buildModeConfig(TriggerType type, RuleMode mode) {
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (type == TriggerType.afterMinutes) ...<Widget>[
+            Row(children: <Widget>[
+              const Text('使用满',
+                  style: TextStyle(fontSize: 13, color: ink)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 72,
+                child: TextFormField(
+                  initialValue: '${mode.minutes}',
+                  keyboardType: TextInputType.number,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 14),
+                  decoration: const InputDecoration(
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                          vertical: 8, horizontal: 8)),
+                  onChanged: (String value) {
+                    final int? parsed = int.tryParse(value.trim());
+                    if (parsed != null && parsed > 0) {
+                      _updateMode(
+                          type, <String, Object?>{'minutes': parsed});
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Text('分钟', style: TextStyle(fontSize: 13, color: ink)),
+            ]),
+            const SizedBox(height: 10),
+          ],
+          Text(type == TriggerType.notification ? '发送间隔' : '再次触发间隔',
+              style: const TextStyle(fontSize: 12, color: muted)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final int seconds in _cooldownOptions(type))
+              ChoiceChip(
+                label: Text(_cooldownLabel(seconds, type)),
+                selected: mode.cooldownSeconds == seconds,
+                onSelected: (_) => _updateMode(
+                    type, <String, Object?>{'cooldownSeconds': seconds}),
+                visualDensity: VisualDensity.compact,
+              ),
+          ]),
+        ]);
+  }
+
+  List<int> _cooldownOptions(TriggerType type) => switch (type) {
+        TriggerType.notification => <int>[300, 600, 1800, 3600, 7200],
+        _ => <int>[0, 30, 60, 120, 300, 600],
+      };
+
+  String _cooldownLabel(int seconds, TriggerType type) {
+    if (seconds == 0) return '不限制';
+    if (type == TriggerType.notification) return '${seconds ~/ 60} 分钟';
+    return '$seconds 秒';
   }
 
   /// 已安装应用列表缓存（跨规则编辑页共享）。
@@ -1387,8 +1523,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
       showInfo(context, '请选择目标 App', '选择至少一款已安装的 App 后再保存提醒规则。');
       return;
     }
-    if (selectedTriggers.isEmpty) {
-      showInfo(context, '请选择触发时机', '至少勾选一种触发时机。');
+    if (modes.isEmpty) {
+      showInfo(context, '请选择触发模式', '至少选择一种触发模式。');
       return;
     }
     if (source == ContentSource.fixed && fixedCardId == null) {
@@ -1399,19 +1535,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
       showInfo(context, '请选择卡片集', '选择至少一个卡片集。');
       return;
     }
-    final TriggerType primaryTrigger = selectedTriggers.first ==
-            TriggerType.afterMinutes.name
-        ? TriggerType.afterMinutes
-        : TriggerType.onOpen;
     final StudyRule updated = StudyRule(
       id: widget.original?.id ?? widget.store.nextId(),
       appName: appDisplayNames.first,
       packageName: appPackageNames.first,
       packageNames: appPackageNames,
       appNames: appDisplayNames,
-      trigger: primaryTrigger,
-      triggerNames: selectedTriggers,
-      minutes: minutes,
+      modes: modes,
       source: source,
       closeType: closeType,
       seconds: seconds,
@@ -1422,7 +1552,6 @@ class _RuleFormPageState extends State<RuleFormPage> {
       collectionNames:
           source == ContentSource.collection ? selectedCollections : const <String>[],
       fixedCardId: fixedCardId,
-      openCooldownSeconds: openCooldownSeconds,
     );
     await widget.store.saveRule(widget.original, updated);
     if (!mounted) return;
@@ -1487,109 +1616,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 ]),
           ),
           FormSection(
-            title: '触发时机（可多选）',
-            child: Row(children: <Widget>[
-              Expanded(
-                  child: ChoiceTile(
-                      title: '打开 App 时',
-                      subtitle: '每次进入时提醒',
-                      selected: selectedTriggers
-                          .contains(TriggerType.onOpen.name),
-                      onTap: () => setState(() {
-                            if (selectedTriggers
-                                .contains(TriggerType.onOpen.name)) {
-                              selectedTriggers
-                                  .remove(TriggerType.onOpen.name);
-                            } else {
-                              selectedTriggers.add(TriggerType.onOpen.name);
-                            }
-                          }))),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: ChoiceTile(
-                      title: '使用满 $minutes 分钟',
-                      subtitle: selectedTriggers
-                              .contains(TriggerType.afterMinutes.name)
-                          ? '已启用，点按取消勾选'
-                          : '累计使用达到时长后，点按启用',
-                      selected: selectedTriggers
-                          .contains(TriggerType.afterMinutes.name),
-                      onTap: () async {
-                        final bool isOn = selectedTriggers
-                            .contains(TriggerType.afterMinutes.name);
-                        if (isOn) {
-                          setState(() => selectedTriggers
-                              .remove(TriggerType.afterMinutes.name));
-                          return;
-                        }
-                        final int? value =
-                            await showNumberPicker(context, '使用分钟数', minutes);
-                        if (value != null) {
-                          setState(() {
-                            minutes = value;
-                            selectedTriggers.add(TriggerType.afterMinutes.name);
-                          });
-                        }
-                      })),
-            ]),
-          ),
-          // 触发细节（可折叠）：把「短时间不重复触发」等参数暴露出来
-          FormSection(
-            title: '触发细节',
+            title: '触发模式（可多选）',
             child: Column(children: <Widget>[
-              InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () => setState(
-                    () => showTriggerDetails = !showTriggerDetails),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(children: <Widget>[
-                    const Expanded(
-                      child: Text('同一 App 再次触发间隔',
-                          style: TextStyle(fontSize: 14, color: ink)),
-                    ),
-                    Text(
-                      openCooldownSeconds <= 0
-                          ? '不限制'
-                          : '$openCooldownSeconds 秒',
-                      style: const TextStyle(fontSize: 13, color: primary),
-                    ),
-                    Icon(
-                      showTriggerDetails
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 20,
-                      color: muted,
-                    ),
-                  ]),
-                ),
-              ),
-              if (showTriggerDetails)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      for (final int value in <int>[0, 30, 60, 120, 300, 600])
-                        ChoiceChip(
-                          label: Text(value == 0 ? '不限制' : '$value 秒'),
-                          selected: openCooldownSeconds == value,
-                          onSelected: (_) =>
-                              setState(() => openCooldownSeconds = value),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                    ],
-                  ),
-                ),
-              if (showTriggerDetails)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text(
-                    '间隔越短，「打开 App 就弹」越频繁；0 表示每次进入都弹。',
-                    style: TextStyle(fontSize: 12, color: muted),
-                  ),
-                ),
+              for (final TriggerType type in TriggerType.values)
+                _buildModeCard(type),
+              const SizedBox(height: 2),
+              const Text('每种模式有自己的配置，可同时启用多种。',
+                  style: TextStyle(fontSize: 12, color: muted)),
             ]),
           ),
           FormSection(

@@ -276,8 +276,9 @@ class ReminderMonitorService : Service() {
     private fun triggerOpenRule(rule: JSONObject, bypassCooldown: Boolean = false) {
         val packages = rulePackages(rule)
         val now = System.currentTimeMillis()
-        // 冷却时间由规则配置（openCooldownSeconds），0 表示每次进入都触发
-        val cooldownMs = rule.optInt("openCooldownSeconds", 60).coerceAtLeast(0) * 1000L
+        // 冷却时间由「打开 App 时」模式自己的配置决定，0 表示每次进入都触发
+        val cooldownMs = modeConfig(rule, "onOpen", "cooldownSeconds", "openCooldownSeconds", 60)
+            .coerceAtLeast(0) * 1000L
         val cooled = cooldownMs == 0L || packages.any { pkg ->
             now - (lastOpenReminderAt[pkg] ?: 0L) >= cooldownMs
         }
@@ -301,7 +302,8 @@ class ReminderMonitorService : Service() {
         }
         for (rule in rules) {
             val ruleId = rule.optInt("id").toString()
-            val requiredMs = rule.optInt("minutes", 30).coerceAtLeast(1) * 60_000L
+            val requiredMs = modeConfig(rule, "afterMinutes", "minutes", "minutes", 30)
+                .coerceAtLeast(1) * 60_000L
             if (totalUsageMs >= requiredMs && firedDurationRules.add(ruleId)) {
                 if (monitorMode == MODE_ACCESSIBILITY) saveAccessibilityUsageState()
                 showReminder(rule)
@@ -433,8 +435,22 @@ class ReminderMonitorService : Service() {
         return if (legacy.isNotBlank()) listOf(legacy) else emptyList()
     }
 
-    /** 规则是否包含某触发时机；兼容旧单值 triggers 缺省。 */
+    /** 规则包含的触发模式；每个模式带自己的 config。兼容旧 triggers 扁平格式。 */
+    private fun ruleModes(rule: JSONObject): List<JSONObject> {
+        val arr = rule.optJSONArray("modes") ?: return emptyList()
+        val list = ArrayList<JSONObject>(arr.length())
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { list.add(it) }
+        }
+        return list
+    }
+
     private fun ruleHasTrigger(rule: JSONObject, trigger: String): Boolean {
+        val modes = ruleModes(rule)
+        if (modes.isNotEmpty()) {
+            return modes.any { it.optString("type") == trigger }
+        }
+        // 旧格式：triggers 数组 / trigger 单值
         val arr = rule.optJSONArray("triggers")
         if (arr != null && arr.length() > 0) {
             for (i in 0 until arr.length()) {
@@ -443,6 +459,20 @@ class ReminderMonitorService : Service() {
             return false
         }
         return rule.optString("trigger") == trigger
+    }
+
+    /** 读取某触发模式的配置项；兼容旧扁平字段。 */
+    private fun modeConfig(
+        rule: JSONObject,
+        trigger: String,
+        key: String,
+        legacyKey: String,
+        fallback: Int,
+    ): Int {
+        val mode = ruleModes(rule).firstOrNull { it.optString("type") == trigger }
+        val fromMode = mode?.optJSONObject("config")?.optInt(key, Int.MIN_VALUE)
+        if (fromMode != null && fromMode != Int.MIN_VALUE) return fromMode
+        return rule.optInt(legacyKey, fallback)
     }
 
     /** 规则的卡片集列表；兼容旧单值 collectionNames 缺省。 */

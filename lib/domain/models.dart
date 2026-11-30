@@ -2,11 +2,105 @@ import 'package:material_ui/material_ui.dart';
 
 enum StudyCardType { flip, knowledge, task }
 
-enum TriggerType { onOpen, afterMinutes }
+/// 触发模式：每一种都是「吸引注意力 + 弹学习卡」的一种形式。
+enum TriggerType {
+  /// 打开 App 时立刻弹出悬浮卡（卡屏/开屏感）
+  onOpen,
+
+  /// 累计使用达到时长后弹出悬浮卡
+  afterMinutes,
+
+  /// 通知栏投放一条诱饵通知，点开是学习卡
+  notification,
+}
+
+extension TriggerTypeMeta on TriggerType {
+  String get label => switch (this) {
+        TriggerType.onOpen => '打开 App 时',
+        TriggerType.afterMinutes => '使用满 N 分钟',
+        TriggerType.notification => '通知栏广告',
+      };
+
+  String get description => switch (this) {
+        TriggerType.onOpen => '一进入目标 App，立刻用悬浮卡拦住你',
+        TriggerType.afterMinutes => '连续刷到一定时长后，才弹出提醒',
+        TriggerType.notification => '发一条勾人的通知，点开变成学习卡',
+      };
+
+  IconData get icon => switch (this) {
+        TriggerType.onOpen => Icons.open_in_new_rounded,
+        TriggerType.afterMinutes => Icons.timer_outlined,
+        TriggerType.notification => Icons.notifications_active_outlined,
+      };
+
+  /// 该模式默认配置。
+  Map<String, Object?> get defaultConfig =>
+      switch (this) {
+        TriggerType.onOpen => <String, Object?>{'cooldownSeconds': 60},
+        TriggerType.afterMinutes => <String, Object?>{
+            'minutes': 30,
+            'cooldownSeconds': 0,
+          },
+        TriggerType.notification => <String, Object?>{
+            'cooldownSeconds': 300,
+          },
+      };
+}
 
 enum ContentSource { random, collection, fixed }
 
 enum CloseType { manual, automatic }
+
+/// 一个触发模式 + 它自己的配置（配置跟着模式走，不是全局）。
+class RuleMode {
+  RuleMode({required this.type, Map<String, Object?>? config})
+      : config = <String, Object?>{
+          ...type.defaultConfig,
+          ...?config,
+        };
+
+  final TriggerType type;
+  final Map<String, Object?> config;
+
+  int intOf(String key, int fallback) {
+    final Object? value = config[key];
+    return value is int ? value : fallback;
+  }
+
+  int get cooldownSeconds => intOf('cooldownSeconds', 60);
+  int get minutes => intOf('minutes', 30);
+
+  RuleMode withConfig(Map<String, Object?> next) =>
+      RuleMode(type: type, config: next);
+
+  RuleMode copyWith({int? cooldownSeconds, int? minutes}) {
+    final Map<String, Object?> next = <String, Object?>{...config};
+    if (cooldownSeconds != null) next['cooldownSeconds'] = cooldownSeconds;
+    if (minutes != null) next['minutes'] = minutes;
+    return RuleMode(type: type, config: next);
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'type': type.name,
+        'config': config,
+      };
+
+  factory RuleMode.fromJson(Map<String, Object?> json) {
+    final Object? rawType = json['type'];
+    final TriggerType type = TriggerType.values.firstWhere(
+      (TriggerType value) => value.name == rawType,
+      orElse: () => TriggerType.onOpen,
+    );
+    final Object? rawConfig = json['config'];
+    return RuleMode(
+      type: type,
+      config: rawConfig is Map
+          ? rawConfig.map((Object? key, Object? value) =>
+              MapEntry<String, Object?>('$key', value))
+          : null,
+    );
+  }
+}
 
 class StudyCard {
   StudyCard({
@@ -73,8 +167,7 @@ class StudyRule {
     required this.id,
     required this.appName,
     required this.packageName,
-    required this.trigger,
-    required this.minutes,
+    required List<RuleMode> modes,
     required this.source,
     required this.closeType,
     required this.seconds,
@@ -82,10 +175,8 @@ class StudyRule {
     this.fixedCardId,
     this.packageNames = const <String>[],
     this.appNames = const <String>[],
-    this.triggerNames = const <String>[],
     this.collectionNames = const <String>[],
-    this.openCooldownSeconds = 60,
-  });
+  }) : modes = List<RuleMode>.unmodifiable(modes);
 
   final int id;
 
@@ -97,12 +188,8 @@ class StudyRule {
   final List<String> packageNames;
   final List<String> appNames;
 
-  /// 主触发时机（=triggerNames 首个，兼容旧数据）。
-  final TriggerType trigger;
-  final int minutes;
-
-  /// 全部触发时机（onOpen / afterMinutes 子集）。
-  final List<String> triggerNames;
+  /// 全部触发模式，每个模式自带配置。
+  final List<RuleMode> modes;
 
   final ContentSource source;
   final CloseType closeType;
@@ -115,17 +202,33 @@ class StudyRule {
   final List<String> collectionNames;
   final int? fixedCardId;
 
-  /// 「打开 App 时」同一应用的再次触发冷却（秒），0 表示不限制。
-  final int openCooldownSeconds;
+  RuleMode? modeOf(TriggerType type) {
+    for (final RuleMode mode in modes) {
+      if (mode.type == type) return mode;
+    }
+    return null;
+  }
+
+  bool hasMode(TriggerType type) => modeOf(type) != null;
+
+  /// 兼容旧接口（原生 JSON / 旧 UI 引用）。
+  bool hasTrigger(TriggerType type) => hasMode(type);
+
+  List<String> get effectiveTriggers =>
+      modes.map((RuleMode mode) => mode.type.name).toList(growable: false);
+
+  /// 使用时长模式的分钟数（供旧代码与文案使用）。
+  int get minutes => modeOf(TriggerType.afterMinutes)?.minutes ?? 30;
+
+  /// 「打开 App 时」模式的冷却秒数。
+  int get openCooldownSeconds =>
+      modeOf(TriggerType.onOpen)?.cooldownSeconds ?? 60;
 
   List<String> get effectivePackages =>
       packageNames.isEmpty ? <String>[packageName] : packageNames;
-  List<String> get effectiveTriggers =>
-      triggerNames.isEmpty ? <String>[trigger.name] : triggerNames;
   List<String> get effectiveCollections =>
       collectionNames.isEmpty ? <String>[collectionName] : collectionNames;
 
-  bool hasTrigger(TriggerType type) => effectiveTriggers.contains(type.name);
   bool matchesPackage(String pkg) => effectivePackages.contains(pkg);
   bool matchesTag(String tag) {
     if (tag.isEmpty) return false;
@@ -148,19 +251,18 @@ class StudyRule {
         'id': id,
         'appName': appName,
         'packageName': packageName,
-        'trigger': trigger.name,
-        'minutes': minutes,
+        'modes': modes.map((RuleMode mode) => mode.toJson()).toList(),
         'source': source.name,
         'closeType': closeType.name,
         'seconds': seconds,
         'collectionName': collectionName,
         'fixedCardId': fixedCardId,
         'packageNames': effectivePackages,
-        'appNames': appNames.isEmpty
-            ? effectivePackages
-            : appNames,
-        'triggerNames': effectiveTriggers,
+        'appNames': appNames.isEmpty ? effectivePackages : appNames,
         'collectionNames': effectiveCollections,
+        // 兼容旧版原生读取的扁平字段
+        'trigger': modes.isEmpty ? TriggerType.onOpen.name : modes.first.type.name,
+        'minutes': minutes,
         'openCooldownSeconds': openCooldownSeconds,
       };
 
@@ -175,15 +277,50 @@ class StudyRule {
         if (values.isNotEmpty) return values;
       }
       final Object? legacy = json[legacyKey];
-      return legacy is String && legacy.isNotEmpty ? <String>[legacy] : const <String>[];
+      return legacy is String && legacy.isNotEmpty
+          ? <String>[legacy]
+          : const <String>[];
+    }
+
+    final List<RuleMode> modes = <RuleMode>[];
+    final Object? rawModes = json['modes'];
+    if (rawModes is List<Object?> && rawModes.isNotEmpty) {
+      for (final Object? item in rawModes) {
+        if (item is Map) {
+          modes.add(RuleMode.fromJson(item.map(
+              (Object? key, Object? value) => MapEntry<String, Object?>('$key', value))));
+        }
+      }
+    }
+    if (modes.isEmpty) {
+      // 旧数据迁移：triggers / trigger + 扁平配置 → modes
+      final List<String> legacyTriggers = readList('triggers', 'trigger');
+      final int legacyMinutes = (json['minutes'] as int?) ?? 30;
+      final int legacyCooldown = (json['openCooldownSeconds'] as int?) ?? 60;
+      final List<String> effective =
+          legacyTriggers.isEmpty ? <String>[TriggerType.onOpen.name] : legacyTriggers;
+      for (final String code in effective) {
+        final TriggerType type = TriggerType.values.firstWhere(
+          (TriggerType value) => value.name == code,
+          orElse: () => TriggerType.onOpen,
+        );
+        modes.add(RuleMode(
+          type: type,
+          config: type == TriggerType.afterMinutes
+              ? <String, Object?>{
+                  'minutes': legacyMinutes,
+                  'cooldownSeconds': 0,
+                }
+              : <String, Object?>{'cooldownSeconds': legacyCooldown},
+        ));
+      }
     }
 
     return StudyRule(
       id: json['id'] as int,
       appName: json['appName'] as String,
       packageName: json['packageName'] as String,
-      trigger: TriggerType.values.byName(json['trigger'] as String),
-      minutes: json['minutes'] as int,
+      modes: modes,
       source: ContentSource.values.byName(json['source'] as String),
       closeType: CloseType.values.byName(json['closeType'] as String),
       seconds: json['seconds'] as int,
@@ -191,9 +328,7 @@ class StudyRule {
       fixedCardId: json['fixedCardId'] as int?,
       packageNames: readList('packageNames', 'packageName'),
       appNames: readList('appNames', 'appName'),
-      triggerNames: readList('triggers', 'trigger'),
       collectionNames: readList('collectionNames', 'collectionName'),
-      openCooldownSeconds: (json['openCooldownSeconds'] as int?) ?? 60,
     );
   }
 
@@ -203,7 +338,6 @@ class StudyRule {
     List<String>? collectionNames,
     int? fixedCardId,
     bool clearFixedCardId = false,
-    int? openCooldownSeconds,
   }) {
     return StudyRule(
       id: id,
@@ -211,25 +345,23 @@ class StudyRule {
       packageName: packageName,
       packageNames: packageNames,
       appNames: appNames,
-      trigger: trigger,
-      triggerNames: triggerNames,
-      minutes: minutes,
+      modes: modes,
       source: source ?? this.source,
       closeType: closeType,
       seconds: seconds,
       collectionName: collectionName ?? this.collectionName,
       collectionNames: collectionNames ?? this.collectionNames,
       fixedCardId: clearFixedCardId ? null : fixedCardId ?? this.fixedCardId,
-      openCooldownSeconds: openCooldownSeconds ?? this.openCooldownSeconds,
     );
   }
 
   String get triggerLabel {
-    final List<String> parts = <String>[
-      if (hasTrigger(TriggerType.onOpen)) '打开时',
-      if (hasTrigger(TriggerType.afterMinutes)) '使用满 $minutes 分钟',
-    ];
-    return parts.isEmpty ? '打开时' : parts.join(' · ');
+    if (modes.isEmpty) return '打开时';
+    return modes
+        .map((RuleMode mode) => mode.type == TriggerType.afterMinutes
+            ? '使用满 ${mode.minutes} 分钟'
+            : mode.type.label)
+        .join(' · ');
   }
 
   String get sourceLabel => switch (source) {
