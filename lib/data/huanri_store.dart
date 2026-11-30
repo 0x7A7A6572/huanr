@@ -21,6 +21,12 @@ class HuanriStore extends ChangeNotifier {
   int streakDays = 0;
   String _reviewedDate = '';
   int _nextId = 1;
+
+  /// 全局免打扰：开启后该时段内不弹任何广告（开屏/中场/通知栏都生效）。
+  bool quietHoursEnabled = true;
+  int quietStartHour = 23;
+  int quietEndHour = 8;
+
   static const int _starterDataVersion = 2;
   final AndroidBridge _androidBridge = AndroidBridge();
 
@@ -31,6 +37,11 @@ class HuanriStore extends ChangeNotifier {
         'cards': cards
             .map((StudyCard card) => card.toJson())
             .toList(growable: false),
+        'quietHours': <String, Object?>{
+          'enabled': quietHoursEnabled,
+          'startHour': quietStartHour,
+          'endHour': quietEndHour,
+        },
       });
 
   String? get monitorReadinessIssue {
@@ -139,6 +150,12 @@ class HuanriStore extends ChangeNotifier {
     chatHistoryJson = rawChatHistory is String ? rawChatHistory : '';
     final Object? rawChatSummary = decoded['chatSummary'];
     chatSummary = rawChatSummary is String ? rawChatSummary : '';
+    final Object? rawQuietHours = decoded['quietHours'];
+    if (rawQuietHours is Map) {
+      quietHoursEnabled = (rawQuietHours['enabled'] as bool?) ?? true;
+      quietStartHour = (rawQuietHours['startHour'] as int?) ?? 23;
+      quietEndHour = (rawQuietHours['endHour'] as int?) ?? 8;
+    }
     final String today = _dateKey(DateTime.now());
     final String yesterday =
         _dateKey(DateTime.now().subtract(const Duration(days: 1)));
@@ -418,8 +435,17 @@ class HuanriStore extends ChangeNotifier {
     }).toList(growable: true);
   }
 
-  Future<void> _persist() async {
-    final Map<String, Object?> state = <String, Object?>{
+  /// 全局免打扰设置（作用于所有触发模式）。
+  Future<void> setQuietHours(
+      {bool? enabled, int? startHour, int? endHour}) async {
+    quietHoursEnabled = enabled ?? quietHoursEnabled;
+    quietStartHour = startHour ?? quietStartHour;
+    quietEndHour = endHour ?? quietEndHour;
+    await _persist();
+    notifyListeners();
+  }
+
+  Future<void> _persist() async {    final Map<String, Object?> state = <String, Object?>{
       'schemaVersion': 2,
       'starterDataVersion': _starterDataVersion,
       'rules':
@@ -432,6 +458,11 @@ class HuanriStore extends ChangeNotifier {
       'llmConfig': llmConfigJson,
       'chatHistory': chatHistoryJson,
       'chatSummary': chatSummary,
+      'quietHours': <String, Object?>{
+        'enabled': quietHoursEnabled,
+        'startHour': quietStartHour,
+        'endHour': quietEndHour,
+      },
     };
     final String encoded = jsonEncode(state);
     final String path = await _resolveStatePath();

@@ -1008,6 +1008,34 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     await openSettings();
   }
 
+  Future<void> _pickQuietHour({required bool isStart}) async {
+    final int current = isStart
+        ? widget.store.quietStartHour
+        : widget.store.quietEndHour;
+    final int? picked = await showDialog<int>(
+      context: context,
+      builder: (BuildContext context) => SimpleDialog(
+        title: Text(isStart ? '免打扰开始时间' : '免打扰结束时间'),
+        children: <Widget>[
+          for (int hour = 0; hour < 24; hour++)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, hour),
+              child: Text('$hour:00',
+                  style: TextStyle(
+                      fontSize: 15,
+                      color: hour == current ? primary : ink,
+                      fontWeight:
+                          hour == current ? FontWeight.w600 : FontWeight.w400)),
+            ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    await widget.store.setQuietHours(
+        startHour: isStart ? picked : null,
+        endHour: isStart ? null : picked);
+  }
+
   Future<void> _enableAccessibilityFallback() async {
     if (accessibilityFallback) {
       await bridge.openAccessibilitySettings();
@@ -1069,6 +1097,48 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                   ],
                 ),
               ),
+            ),
+            const SizedBox(height: 24),
+            const SectionTitle('免打扰'),
+            const SizedBox(height: 10),
+            Card(
+              child: Column(children: <Widget>[
+                SwitchListTile(
+                  value: widget.store.quietHoursEnabled,
+                  onChanged: (bool value) =>
+                      widget.store.setQuietHours(enabled: value),
+                  title: const Text('开启免打扰时段',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  subtitle: const Text('该时段内不弹任何广告，也不推送通知',
+                      style: TextStyle(fontSize: 12, color: muted)),
+                  activeThumbColor: primary,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                ),
+                const Divider(height: 1, indent: 16),
+                ListTile(
+                  dense: true,
+                  enabled: widget.store.quietHoursEnabled,
+                  title: const Text('开始时间',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  trailing: Text('${widget.store.quietStartHour}:00',
+                      style: const TextStyle(fontSize: 14, color: primary)),
+                  onTap: widget.store.quietHoursEnabled
+                      ? () => _pickQuietHour(isStart: true)
+                      : null,
+                ),
+                ListTile(
+                  dense: true,
+                  enabled: widget.store.quietHoursEnabled,
+                  title: const Text('结束时间',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  trailing: Text('${widget.store.quietEndHour}:00',
+                      style: const TextStyle(fontSize: 14, color: primary)),
+                  onTap: widget.store.quietHoursEnabled
+                      ? () => _pickQuietHour(isStart: false)
+                      : null,
+                ),
+              ]),
             ),
             const SizedBox(height: 24),
             const SectionTitle('权限状态'),
@@ -1431,7 +1501,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
           ]),
           const Padding(
             padding: EdgeInsets.only(top: 8),
-            child: Text('23:00 - 8:00 免打扰，不会推送。',
+            child: Text('免打扰时段在「我的 → 免打扰」里统一设置。',
                 style: TextStyle(fontSize: 12, color: muted)),
           ),
         ]);

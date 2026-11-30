@@ -344,9 +344,7 @@ class ReminderMonitorService : Service() {
         ) {
             return
         }
-        // 免打扰时段（23:00 - 08:00）不投放
-        val hour = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
-        if (hour >= 23 || hour < 8) return
+        // 免打扰由全局设置控制（isQuietHours），这里不再单独判断
         if (packageName != adSessionPackage) {
             adSessionPackage = packageName
             adSessionStart.clear()
@@ -386,6 +384,7 @@ class ReminderMonitorService : Service() {
     }
 
     private fun postAdNotification(rule: JSONObject): Boolean {
+        if (isQuietHours(System.currentTimeMillis())) return false
         return try {
             ensureAdChannel()
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -660,8 +659,21 @@ class ReminderMonitorService : Service() {
         }
     }
 
+    /** 全局免打扰：config 里 quietHours 生效时，所有模式都静默。 */
+    private fun isQuietHours(now: Long): Boolean {
+        val root = runCatching { JSONObject(configJson) }.getOrNull() ?: return false
+        val quiet = root.optJSONObject("quietHours") ?: return false
+        if (!quiet.optBoolean("enabled", false)) return false
+        val start = quiet.optInt("startHour", 23).coerceIn(0, 23)
+        val end = quiet.optInt("endHour", 8).coerceIn(0, 23)
+        if (start == end) return false
+        val hour = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
+        return if (start < end) hour in start until end else hour >= start || hour < end
+    }
+
     private fun showReminder(rule: JSONObject): Boolean {
         if (reminderView != null) return false
+        if (isQuietHours(System.currentTimeMillis())) return false
         val card = chooseCard(rule) ?: return false
         return displayCard(card, rule, preview = false)
     }
