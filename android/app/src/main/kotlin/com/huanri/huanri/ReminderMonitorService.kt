@@ -118,9 +118,8 @@ class ReminderMonitorService : Service() {
             if (previousById[ruleId]?.toString() == rule.toString()) continue
             firedDurationRules.remove(ruleId.toString())
             if (!rulePackages(rule).contains(foregroundPackage)) continue
-            if (ruleHasTrigger(rule, "onOpen")) {
-                triggerOpenRule(rule, bypassCooldown = true)
-            }
+            // 注意：配置更新（重装、保存资料、复习计数等都会触发）时不主动弹卡，
+            // 只把新的时长规则纳入计时；"打开 App 时"提醒等用户下次真正进入时按冷却触发。
             if (ruleHasTrigger(rule, "afterMinutes")) {
                 hasNewDurationRule = true
             }
