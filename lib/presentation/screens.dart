@@ -10,6 +10,7 @@ import '../services/android_bridge.dart';
 
 import 'assistant_page.dart';
 import 'content_pack_page.dart';
+import 'quiz_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({required this.store, super.key});
@@ -213,6 +214,49 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                             ),
                           ),
                         ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  // 手动刷题入口：按标签筛选或随机抽卡，横滑切换
+                  Card(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute<void>(
+                              builder: (BuildContext context) =>
+                                  QuizPage(store: widget.store))),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 14, 16, 14),
+                        child: Row(children: <Widget>[
+                          Container(
+                            width: 38,
+                            height: 38,
+                            decoration: const BoxDecoration(
+                                color: softTeal, shape: BoxShape.circle),
+                            child: const Icon(Icons.style_rounded,
+                                color: primary, size: 20),
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text('手动刷题',
+                                    style: TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                        color: ink)),
+                                SizedBox(height: 2),
+                                Text('按标签或随机抽卡，横滑切换上一题/下一题',
+                                    style: TextStyle(
+                                        fontSize: 12, color: muted)),
+                              ],
+                            ),
+                          ),
+                          const Icon(Icons.chevron_right_rounded,
+                              color: muted),
+                        ]),
                       ),
                     ),
                   ),
