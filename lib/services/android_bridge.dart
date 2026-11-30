@@ -98,6 +98,16 @@ class AndroidBridge {
     return ok ?? false;
   }
 
+  /// 立即测试某个广告模式（floating / notification / revive），
+  /// 绕过免打扰与随机延迟，用于验证效果。需要提醒服务正在运行。
+  Future<bool> testAdMode(String mode) async {
+    final bool? ok = await _channel.invokeMethod<bool>(
+      'testAdMode',
+      <String, Object?>{'mode': mode},
+    );
+    return ok ?? false;
+  }
+
   Future<bool> _readBool(String method) async {
     final bool? value = await _channel.invokeMethod<bool>(method);
     if (value == null) throw StateError('原生接口 $method 未返回状态');

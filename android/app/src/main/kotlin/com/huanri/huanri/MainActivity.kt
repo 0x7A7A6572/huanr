@@ -72,6 +72,11 @@ class MainActivity : FlutterActivity() {
                             call.argument<String>("cardJson").orEmpty(),
                         )
                     )
+                    "testAdMode" -> result.success(
+                        ReminderMonitorService.testAdMode(
+                            call.argument<String>("mode").orEmpty(),
+                        )
+                    )
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)

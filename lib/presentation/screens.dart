@@ -1008,6 +1008,14 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     await openSettings();
   }
 
+  Future<void> _testAd(String mode) async {
+    final bool ok = await bridge.testAdMode(mode);
+    if (!mounted) return;
+    if (!ok) {
+      showInfo(context, '测试失败', '请先在「学习」页开启提醒服务，并确认悬浮窗权限已开启。');
+    }
+  }
+
   Future<void> _pickQuietHour({required bool isStart}) async {
     final int current = isStart
         ? widget.store.quietStartHour
@@ -1137,6 +1145,48 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                   onTap: widget.store.quietHoursEnabled
                       ? () => _pickQuietHour(isStart: false)
                       : null,
+                ),
+              ]),
+            ),
+            const SizedBox(height: 24),
+            const SectionTitle('立即测试'),
+            const SizedBox(height: 10),
+            Card(
+              child: Column(children: <Widget>[
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.redeem_rounded,
+                      size: 20, color: primary),
+                  title: const Text('悬浮红包',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  subtitle: const Text('在屏幕左上角显示红包',
+                      style: TextStyle(fontSize: 12, color: muted)),
+                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+                  onTap: () => _testAd('floating'),
+                ),
+                const Divider(height: 1, indent: 16),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.notifications_active_outlined,
+                      size: 20, color: primary),
+                  title: const Text('通知栏广告',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  subtitle: const Text('立即推送一条通知',
+                      style: TextStyle(fontSize: 12, color: muted)),
+                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+                  onTap: () => _testAd('notification'),
+                ),
+                const Divider(height: 1, indent: 16),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.lock_clock_rounded,
+                      size: 20, color: primary),
+                  title: const Text('看广告复活',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  subtitle: const Text('直接弹出锁定卡，走完整倒计时',
+                      style: TextStyle(fontSize: 12, color: muted)),
+                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+                  onTap: () => _testAd('revive'),
                 ),
               ]),
             ),

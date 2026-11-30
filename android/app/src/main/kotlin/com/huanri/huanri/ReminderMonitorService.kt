@@ -1317,6 +1317,32 @@ class ReminderMonitorService : Service() {
         displayCard(card, rule, preview = false, lockSeconds = lockSeconds)
     }
 
+    /** 「立即测试」：直接展示对应模式的广告，跳过延迟/免打扰判断。 */
+    private fun runTestAdMode(mode: String) {
+        val rules = readRules()
+        when (mode) {
+            "floating" -> {
+                val rule = rules.firstOrNull { ruleHasTrigger(it, "floating") } ?: return
+                if (redPacketView != null) removeRedPacket()
+                redPacketRuleId = rule.optInt("id").toString()
+                showRedPacket(redPacketRuleId.orEmpty())
+            }
+            "notification" -> {
+                val rule = rules.firstOrNull { ruleHasTrigger(it, "notification") } ?: return
+                postAdNotification(rule)
+            }
+            "revive" -> {
+                val rule = rules.firstOrNull { ruleHasTrigger(it, "revive") } ?: return
+                val card = chooseCard(rule) ?: return
+                val lockSeconds =
+                    modeConfig(rule, "revive", "lockSeconds", "lockSeconds", 15)
+                        .coerceAtLeast(5)
+                displayCard(card, rule, preview = false, lockSeconds = lockSeconds)
+            }
+            else -> Unit
+        }
+    }
+
     private fun onCardTapped() {        val card = reminderCard ?: return
         if (card.optString("type") == "flip" && !reminderShowingBack) {
             flipCardToBack()
@@ -1517,6 +1543,13 @@ class ReminderMonitorService : Service() {
         fun showAdCardFromNotification(ruleId: Int): Boolean {
             val service = activeInstance ?: return false
             service.handler.post { service.showAdCard(ruleId) }
+            return true
+        }
+
+        /** 手动测试某个广告模式（绕过免打扰与随机延迟，用于验证效果）。 */
+        fun testAdMode(mode: String): Boolean {
+            val service = activeInstance ?: return false
+            service.handler.post { service.runTestAdMode(mode) }
             return true
         }
 
