@@ -22,7 +22,8 @@ class HuanriApp extends StatelessWidget {
           surface: Colors.white,
           onSurface: ink,
         ),
-        fontFamily: 'Roboto',
+        textTheme: FitnessAppTheme.textTheme,
+        fontFamily: FitnessAppTheme.fontName,
         appBarTheme: const AppBarTheme(
           backgroundColor: canvas,
           foregroundColor: ink,
@@ -31,15 +32,27 @@ class HuanriApp extends StatelessWidget {
         ),
         cardTheme: CardThemeData(
           color: Colors.white,
-          elevation: 1,
-          shadowColor: Colors.black.withValues(alpha: 0.06),
+          elevation: 2,
+          shadowColor: Colors.black.withValues(alpha: 0.08),
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
           margin: EdgeInsets.zero,
         ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: primary,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24)),
+            textStyle: const TextStyle(
+                fontFamily: FitnessAppTheme.fontName,
+                fontWeight: FontWeight.w600,
+                fontSize: 15),
+          ),
+        ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
-          fillColor: const Color(0xFFF5F5F5),
+          fillColor: Colors.white,
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
             borderSide: BorderSide.none,
@@ -50,9 +63,18 @@ class HuanriApp extends StatelessWidget {
           ),
           focusedBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: brand, width: 1.5),
+            borderSide: const BorderSide(color: primary, width: 1.5),
           ),
           contentPadding: const EdgeInsets.all(14),
+        ),
+        chipTheme: ChipThemeData(
+          backgroundColor: Colors.white,
+          selectedColor: softTeal,
+          labelStyle: const TextStyle(color: ink, fontSize: 12),
+          shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20)),
+          side: const BorderSide(color: Color(0xFFE0E6F2)),
+          showCheckmark: false,
         ),
       ),
       home: HomePage(store: store),

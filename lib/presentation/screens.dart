@@ -9,6 +9,8 @@ import '../domain/models.dart';
 import '../services/android_bridge.dart';
 
 import 'assistant_page.dart';
+import 'bottom_bar_view.dart';
+import 'tab_icon_data.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({required this.store, super.key});
@@ -21,6 +23,41 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int selectedTab = 0;
+  late final List<TabIconData> tabIconsList = <TabIconData>[
+    TabIconData(
+      index: 0,
+      imagePath: 'assets/fitness_app/tab_1.png',
+      selectedImagePath: 'assets/fitness_app/tab_1s.png',
+      isSelected: true,
+    ),
+    TabIconData(
+      index: 1,
+      imagePath: 'assets/fitness_app/tab_2.png',
+      selectedImagePath: 'assets/fitness_app/tab_2s.png',
+      isSelected: false,
+    ),
+    TabIconData(
+      index: 2,
+      imagePath: 'assets/fitness_app/tab_3.png',
+      selectedImagePath: 'assets/fitness_app/tab_3s.png',
+      isSelected: false,
+    ),
+    TabIconData(
+      index: 3,
+      imagePath: 'assets/fitness_app/tab_4.png',
+      selectedImagePath: 'assets/fitness_app/tab_4s.png',
+      isSelected: false,
+    ),
+  ];
+
+  void _selectTab(int index) {
+    setState(() {
+      selectedTab = index;
+      for (final TabIconData tab in tabIconsList) {
+        tab.isSelected = tab.index == index;
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -30,23 +67,40 @@ class _HomePageState extends State<HomePage> {
       AssistantPage(store: widget.store),
       ProfilePage(store: widget.store),
     ];
+    // 模板原版结构：底栏悬浮叠在 body Stack 上，而不是 Scaffold.bottomNavigationBar
+    // （后者会给出全高约束，Column 默认 max 会把底栏撑成整屏）。
     return Scaffold(
-      body: SafeArea(child: pages[selectedTab]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: selectedTab,
-        onDestinationSelected: (int index) =>
-            setState(() => selectedTab = index),
-        backgroundColor: Colors.white,
-        indicatorColor: softTeal,
-        destinations: const <NavigationDestination>[
-          NavigationDestination(
-              icon: Icon(Icons.school_outlined), label: '学习'),
-          NavigationDestination(
-              icon: Icon(Icons.library_books_outlined), label: '资料库'),
-          NavigationDestination(
-              icon: Icon(Icons.smart_toy_outlined), label: '助手'),
-          NavigationDestination(
-              icon: Icon(Icons.person_outline_rounded), label: '我的'),
+      backgroundColor: canvas,
+      body: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: Padding(
+              padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).padding.bottom + 128),
+              child: SafeArea(
+                bottom: false,
+                child: pages[selectedTab],
+              ),
+            ),
+          ),
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            // 显式高度上限：62px 形状 + 38px 圆钮上探 + 底部安全区。
+            // 不给紧约束的话内层 Column(max) 会把白底撑成整屏。
+            child: SizedBox(
+              height: MediaQuery.of(context).padding.bottom + 100,
+              child: BottomBarView(
+                tabIconsList: tabIconsList,
+                changeIndex: _selectTab,
+                addClick: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute<void>(
+                        builder: (BuildContext context) =>
+                            CardFormPage(store: widget.store))),
+              ),
+            ),
+          ),
         ],
       ),
     );

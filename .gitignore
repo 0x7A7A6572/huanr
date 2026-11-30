@@ -10,3 +10,6 @@ android/key.properties
 *.jks
 *.keystore
 dist/
+_template_ref/
+build/
+dist/
