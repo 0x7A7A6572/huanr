@@ -12,6 +12,10 @@ class HuanriStore extends ChangeNotifier {
   /// 助手 LLM 配置（LlmConfig 的 JSON），随应用状态一并持久化。
   String llmConfigJson = '';
 
+  /// 助手聊天记录（消息数组 JSON）与跨会话压缩摘要，随应用状态持久化。
+  String chatHistoryJson = '';
+  String chatSummary = '';
+
   int reviewedToday = 0;
   int streakDays = 0;
   String _reviewedDate = '';
@@ -100,6 +104,10 @@ class HuanriStore extends ChangeNotifier {
     _reviewedDate = rawReviewedDate;
     final Object? rawLlmConfig = decoded['llmConfig'];
     llmConfigJson = rawLlmConfig is String ? rawLlmConfig : '';
+    final Object? rawChatHistory = decoded['chatHistory'];
+    chatHistoryJson = rawChatHistory is String ? rawChatHistory : '';
+    final Object? rawChatSummary = decoded['chatSummary'];
+    chatSummary = rawChatSummary is String ? rawChatSummary : '';
     final String today = _dateKey(DateTime.now());
     final String yesterday =
         _dateKey(DateTime.now().subtract(const Duration(days: 1)));
@@ -391,6 +399,8 @@ class HuanriStore extends ChangeNotifier {
       'streakDays': streakDays,
       'reviewedDate': _reviewedDate,
       'llmConfig': llmConfigJson,
+      'chatHistory': chatHistoryJson,
+      'chatSummary': chatSummary,
     };
     await _androidBridge.writeAppState(jsonEncode(state));
     final bool monitoring = await _androidBridge.isMonitoring();
@@ -516,6 +526,12 @@ class HuanriStore extends ChangeNotifier {
     llmConfigJson = json;
     await _persist();
     notifyListeners();
+  }
+
+  Future<void> saveChatState(String historyJson, String summary) async {
+    chatHistoryJson = historyJson;
+    chatSummary = summary;
+    await _persist();
   }
 
   String _dateKey(DateTime date) {

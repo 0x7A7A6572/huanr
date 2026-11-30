@@ -152,6 +152,49 @@ class LlmService {
     throw LlmException('工具调用轮数超出上限（$maxToolRounds），已中止。');
   }
 
+  /// 非流式单轮补全（供对话压缩等内部任务使用）。
+  Future<String> complete({
+    required String systemPrompt,
+    required String userPrompt,
+  }) async {
+    final HttpClientRequest request = await _http.openUrl('POST', _endpoint);
+    final List<int> bodyBytes = utf8.encode(jsonEncode(<String, Object?>{
+      'model': config.model,
+      'messages': <Map<String, Object?>>[
+        <String, Object?>{'role': 'system', 'content': systemPrompt},
+        <String, Object?>{'role': 'user', 'content': userPrompt},
+      ],
+      'stream': false,
+    }));
+    request.headers.set(HttpHeaders.contentTypeHeader,
+        'application/json; charset=utf-8');
+    request.headers.set(HttpHeaders.authorizationHeader,
+        'Bearer ${config.apiKey}');
+    request.headers.set(HttpHeaders.contentLengthHeader, bodyBytes.length);
+    request.add(bodyBytes);
+    final HttpClientResponse response = await request.close();
+    final String body = await response.transform(utf8.decoder).join();
+    if (response.statusCode != 200) {
+      throw LlmException(
+          '接口返回 ${response.statusCode}：${_briefError(body)}');
+    }
+    final Object? decoded = jsonDecode(body);
+    if (decoded is! Map<String, Object?>) {
+      throw LlmException('响应格式无法解析。');
+    }
+    final Object? choices = decoded['choices'];
+    if (choices is List<Object?> &&
+        choices.isNotEmpty &&
+        choices.first is Map<String, Object?>) {
+      final Object? message =
+          (choices.first as Map<String, Object?>)['message'];
+      if (message is Map<String, Object?> && message['content'] is String) {
+        return message['content']! as String;
+      }
+    }
+    throw LlmException('响应中没有回复内容。');
+  }
+
   Future<_StreamResult> _streamOnce(List<Map<String, Object?>> messages,
       List<Map<String, Object?>> tools, void Function(String delta)? onTextDelta) async {
     final HttpClientRequest request = await _http.openUrl('POST', _endpoint);

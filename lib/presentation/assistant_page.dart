@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:gpt_markdown/gpt_markdown.dart';
@@ -35,7 +36,107 @@ class _AssistantPageState extends State<AssistantPage> {
   String streamingText = '';
   String? toolStatus;
 
+  /// 发送给模型的上下文预算（字符数，约 6-8k token 中文）。
+  static const int _maxContextChars = 20000;
+
+  /// 压缩时保留最近消息的字符预算。
+  static const int _keepRecentChars = 8000;
+
+  /// 超出预算后的跨会话压缩摘要。
+  String summary = '';
+
   HuanriStore get store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadChat();
+  }
+
+  void _loadChat() {
+    if (store.chatHistoryJson.isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(store.chatHistoryJson);
+        if (decoded is List<Object?>) {
+          messages.clear();
+          for (final Object? item in decoded) {
+            if (item is! Map) continue;
+            final Object? role = item['role'];
+            final Object? content = item['content'];
+            if (content is! String || content.isEmpty) continue;
+            messages.add(role == 'user'
+                ? _ChatEntry.user(content)
+                : _ChatEntry.assistant(content));
+          }
+        }
+      } catch (_) {
+        // 历史损坏则忽略，不阻塞会话。
+      }
+    }
+    summary = store.chatSummary;
+  }
+
+  Future<void> _persistChat() {
+    final String json = jsonEncode(messages
+        .map((entry) => <String, String>{
+              'role': entry.isUser ? 'user' : 'assistant',
+              'content': entry.content,
+            })
+        .toList(growable: false));
+    return store.saveChatState(json, summary);
+  }
+
+  /// 组装发给模型的上下文：总量超预算时，把较早的对话（连同旧摘要）
+  /// 压缩成一段新摘要，只保留最近 [_keepRecentChars] 字符的原文。
+  Future<List<LlmMessage>> _contextHistory() async {
+    final List<LlmMessage> all = messages
+        .map((entry) => entry.isUser
+            ? LlmMessage.user(entry.content)
+            : LlmMessage.assistant(entry.content))
+        .toList(growable: false);
+    final int total =
+        all.fold<int>(0, (int len, LlmMessage m) => len + m.content.length);
+    if (total <= _maxContextChars) return all;
+    final List<LlmMessage> recent = <LlmMessage>[];
+    int kept = 0;
+    for (int i = all.length - 1; i >= 0; i--) {
+      final int len = all[i].content.length;
+      if (kept + len > _keepRecentChars && recent.length >= 2) break;
+      kept += len;
+      recent.insert(0, all[i]);
+    }
+    final List<LlmMessage> older =
+        all.take(all.length - recent.length).toList();
+    final StringBuffer oldText = StringBuffer();
+    if (summary.isNotEmpty) oldText.writeln('（更早摘要）$summary');
+    for (final LlmMessage message in older) {
+      oldText.writeln('${message.role == 'user' ? '用户' : '助手'}：${message.content}');
+    }
+    try {
+      final LlmService compressor = LlmService(config);
+      try {
+        summary = await compressor.complete(
+          systemPrompt:
+              '你是对话压缩器。把给定的多轮对话压缩为不超过 800 字的中文摘要：保留关键事实、用户做过的决定、对资料库做过的修改和未完成的事项。直接输出摘要正文，不要任何前后缀。',
+          userPrompt: oldText.toString(),
+        );
+        if (summary.length > 1600) summary = summary.substring(0, 1600);
+      } finally {
+        compressor.close();
+      }
+    } catch (_) {
+      // 压缩调用失败时降级为硬截断，保证主对话仍可用。
+      final String text = oldText.toString();
+      summary = text.length > 1600
+          ? '${text.substring(text.length - 1600)}…（更早内容已截断）'
+          : text;
+    }
+    await _persistChat();
+    return <LlmMessage>[
+      LlmMessage.user('（此前对话的摘要，供参考）\n$summary'),
+      ...recent,
+    ];
+  }
 
   LlmConfig get config {
     if (store.llmConfigJson.isEmpty) return LlmConfig.empty();
@@ -568,15 +669,12 @@ class _AssistantPageState extends State<AssistantPage> {
       streamingText = '';
       toolStatus = null;
     });
+    unawaited(_persistChat());
     _scrollToBottom();
     final LlmService service = LlmService(current);
     try {
       final String reply = await service.send(
-        history: messages
-            .map((entry) => entry.isUser
-                ? LlmMessage.user(entry.content)
-                : LlmMessage.assistant(entry.content))
-            .toList(growable: false),
+        history: await _contextHistory(),
         systemPrompt: _systemPrompt,
         tools: _tools,
         executeTool: _executeTool,
@@ -594,11 +692,13 @@ class _AssistantPageState extends State<AssistantPage> {
       setState(() {
         messages.add(_ChatEntry.assistant(reply));
       });
+      await _persistChat();
     } catch (error) {
       if (!mounted) return;
       setState(() {
         messages.add(_ChatEntry.assistant('**请求失败**：$error'));
       });
+      await _persistChat();
     } finally {
       service.close();
       if (mounted) {
@@ -703,7 +803,15 @@ class _AssistantPageState extends State<AssistantPage> {
                               color: ink))),
                   if (messages.isNotEmpty)
                     IconButton.filledTonal(
-                      onPressed: busy ? null : () => setState(messages.clear),
+                      onPressed: busy
+                          ? null
+                          : () {
+                              setState(() {
+                                messages.clear();
+                                summary = '';
+                              });
+                              _persistChat();
+                            },
                       icon: const Icon(Icons.refresh_rounded, size: 20),
                       style: IconButton.styleFrom(
                           backgroundColor: softTeal, foregroundColor: primary),
