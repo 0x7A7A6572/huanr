@@ -1454,6 +1454,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 visualDensity: VisualDensity.compact,
               ),
           ]),
+          if (type == TriggerType.afterMinutes) ...<Widget>[
+            const SizedBox(height: 10),
+            _usageStylePicker(type, mode),
+          ],
           if (type == TriggerType.afterMinutes)
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -1469,6 +1473,38 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ),
             ),
         ]);
+  }
+
+  /// 使用时长统计方式选择：今日累计 / 本次连续。
+  Widget _usageStylePicker(TriggerType type, RuleMode mode) {
+    final String style = '${mode.config['usageStyle'] ?? 'cumulative'}';
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+      const Text('统计方式', style: TextStyle(fontSize: 12, color: muted)),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+        ChoiceChip(
+          label: const Text('今日累计'),
+          selected: style != 'continuous',
+          onSelected: (_) => _updateMode(
+              type, <String, Object?>{'usageStyle': 'cumulative'}),
+          visualDensity: VisualDensity.compact,
+        ),
+        ChoiceChip(
+          label: const Text('本次连续'),
+          selected: style == 'continuous',
+          onSelected: (_) => _updateMode(
+              type, <String, Object?>{'usageStyle': 'continuous'}),
+          visualDensity: VisualDensity.compact,
+        ),
+      ]),
+      const Padding(
+        padding: EdgeInsets.only(top: 6),
+        child: Text(
+          '今日累计：一天内累计用满就提醒（每天一次）；本次连续：这次打开后连续用满才提醒，切走重算。',
+          style: TextStyle(fontSize: 12, color: muted),
+        ),
+      ),
+    ]);
   }
 
   /// 看广告复活：用满 X 分钟后锁定，必须看满 Y 秒才能继续用。
@@ -1524,6 +1560,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
             child: Text('倒计时期间不能关闭（右上角留了一个小 ×）。',
                 style: TextStyle(fontSize: 12, color: muted)),
           ),
+          const SizedBox(height: 10),
+          _usageStylePicker(TriggerType.revive, mode),
         ]);
   }
 

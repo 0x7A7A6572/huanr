@@ -48,6 +48,7 @@ class ReminderMonitorService : Service() {
     private val accessibilityUsageMs = mutableMapOf<String, Long>()
     private val firedDurationRules = mutableSetOf<String>()
     private val firedReviveRules = mutableSetOf<String>()
+    private val lastContinuousFiredAt = mutableMapOf<String, Long>()
     private var reviveCountdownTimer: CountDownTimer? = null
     private var lockRewardLabel: TextView? = null
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
@@ -421,14 +422,32 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun handleDurationRules(packageName: String, now: Long) {
-        val activeSessionStart = maxOf(foregroundSince, dayStartMillis(now))
-        val activeSessionUsage = (now - activeSessionStart).coerceAtLeast(0L)
-        val totalUsageMs = if (monitorMode == MODE_ACCESSIBILITY) {
-            (accessibilityUsageMs[packageName] ?: 0L) + activeSessionUsage
+    /** 使用时长统计方式：cumulative=今日累计；continuous=本次连续。 */
+    private fun usageStyle(rule: JSONObject, mode: String): String {
+        val modeJson = ruleModes(rule).firstOrNull { it.optString("type") == mode }
+            ?: return "cumulative"
+        val config = modeJson.optJSONObject("config") ?: return "cumulative"
+        return config.optString("usageStyle", "cumulative")
+    }
+
+    /** 计算规则命中的「使用时长」：累计看今天总时长，连续只看本次会话。 */
+    private fun usageMsFor(
+        rule: JSONObject,
+        mode: String,
+        packageName: String,
+        now: Long,
+    ): Long {
+        val sessionStart = maxOf(foregroundSince, dayStartMillis(now))
+        val sessionMs = (now - sessionStart).coerceAtLeast(0L)
+        if (usageStyle(rule, mode) == "continuous") return sessionMs
+        return if (monitorMode == MODE_ACCESSIBILITY) {
+            (accessibilityUsageMs[packageName] ?: 0L) + sessionMs
         } else {
-            foregroundUsageAtSessionStart + activeSessionUsage
+            foregroundUsageAtSessionStart + sessionMs
         }
+    }
+
+    private fun handleDurationRules(packageName: String, now: Long) {
         val rules = readRules().filter {
             rulePackages(it).contains(packageName) &&
                 ruleHasTrigger(it, "afterMinutes")
@@ -437,9 +456,24 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val requiredMs = modeConfig(rule, "afterMinutes", "minutes", "minutes", 30)
                 .coerceAtLeast(1) * 60_000L
-            if (totalUsageMs >= requiredMs && ruleId !in firedDurationRules) {
+            val usageMs = usageMsFor(rule, "afterMinutes", packageName, now)
+            if (usageMs < requiredMs) continue
+            if (usageStyle(rule, "afterMinutes") == "continuous") {
+                // 连续模式：每次会话到点可再触发，按冷却控制
+                val cooldownMs = modeConfig(
+                    rule, "afterMinutes", "cooldownSeconds", "openCooldownSeconds", 1800,
+                ).coerceAtLeast(60) * 1000L
+                val key = "afterMinutes:$ruleId"
+                val last = lastContinuousFiredAt[key] ?: 0L
+                if (now - last < cooldownMs) continue
+                if (showMidroll(rule)) {
+                    lastContinuousFiredAt[key] = now
+                    return
+                }
+            } else {
+                // 累计模式：每天只触发一次
+                if (ruleId in firedDurationRules) continue
                 if (monitorMode == MODE_ACCESSIBILITY) saveAccessibilityUsageState()
-                // 中场广告用优惠券式弹窗；只有真正弹出来才算当天已触发
                 if (showMidroll(rule)) {
                     firedDurationRules.add(ruleId)
                     return
@@ -1496,13 +1530,6 @@ class ReminderMonitorService : Service() {
 
     private fun handleReviveRules(packageName: String, now: Long) {
         if (packageName.isBlank()) return
-        val activeSessionStart = maxOf(foregroundSince, dayStartMillis(now))
-        val activeSessionUsage = (now - activeSessionStart).coerceAtLeast(0L)
-        val totalUsageMs = if (monitorMode == MODE_ACCESSIBILITY) {
-            (accessibilityUsageMs[packageName] ?: 0L) + activeSessionUsage
-        } else {
-            foregroundUsageAtSessionStart + activeSessionUsage
-        }
         val rules = readRules().filter {
             rulePackages(it).contains(packageName) && ruleHasTrigger(it, "revive")
         }
@@ -1510,8 +1537,22 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val requiredMs = modeConfig(rule, "revive", "minutes", "minutes", 60)
                 .coerceAtLeast(1) * 60_000L
-            if (totalUsageMs >= requiredMs && ruleId !in firedReviveRules) {
-                // 只有真正弹出来才算当天已触发（免打扰/已有卡片时不算）
+            val usageMs = usageMsFor(rule, "revive", packageName, now)
+            if (usageMs < requiredMs) continue
+            if (usageStyle(rule, "revive") == "continuous") {
+                // 连续模式：连续刷满即锁定，按冷却控制再次触发
+                val cooldownMs = modeConfig(
+                    rule, "revive", "cooldownSeconds", "openCooldownSeconds", 1800,
+                ).coerceAtLeast(60) * 1000L
+                val key = "revive:$ruleId"
+                val last = lastContinuousFiredAt[key] ?: 0L
+                if (now - last < cooldownMs) continue
+                if (showReviveCard(rule)) {
+                    lastContinuousFiredAt[key] = now
+                    return
+                }
+            } else {
+                if (ruleId in firedReviveRules) continue
                 if (showReviveCard(rule)) {
                     firedReviveRules.add(ruleId)
                     return

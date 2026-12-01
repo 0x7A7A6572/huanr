@@ -60,7 +60,8 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.onOpen => <String, Object?>{'cooldownSeconds': 60},
         TriggerType.afterMinutes => <String, Object?>{
             'minutes': 30,
-            'cooldownSeconds': 0,
+            'cooldownSeconds': 1800,
+            'usageStyle': 'cumulative',
           },
         TriggerType.notification => <String, Object?>{
             'delayMinSeconds': 60,
@@ -77,6 +78,8 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.revive => <String, Object?>{
             'minutes': 60,
             'lockSeconds': 15,
+            'cooldownSeconds': 1800,
+            'usageStyle': 'continuous',
           },
       };
 }
