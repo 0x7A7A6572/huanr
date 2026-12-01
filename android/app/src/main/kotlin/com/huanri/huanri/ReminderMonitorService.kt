@@ -340,7 +340,12 @@ class ReminderMonitorService : Service() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(24), dp(26), dp(24), dp(22))
-                background = roundedBackground(0xFFFFFFFF.toInt(), dp(22).toFloat())
+                // 红底渐变 + 金黄文字：色彩冲击，加深记忆
+                background = roundedGradientBackground(
+                    0xFFFF5A4E.toInt(),
+                    0xFFC81E12.toInt(),
+                    dp(22).toFloat(),
+                )
             }
             val packetSize = dp(132)
             val bitmap = loadRedPacketBitmap()
@@ -351,14 +356,17 @@ class ReminderMonitorService : Service() {
                     setImageResource(R.mipmap.ic_launcher)
                 }
                 scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                // 金色光晕垫底，让红包在红底上更跳
+                background = roundedBackground(0x33FFD54F, dp(20).toFloat())
             }
             panel.addView(image, LinearLayout.LayoutParams(packetSize, packetSize).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             })
             panel.addView(TextView(this).apply {
                 text = "恭喜获得学习大礼包"
-                textSize = 18f
-                setTextColor(0xFFE8453C.toInt())
+                textSize = 19f
+                setTextColor(0xFFFFD54F.toInt())
                 gravity = Gravity.CENTER
                 setPadding(0, dp(14), 0, dp(6))
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -369,17 +377,18 @@ class ReminderMonitorService : Service() {
             panel.addView(TextView(this).apply {
                 text = contentText
                 textSize = if (contentCard != null) 15f else 13f
-                setTextColor(if (contentCard != null) 0xFF2D2D2D.toInt() else 0xFF8A8A8A.toInt())
+                setTextColor(0xFFFFE9C4.toInt())
                 gravity = Gravity.CENTER
-                setLineSpacing(dp(2).toFloat(), 1f)
+                setLineSpacing(dp(3).toFloat(), 1f)
             }, LinearLayout.LayoutParams(-1, -2))
             val claimButton = TextView(this).apply {
                 text = "立即领取"
                 textSize = 15f
                 gravity = Gravity.CENTER
-                setTextColor(0xFFFFFFFF.toInt())
+                setTextColor(0xFFB01810.toInt())
                 setPadding(0, dp(12), 0, dp(12))
-                background = roundedBackground(0xFFE8453C.toInt(), dp(24).toFloat())
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                background = roundedBackground(0xFFFFD54F.toInt(), dp(24).toFloat())
                 setOnClickListener {
                     closeReminder()
                     showAdCard(ruleId)
@@ -1679,6 +1688,20 @@ class ReminderMonitorService : Service() {
             setColor(color)
             cornerRadius = radius
             if (stroke != null) setStroke(dp(1), stroke)
+        }
+    }
+
+    /** 渐变圆角背景（红包弹窗的红底）。 */
+    private fun roundedGradientBackground(
+        startColor: Int,
+        endColor: Int,
+        radius: Float,
+    ): GradientDrawable {
+        return GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(startColor, endColor),
+        ).apply {
+            cornerRadius = radius
         }
     }
 
