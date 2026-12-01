@@ -8,6 +8,7 @@ import '../app_theme.dart';
 import '../data/huanri_store.dart';
 import '../domain/models.dart';
 import '../services/llm_service.dart';
+import '../services/deepseek_tools.dart';
 import '../services/web_search.dart';
 
 /// 助手页：可配置 OpenAI 兼容 LLM 的聊天助手，
@@ -368,6 +369,24 @@ class _AssistantPageState extends State<AssistantPage> {
             },
           },
         },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'fetch_url',
+            'description':
+                '读取一个网页的正文内容（转成 Markdown/纯文本返回）。用户给出链接、或搜索结果里的链接需要细读时使用。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'url': <String, Object?>{
+                  'type': 'string',
+                  'description': '完整的 http(s) 网页地址',
+                },
+              },
+              'required': <String>['url'],
+            },
+          },
+        },
       ];
 
   Future<String> _executeTool(String name, String argumentsJson) async {
@@ -398,6 +417,8 @@ class _AssistantPageState extends State<AssistantPage> {
         return _deleteCards(args);
       case 'web_search':
         return _webSearch(args);
+      case 'fetch_url':
+        return _fetchUrl(args);
       default:
         return '未知工具：$name';
     }
@@ -407,17 +428,59 @@ class _AssistantPageState extends State<AssistantPage> {
     final String query = (args['query'] as String? ?? '').trim();
     if (query.isEmpty) return '缺少搜索关键词 query。';
     final int limit = ((args['limit'] as int?) ?? 5).clamp(1, 10);
+    final LlmConfig current = config;
+    // DeepSeek 官方 Search API 更准（自带摘要/正文/日期/权威度），优先使用
+    if (DeepSeekTools.isDeepSeek(current)) {
+      try {
+        final List<DeepSeekSearchResult> results =
+            await DeepSeekTools.search(current, query, count: limit);
+        if (results.isEmpty) return '没有搜索到「$query」的结果。';
+        return jsonEncode(<String, Object?>{
+          'query': query,
+          'provider': 'deepseek',
+          'results':
+              results.map((DeepSeekSearchResult item) => item.toJson()).toList(),
+        });
+      } catch (error) {
+        // DeepSeek 搜索不可用时退回网页抓取
+      }
+    }
     try {
       final List<WebSearchResult> results =
           await WebSearchService.search(query, limit: limit);
       if (results.isEmpty) return '没有搜索到「$query」的结果。';
       return jsonEncode(<String, Object?>{
         'query': query,
+        'provider': 'bing',
         'results':
             results.map((WebSearchResult item) => item.toJson()).toList(),
       });
     } catch (error) {
       return '搜索失败：$error';
+    }
+  }
+
+  /// 阅读链接：DeepSeek 用 Fetch API 转 Markdown，其它服务退回简单抓取。
+  Future<String> _fetchUrl(Map<String, Object?> args) async {
+    final String url = (args['url'] as String? ?? '').trim();
+    if (!url.startsWith('http')) return '需要 http(s) 开头的完整网址。';
+    final LlmConfig current = config;
+    if (DeepSeekTools.isDeepSeek(current)) {
+      try {
+        final String? page = await DeepSeekTools.fetchPage(current, url);
+        if (page != null) {
+          return jsonEncode(<String, Object?>{'url': url, 'content': page});
+        }
+      } catch (_) {
+        // 继续走通用抓取
+      }
+    }
+    try {
+      final String? text = await WebSearchService.fetchPageText(url);
+      if (text == null) return '无法读取该网页内容。';
+      return jsonEncode(<String, Object?>{'url': url, 'content': text});
+    } catch (error) {
+      return '读取网页失败：$error';
     }
   }
 
@@ -684,6 +747,7 @@ class _AssistantPageState extends State<AssistantPage> {
   String get _systemPrompt => <String>[
         '你是「广告学习法」App 内置的学习助手。「广告学习法」是一款 Android 学习提醒应用：把广告抓注意力的那套手法用在学习上——在用户打开目标应用或累计使用一段时间后，用醒目的卡片吸引注意力，弹出学习卡片进行主动回忆。',
         '你可以调用 web_search 工具联网搜索最新信息（新闻、版本动态、技术资料、出处等）；问题涉及时效性时就先搜索，并在回答里附上来源链接，不要凭记忆编造最新事实。',
+        '需要细读某个网页时，用 fetch_url 读取它的正文；用户给出链接时先读再答。',
         '用户的资料库是学习资料的集合，每条资料有唯一 id、类型（翻转卡 flip / 知识点 knowledge / 轻任务 task）和一个标签（tag，即分类）。',
         '你拥有资料库的完整管理能力：',
         '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',

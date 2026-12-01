@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 
 /// 联网搜索（无需 API key）：抓取 Bing 国内版结果页并解析。
@@ -77,8 +79,30 @@ class WebSearchService {
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
 
-  static String _decodeEntities(String input) {
-    String text = input
+  /// 通用网页抓取（非 DeepSeek 时用）：下载 HTML 去标签后截断返回。
+  static Future<String?> fetchPageText(String url) async {
+    final http.Response response = await http.get(
+      Uri.parse(url),
+      headers: <String, String>{
+        'User-Agent': _userAgent,
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+    ).timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) return null;
+    final String html = utf8.decode(response.bodyBytes, allowMalformed: true);
+    String text = html
+        .replaceAll(RegExp(r'<script[\s\S]*?</script>'), ' ')
+        .replaceAll(RegExp(r'<style[\s\S]*?</style>'), ' ')
+        .replaceAll(RegExp(r'<[^>]+>'), ' ');
+    text = _decodeEntities(text).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (text.isEmpty) return null;
+    const int maxChars = 6000;
+    return text.length > maxChars
+        ? '${text.substring(0, maxChars)}\n…（已截断）'
+        : text;
+  }
+
+  static String _decodeEntities(String input) {    String text = input
         .replaceAll('&ensp;', ' ')
         .replaceAll('&emsp;', ' ')
         .replaceAll('&nbsp;', ' ')
