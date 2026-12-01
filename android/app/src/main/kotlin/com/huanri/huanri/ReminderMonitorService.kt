@@ -79,6 +79,7 @@ class ReminderMonitorService : Service() {
     private var reminderShowingBack = false
     private var reminderAccent = 0xFF3D7778.toInt()
     private var cardTemplateHtml: String? = null
+    private var midrollTemplateHtml: String? = null
     private var previewMode = false
     private var previewOnlyService = false
     private var reminderRule: JSONObject? = null
@@ -351,22 +352,23 @@ class ReminderMonitorService : Service() {
             }
             panel.addView(topImage, LinearLayout.LayoutParams(panelWidth, topHeight))
 
-            // 中间内容区：随文字拉长，最高 50vh，超出可滚动
+            // 中间内容区：随内容拉长，最高 50vh，超出可滚动
             val contentArea = FrameLayout(this).apply {
                 setBackgroundColor(0xFFD21F25.toInt())
                 minimumHeight = dp(88)
             }
-            val scroll = ScrollView(this).apply {
-                setBackgroundColor(0xFFD21F25.toInt())
-                isVerticalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-            }
-            val contentBox = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(24), dp(4), dp(24), dp(10))
-            }
+            val maxContentHeight = (metrics.heightPixels * 0.5).toInt()
             if (contentCard == null) {
+                val scroll = ScrollView(this).apply {
+                    setBackgroundColor(0xFFD21F25.toInt())
+                    isVerticalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                }
+                val contentBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(24), dp(4), dp(24), dp(10))
+                }
                 contentBox.addView(TextView(this).apply {
                     text = "恭喜获得学习大礼包"
                     textSize = 19f
@@ -382,17 +384,39 @@ class ReminderMonitorService : Service() {
                     gravity = Gravity.CENTER
                     setLineSpacing(dp(3).toFloat(), 1f)
                 }, LinearLayout.LayoutParams(-1, -2))
+                scroll.addView(contentBox, FrameLayout.LayoutParams(-1, -2))
+                contentArea.addView(scroll, FrameLayout.LayoutParams(-1, -1))
             } else {
-                contentBox.addView(TextView(this).apply {
-                    text = plainPreview(contentCard.optString("front"), 600)
-                    textSize = 15f
-                    setTextColor(0xFFFFE9C4.toInt())
-                    gravity = Gravity.CENTER
-                    setLineSpacing(dp(4).toFloat(), 1f)
-                }, LinearLayout.LayoutParams(-1, -2))
+                // 「直接显示资料」：用 WebView 渲染 Markdown（红底浅金配色）
+                val contentWeb = WebView(this).apply {
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                }
+                val html = loadMidrollTemplate()
+                    .replace("__CONTENT__", JSONObject.quote(contentCard.optString("front")))
+                contentWeb.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+                contentWeb.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        view.evaluateJavascript("document.body.scrollHeight") { value ->
+                            val raw = value?.replace("\"", "")?.toFloatOrNull() ?: return@evaluateJavascript
+                            if (raw <= 0f) return@evaluateJavascript
+                            val target = maxContentHeight.coerceAtMost(raw.toInt() + dp(12))
+                            view.layoutParams =
+                                view.layoutParams.apply { height = target }
+                            view.requestLayout()
+                        }
+                    }
+                }
+                contentArea.addView(contentWeb, FrameLayout.LayoutParams(-1, -2))
             }
-            scroll.addView(contentBox, FrameLayout.LayoutParams(-1, -2))
-            contentArea.addView(scroll, FrameLayout.LayoutParams(-1, -1))
             panel.addView(contentArea, LinearLayout.LayoutParams(panelWidth, -2))
 
             // 底部金色按钮：切图自带药丸形状与圆角，背景必须透明
@@ -425,17 +449,6 @@ class ReminderMonitorService : Service() {
 
             overlay.addView(panel, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
                 .apply { gravity = Gravity.CENTER })
-
-            // 内容超过 50vh 就固定高度并允许滑动
-            contentArea.post {
-                val maxHeight = (metrics.heightPixels * 0.5).toInt()
-                if (contentArea.height > maxHeight) {
-                    contentArea.layoutParams = contentArea.layoutParams.apply {
-                        height = maxHeight
-                    }
-                    contentArea.requestLayout()
-                }
-            }
 
             val closeButton = TextView(this).apply {
                 text = "关闭"
@@ -1487,6 +1500,16 @@ class ReminderMonitorService : Service() {
             assets.open("reminder_card.html").bufferedReader().use { it.readText() }
         }.getOrDefault("")
         cardTemplateHtml = html
+        return html
+    }
+
+    /** 中场弹窗内容区模板（红底 + 浅金文字的 Markdown 渲染）。 */
+    private fun loadMidrollTemplate(): String {
+        midrollTemplateHtml?.let { return it }
+        val html = runCatching {
+            assets.open("midroll_card.html").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        midrollTemplateHtml = html
         return html
     }
 
