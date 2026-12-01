@@ -13,6 +13,7 @@ dependencies:
   gpt_markdown: ^1.4.1
   flutter_markdown_plus: ^1.0.12
   image_picker: ^1.1.2
+  video_player: ^2.9.2
 
 dev_dependencies:
   flutter_lints: ^4.0.0

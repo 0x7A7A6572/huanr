@@ -40,6 +40,20 @@ class MediaStore {
     return '$scheme$name';
   }
 
+  /// 从相册选一个视频，保存到私有目录，返回 `huanri-media://文件名`。
+  static Future<String?> pickVideo() async {
+    final XFile? picked = await _picker.pickVideo(
+      source: ImageSource.gallery,
+      maxDuration: const Duration(minutes: 3),
+    );
+    if (picked == null) return null;
+    final Directory dir = await _dir();
+    final String name = 'vid_${DateTime.now().millisecondsSinceEpoch}.mp4';
+    final File target = File('${dir.path}/$name');
+    await File(picked.path).copy(target.path);
+    return '$scheme$name';
+  }
+
   /// 解析 `huanri-media://文件名` 对应的本地文件。
   static Future<File?> fileOf(String uri) async {
     if (!uri.startsWith(scheme)) return null;

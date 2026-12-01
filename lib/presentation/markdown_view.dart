@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:video_player/video_player.dart';
 
 import '../app_theme.dart';
 import '../services/media_store.dart';
@@ -26,10 +27,57 @@ class MarkdownView extends StatelessWidget {
   final int? maxLines;
   final WrapAlignment alignment;
 
+  /// 媒体占位语法：`@[video](url)` / `@[audio](url)`。
+  static final RegExp _mediaPattern =
+      RegExp(r'@\[(video|audio)\]\(([^)\s]+)\)');
+
   @override
   Widget build(BuildContext context) {
+    final List<_MdSegment> segments = _splitMedia(data);
+    if (segments.length == 1 && segments.first.text != null) {
+      return _buildMarkdown(context, segments.first.text!);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (final _MdSegment segment in segments)
+          if (segment.text != null)
+            _buildMarkdown(context, segment.text!)
+          else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: _MarkdownMedia(
+                uri: segment.url!,
+                kind: segment.kind!,
+                fontSize: fontSize,
+              ),
+            ),
+      ],
+    );
+  }
+
+  List<_MdSegment> _splitMedia(String source) {
+    final List<_MdSegment> segments = <_MdSegment>[];
+    int last = 0;
+    for (final Match match in _mediaPattern.allMatches(source)) {
+      if (match.start > last) {
+        segments.add(_MdSegment(text: source.substring(last, match.start)));
+      }
+      segments.add(_MdSegment(kind: match.group(1), url: match.group(2)));
+      last = match.end;
+    }
+    if (last < source.length) {
+      segments.add(_MdSegment(text: source.substring(last)));
+    }
+    return segments
+        .where((_MdSegment segment) =>
+            (segment.text?.trim().isNotEmpty ?? false) || segment.kind != null)
+        .toList();
+  }
+
+  Widget _buildMarkdown(BuildContext context, String source) {
     final Widget body = MarkdownBody(
-      data: data,
+      data: source,
       selectable: false,
       fitContent: true,
       onTapLink: (String text, String? href, String title) {},
@@ -42,8 +90,10 @@ class MarkdownView extends StatelessWidget {
           child: Image.network(
             uri.toString(),
             fit: BoxFit.contain,
-            errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
-                const Text('图片加载失败', style: TextStyle(fontSize: 12, color: muted)),
+            errorBuilder:
+                (BuildContext context, Object error, StackTrace? stack) =>
+                    const Text('图片加载失败',
+                        style: TextStyle(fontSize: 12, color: muted)),
           ),
         );
       },
@@ -267,6 +317,8 @@ class _MarkdownFieldState extends State<MarkdownField> {
                   _toolButton(Icons.link_rounded,
                       () => _wrap('[', '](https://)', '链接文字')),
                   _toolButton(Icons.image_outlined, _insertImage),
+                  _toolButton(Icons.videocam_outlined, _insertVideo),
+                  _toolButton(Icons.audiotrack_rounded, _insertAudio),
                 ]),
               ),
             ),
@@ -374,6 +426,55 @@ class _MarkdownFieldState extends State<MarkdownField> {
     setState(() {});
   }
 
+  /// 视频按钮：可从相册选视频或插入网络视频地址。
+  Future<void> _insertVideo() async {
+    final String? choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.video_library_outlined, color: brand),
+            title: const Text('从相册选择视频'),
+            subtitle: const Text('最长 3 分钟，会复制到 App 内'),
+            onTap: () => Navigator.pop(sheetContext, 'album'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link_rounded, color: brand),
+            title: const Text('视频链接'),
+            subtitle: const Text('插入 https:// 开头的视频地址'),
+            onTap: () => Navigator.pop(sheetContext, 'link'),
+          ),
+        ]),
+      ),
+    );
+    if (choice == 'link') {
+      _wrap('@[video](', ')', 'https://');
+      return;
+    }
+    if (choice != 'album') return;
+    final String? uri = await MediaStore.pickVideo();
+    if (uri == null) return;
+    _insertRaw('\n@[video]($uri)\n');
+  }
+
+  /// 音频：默认插入网络音频链接。
+  void _insertAudio() {
+    _wrap('@[audio](', ')', 'https://');
+  }
+
+  void _insertRaw(String insertion) {
+    final TextSelection selection = widget.controller.selection;
+    final String value = widget.controller.text;
+    final int start = selection.start < 0 ? value.length : selection.start;
+    final int end = selection.end < 0 ? value.length : selection.end;
+    widget.controller.value = TextEditingValue(
+      text: value.replaceRange(start, end, insertion),
+      selection: TextSelection.collapsed(offset: start + insertion.length),
+    );
+    setState(() {});
+  }
+
   Widget _toolButton(IconData icon, VoidCallback onTap) {
     return IconButton(
       onPressed: onTap,
@@ -415,4 +516,221 @@ String stripMarkdown(String source) {
   result = result.replaceAllMapped(
       RegExp(r'^\s{0,3}([-*_]\s*){3,}$', multiLine: true), (Match _) => '');
   return result.trim();
+}
+
+/// Markdown 内的一段内容：纯文本或媒体占位。
+class _MdSegment {
+  _MdSegment({this.text, this.kind, this.url});
+
+  final String? text;
+  final String? kind;
+  final String? url;
+}
+
+/// Markdown 内嵌视频/音频播放器（支持本地 huanri-media:// 与网络地址）。
+class _MarkdownMedia extends StatefulWidget {
+  const _MarkdownMedia({
+    required this.uri,
+    required this.kind,
+    required this.fontSize,
+  });
+
+  final String uri;
+  final String kind;
+  final double fontSize;
+
+  @override
+  State<_MarkdownMedia> createState() => _MarkdownMediaState();
+}
+
+class _MarkdownMediaState extends State<_MarkdownMedia> {
+  VideoPlayerController? controller;
+  bool loading = true;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final VideoPlayerController player;
+      if (MediaStore.isLocal(widget.uri)) {
+        final File? file = await MediaStore.fileOf(widget.uri);
+        if (file == null) {
+          if (mounted) {
+            setState(() {
+              error = '媒体文件已丢失';
+              loading = false;
+            });
+          }
+          return;
+        }
+        player = VideoPlayerController.file(file);
+      } else {
+        player = VideoPlayerController.networkUrl(Uri.parse(widget.uri));
+      }
+      await player.initialize();
+      if (!mounted) {
+        await player.dispose();
+        return;
+      }
+      player.addListener(_onPlayerUpdate);
+      setState(() {
+        controller = player;
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          error = '媒体无法加载';
+          loading = false;
+        });
+      }
+    }
+  }
+
+  void _onPlayerUpdate() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    controller?.removeListener(_onPlayerUpdate);
+    controller?.dispose();
+    super.dispose();
+  }
+
+  String _fmt(Duration duration) {
+    final int minutes = duration.inMinutes;
+    final int seconds = duration.inSeconds % 60;
+    return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  void _toggle() {
+    final VideoPlayerController? player = controller;
+    if (player == null) return;
+    if (player.value.isPlaying) {
+      player.pause();
+    } else {
+      player.play();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return Container(
+        height: 100,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F7FA),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: const SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      );
+    }
+    if (error != null) {
+      return Container(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F7FA),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Text(error!, style: const TextStyle(fontSize: 12, color: muted)),
+      );
+    }
+    final VideoPlayerController player = controller!;
+    if (widget.kind == 'audio') {
+      final double progress = player.value.duration.inMilliseconds == 0
+          ? 0
+          : player.value.position.inMilliseconds /
+              player.value.duration.inMilliseconds;
+      return Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF2B2F33),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(children: <Widget>[
+          IconButton(
+            onPressed: _toggle,
+            icon: Icon(
+                player.value.isPlaying
+                    ? Icons.pause_circle_filled_rounded
+                    : Icons.play_circle_filled_rounded,
+                color: Colors.white),
+            iconSize: 28,
+          ),
+          Expanded(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text('音频',
+                    style: TextStyle(fontSize: 11, color: Colors.white)),
+                const SizedBox(height: 4),
+                LinearProgressIndicator(
+                  value: progress.clamp(0, 1),
+                  minHeight: 3,
+                  backgroundColor: Colors.white24,
+                  valueColor: const AlwaysStoppedAnimation<Color>(
+                      Color(0xFF6FD6C8)),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${_fmt(player.value.position)} / ${_fmt(player.value.duration)}',
+            style: const TextStyle(fontSize: 10, color: Colors.white70),
+          ),
+        ]),
+      );
+    }
+    final double aspect = player.value.aspectRatio == 0
+        ? 16 / 9
+        : player.value.aspectRatio;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Stack(alignment: Alignment.center, children: <Widget>[
+        AspectRatio(aspectRatio: aspect, child: VideoPlayer(player)),
+        if (!player.value.isPlaying)
+          GestureDetector(
+            onTap: _toggle,
+            child: Container(
+              width: 52,
+              height: 52,
+              decoration: const BoxDecoration(
+                color: Color(0x66000000),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.play_arrow_rounded,
+                  color: Colors.white, size: 32),
+            ),
+          ),
+        Positioned(
+          bottom: 0,
+          left: 0,
+          right: 0,
+          child: VideoProgressIndicator(
+            player,
+            allowScrubbing: true,
+            colors: const VideoProgressColors(
+              playedColor: Color(0xFF6FD6C8),
+              bufferedColor: Color(0x55FFFFFF),
+              backgroundColor: Color(0x33000000),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
 }

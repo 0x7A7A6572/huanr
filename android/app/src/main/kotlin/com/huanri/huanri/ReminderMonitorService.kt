@@ -1661,8 +1661,13 @@ class ReminderMonitorService : Service() {
 
     /** 把卡片里的本地相册图片转成 base64 data URI，供 WebView 渲染。 */
     private fun inlineLocalMedia(source: String): String {
-        if (!source.contains(MEDIA_SCHEME)) return source
-        return MEDIA_URI_REGEX.replace(source) { match ->
+        // 视频/音频在悬浮窗里无法播放，退化为可读提示
+        var text = source.replace(
+            Regex("@\\[(video|audio)]\\([^)]*\\)"),
+            "▶ 音视频内容（打开 App 查看）",
+        )
+        if (!text.contains(MEDIA_SCHEME)) return text
+        text = MEDIA_URI_REGEX.replace(text) { match ->
             val name = match.groupValues[1]
             val file = java.io.File(java.io.File(filesDir, "media"), name)
             val bytes = if (file.exists()) {
@@ -1680,6 +1685,7 @@ class ReminderMonitorService : Service() {
                 "data:image/jpeg;base64,$base64"
             }
         }
+        return text
     }
 
     private fun loadCardTemplate(): String {
