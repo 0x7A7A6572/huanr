@@ -28,16 +28,25 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final AndroidBridge bridge = AndroidBridge();
   int selectedTab = 0;
   bool monitoring = false;
+  int messageBadge = 99;
+  Timer? badgeTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _refreshMonitoring();
+    // 消息角标：随机时机重新冒出来，数量随机
+    badgeTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (!mounted || messageBadge > 0 || selectedTab == 2) return;
+      if (math.Random().nextDouble() > 0.4) return;
+      setState(() => messageBadge = 1 + math.Random().nextInt(120));
+    });
   }
 
   @override
   void dispose() {
+    badgeTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -57,9 +66,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (monitoring) {
       await bridge.stopMonitoring();
     } else {
+      final bool overlay = await bridge.hasOverlayPermission();
+      if (!overlay) {
+        await bridge.openOverlaySettings();
+        return;
+      }
+      final bool notification = await bridge.hasNotificationPermission();
+      if (!notification) {
+        await bridge.requestNotificationPermission();
+        return;
+      }
+      final bool usage = await bridge.hasUsageAccess();
+      final bool accessibility = await bridge.hasAccessibilityServiceEnabled();
+      if (!usage && !accessibility) {
+        await bridge.openUsageSettings();
+        return;
+      }
       final String? issue = widget.store.monitorReadinessIssue;
       if (issue != null) {
-        setState(() => selectedTab = 0);
         if (mounted) showInfo(context, '还差一点准备', issue);
         return;
       }
@@ -133,10 +157,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     normalColor: normalColor, activeColor: activeColor),
               ]),
               Positioned(
-                top: -22,
+                // 视频（暗色）时中间按钮回归普通 tab 位置与样式
+                top: dark ? 8 : -22,
                 left: 0,
                 right: 0,
-                child: Center(child: _serviceButton()),
+                child: Center(child: _serviceButton(dark: dark)),
               ),
             ],
           ),
@@ -152,26 +177,31 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final bool active = selectedTab == index;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => selectedTab = index),
+        onTap: () => setState(() {
+          selectedTab = index;
+          // 进入消息 tab 后角标消失
+          if (index == 2) messageBadge = 0;
+        }),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             Stack(clipBehavior: Clip.none, children: <Widget>[
               Icon(icon, size: 23, color: active ? activeColor : normalColor),
-              if (showBadge)
+              if (showBadge && messageBadge > 0)
                 Positioned(
-                  right: -16,
-                  top: -7,
+                  right: -18,
+                  top: -8,
                   child: Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                     decoration: BoxDecoration(
                       color: const Color(0xFFFF3B30),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: BorderRadius.circular(9),
                     ),
-                    child: const Text('99+',
-                        style: TextStyle(
-                            fontSize: 8,
+                    child: Text(
+                        messageBadge > 99 ? '99+' : '$messageBadge',
+                        style: const TextStyle(
+                            fontSize: 10,
                             height: 1.1,
                             color: Colors.white,
                             fontWeight: FontWeight.w600)),
@@ -190,32 +220,48 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _serviceButton() {
+  Widget _serviceButton({bool dark = false}) {
+    final double size = dark ? 40 : 56;
     return GestureDetector(
       onTap: _toggleService,
       child: Column(
         children: <Widget>[
           Container(
-            width: 56,
-            height: 56,
+            width: size,
+            height: size,
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: <Color>[Color(0xFF6FD6C8), Color(0xFF34877F)],
-              ),
+              gradient: dark
+                  ? null
+                  : const LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: <Color>[Color(0xFF6FD6C8), Color(0xFF34877F)],
+                    ),
+              color: dark ? const Color(0xFF1B2228) : null,
               shape: BoxShape.circle,
-              boxShadow: const <BoxShadow>[
-                BoxShadow(color: Color(0x5534C7B5), blurRadius: 14, offset: Offset(0, 6)),
-              ],
-              border: Border.all(color: Colors.white, width: 3),
+              boxShadow: dark
+                  ? null
+                  : const <BoxShadow>[
+                      BoxShadow(
+                          color: Color(0x5534C7B5),
+                          blurRadius: 14,
+                          offset: Offset(0, 6)),
+                    ],
+              border: Border.all(
+                  color: dark ? const Color(0xFF2A343C) : Colors.white,
+                  width: dark ? 1 : 3),
             ),
-            child: Icon(monitoring ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                color: Colors.white, size: 28),
+            child: Icon(
+                monitoring ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                color: dark ? const Color(0xFF6FD6C8) : Colors.white,
+                size: dark ? 21 : 28),
           ),
           const SizedBox(height: 2),
           Text(monitoring ? '暂停' : '开始',
-              style: const TextStyle(fontSize: 10, color: brand)),
+              style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: dark ? FontWeight.w400 : FontWeight.w500,
+                  color: dark ? const Color(0xFF8B93A1) : brand)),
         ],
       ),
     );
@@ -410,11 +456,105 @@ class _KnowledgeBannerState extends State<_KnowledgeBanner> {
   }
 
   void _open(StudyCard card) {
-    showDialog<void>(
+    showModalBottomSheet<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.24),
-      builder: (BuildContext context) =>
-          ReminderDialog(store: widget.store, card: card),
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext context) => _CardViewerSheet(
+        card: card,
+        store: widget.store,
+      ),
+    );
+  }
+}
+
+/// Banner 点击后的卡片查看器：正面 + 背面（Markdown 渲染）。
+class _CardViewerSheet extends StatelessWidget {
+  const _CardViewerSheet({required this.card, required this.store});
+
+  final StudyCard card;
+  final HuanriStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final String back = stripMarkdown(card.back);
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.72,
+      ),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Center(
+            child: Container(
+              margin: const EdgeInsets.only(top: 10, bottom: 6),
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                  color: const Color(0xFFE4E7EC),
+                  borderRadius: BorderRadius.circular(2)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 12, 0),
+            child: Row(children: <Widget>[
+              Expanded(
+                child: Text(card.typeLabel,
+                    style: const TextStyle(
+                        fontSize: 12, color: muted)),
+              ),
+              IconButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                icon: const Icon(Icons.close_rounded, size: 20, color: muted),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(),
+              ),
+            ]),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  MarkdownView(card.front, fontSize: 17),
+                  if (back.isNotEmpty) ...<Widget>[
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12),
+                      child: Divider(height: 1, color: Color(0xFFF0F0F0)),
+                    ),
+                    const Text('答案',
+                        style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: brand)),
+                    const SizedBox(height: 6),
+                    MarkdownView(card.back, fontSize: 15),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+            child: SizedBox(
+              height: 46,
+              child: FilledButton(
+                onPressed: () {
+                  Navigator.of(context).maybePop();
+                  store.markCardHit(card.id);
+                },
+                child: const Text('记住了'),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -491,7 +631,8 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _toggleMonitoring() async {
+  /// 供首页中间悬浮按钮调用：权限不全时引导补权限。
+  Future<void> toggleMonitoringFromHome() async {
     if (monitoring) {
       await bridge.stopMonitoring();
     } else if (!overlayAccess) {
@@ -533,71 +674,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                   // Banner 广告位：轮播随机知识卡片
                   _KnowledgeBanner(store: widget.store),
                   const SizedBox(height: 12),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(18),
-                      child: Column(
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Container(
-                                width: 42,
-                                height: 42,
-                                decoration: BoxDecoration(
-                                  color: monitoring
-                                      ? softTeal
-                                      : const Color(0xFFF5F0EE),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  monitoring
-                                      ? Icons.notifications_active_rounded
-                                      : Icons.notifications_off_rounded,
-                                  color: monitoring
-                                      ? primary
-                                      : const Color(0xFF9A5743),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                        monitoring ? '提醒服务运行中' : '提醒服务未开启',
-                                        style: const TextStyle(
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
-                                            color: ink)),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                        monitoring
-                                            ? '打开目标 App 或达到时长时会弹出学习卡片'
-                                            : '点底部中间的按钮开始，广告学习法会在后台盯着你的手机',
-                                        style: const TextStyle(
-                                            fontSize: 12, color: muted)),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (!monitoring && (!overlayAccess || (!usageAccess && !accessibilityFallback)))
-                            Padding(
-                              padding: const EdgeInsets.only(top: 12),
-                              child: SizedBox(
-                                width: double.infinity,
-                                height: 42,
-                                child: OutlinedButton(
-                                  onPressed: loaded ? _toggleMonitoring : null,
-                                  child: const Text('去开启所需权限'),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
+                  // 服务状态由底部中间按钮体现，这里不再重复展示状态卡
                   // 资料库入口（从底部 tab 收到首页菜单，带红点）
                   Card(
                     child: InkWell(
