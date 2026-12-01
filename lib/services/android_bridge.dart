@@ -94,6 +94,10 @@ class AndroidBridge {
   Future<void> updateMonitoringConfigFromFile() =>
       _channel.invokeMethod<void>('updateMonitoringConfigFromFile');
 
+  /// 打开系统文件选择器选音频，复制到私有 media 目录并返回文件名（失败返回 null）。
+  Future<String?> pickAudioFile() =>
+      _channel.invokeMethod<String>('pickAudioFile');
+
   /// 用原生悬浮卡组件预览一张卡片（与真实提醒完全同一套渲染，不计统计）。
   Future<bool> previewReminderCard(String cardJson) async {
     final bool? ok = await _channel.invokeMethod<bool>(

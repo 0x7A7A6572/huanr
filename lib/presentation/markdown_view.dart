@@ -82,7 +82,9 @@ class MarkdownView extends StatelessWidget {
       selectable: false,
       fitContent: true,
       onTapLink: (String text, String? href, String title) {
-        if (href != null && href.isNotEmpty) openExternalUrl(href);
+        if (href != null && href.isNotEmpty) {
+          confirmAndOpenUrl(context, href);
+        }
       },
       imageBuilder: (Uri uri, String? title, String? alt) {
         if (MediaStore.isLocal(uri.toString())) {
@@ -454,9 +456,36 @@ class _MarkdownFieldState extends State<MarkdownField> {
     _insertRaw('\n@[video]($uri)\n');
   }
 
-  /// 音频：默认插入网络音频链接。
-  void _insertAudio() {
-    _wrap('@[audio](', ')', 'https://');
+  /// 音频按钮：可从文件选择器插入本地音频，或填网络音频链接。
+  Future<void> _insertAudio() async {
+    final String? choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.audiotrack_rounded, color: brand),
+            title: const Text('从本地选择音频'),
+            subtitle: const Text('mp3 / m4a / wav 等，会复制到 App 内'),
+            onTap: () => Navigator.pop(sheetContext, 'local'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link_rounded, color: brand),
+            title: const Text('音频链接'),
+            subtitle: const Text('插入 https:// 开头的音频地址'),
+            onTap: () => Navigator.pop(sheetContext, 'link'),
+          ),
+        ]),
+      ),
+    );
+    if (choice == 'link') {
+      _wrap('@[audio](', ')', 'https://');
+      return;
+    }
+    if (choice != 'local') return;
+    final String? uri = await MediaStore.pickAudio();
+    if (uri == null) return;
+    _insertRaw('\n@[audio]($uri)\n');
   }
 
   void _insertRaw(String insertion) {
@@ -698,7 +727,7 @@ class _MarkdownMediaState extends State<_MarkdownMedia> {
             SizedBox(
               height: 34,
               child: FilledButton.icon(
-                onPressed: () => openExternalUrl(pageLink!),
+                onPressed: () => confirmAndOpenUrl(context, pageLink!),
                 icon: const Icon(Icons.open_in_new_rounded, size: 15),
                 label: const Text('打开链接',
                     style: TextStyle(fontSize: 12)),

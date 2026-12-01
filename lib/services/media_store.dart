@@ -54,6 +54,13 @@ class MediaStore {
     return '$scheme$name';
   }
 
+  /// 从系统文件选择器选一个音频（原生实现），返回 `huanri-media://文件名`。
+  static Future<String?> pickAudio() async {
+    final String? name = await AndroidBridge().pickAudioFile();
+    if (name == null || name.isEmpty) return null;
+    return '$scheme$name';
+  }
+
   /// 解析 `huanri-media://文件名` 对应的本地文件。
   static Future<File?> fileOf(String uri) async {
     if (!uri.startsWith(scheme)) return null;

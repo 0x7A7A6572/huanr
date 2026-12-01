@@ -37,6 +37,62 @@ class MainActivity : FlutterActivity() {
         dispatchOpenReminder()
     }
 
+    private var pendingPickAudio: MethodChannel.Result? = null
+
+    /** 打开系统文件选择器选音频，复制到私有 media 目录。 */
+    private fun openAudioPicker(result: MethodChannel.Result) {
+        pendingPickAudio = result
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            type = "audio/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        runCatching {
+            startActivityForResult(Intent.createChooser(intent, "选择音频文件"), REQUEST_PICK_AUDIO)
+        }.onFailure {
+            pendingPickAudio = null
+            result.error("picker_unavailable", "无法打开文件选择器", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_AUDIO) return
+        val pending = pendingPickAudio
+        pendingPickAudio = null
+        if (resultCode != RESULT_OK || data?.data == null) {
+            pending?.success(null)
+            return
+        }
+        pending?.success(copyAudioToMedia(data.data!!))
+    }
+
+    /** 把选中的音频复制进 filesDir/media，返回文件名。 */
+    private fun copyAudioToMedia(uri: android.net.Uri): String? {
+        return try {
+            val mime = contentResolver.getType(uri).orEmpty()
+            val extension = when {
+                mime.contains("mpeg") -> "mp3"
+                mime.contains("mp4") || mime.contains("m4a") -> "m4a"
+                mime.contains("wav") -> "wav"
+                mime.contains("ogg") -> "ogg"
+                mime.contains("flac") -> "flac"
+                mime.contains("aac") -> "aac"
+                else -> "mp3"
+            }
+            val dir = File(filesDir, "media").apply { mkdirs() }
+            val target = File(dir, "audio_${System.currentTimeMillis()}.$extension")
+            contentResolver.openInputStream(uri).use { input ->
+                target.outputStream().use { output ->
+                    if (input == null) return null
+                    input.copyTo(output)
+                }
+            }
+            target.name
+        } catch (error: Exception) {
+            null
+        }
+    }
+
     /** 通知栏广告被点击：打开 App 并用原生悬浮卡展示该规则配置的学习资料。 */
     private fun dispatchOpenReminder() {
         val intent = pendingOpenReminder ?: return
@@ -79,6 +135,7 @@ class MainActivity : FlutterActivity() {
                             call.argument<String>("config").orEmpty(),
                         )
                     )
+                    "pickAudioFile" -> openAudioPicker(result)
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)
@@ -406,5 +463,6 @@ class MainActivity : FlutterActivity() {
         private const val CHANNEL_NAME = "cn.huanri.app/android"
         private const val APP_STATE_KEY = "appState"
         private const val NOTIFICATION_PERMISSION_REQUEST = 902
+        private const val REQUEST_PICK_AUDIO = 9101
     }
 }
