@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -69,26 +70,45 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // 视频 tab 是暗色沉浸式，状态栏要求浅色图标
+    final bool dark = selectedTab == 1;
     final List<Widget> pages = <Widget>[
       StudyPage(store: widget.store),
       QuizPage(store: widget.store),
       AssistantPage(store: widget.store),
       ProfilePage(store: widget.store),
     ];
-    return Scaffold(
-      backgroundColor: canvas,
-      body: SafeArea(bottom: false, child: pages[selectedTab]),
-      bottomNavigationBar: _buildAdTabBar(),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: dark
+          ? SystemUiOverlayStyle.light.copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: const Color(0xFF0E1116),
+            )
+          : SystemUiOverlayStyle.dark.copyWith(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: Colors.white,
+            ),
+      child: Scaffold(
+        backgroundColor: canvas,
+        body: SafeArea(bottom: false, child: pages[selectedTab]),
+        bottomNavigationBar: _buildAdTabBar(dark: dark),
+      ),
     );
   }
 
   /// 广告式底部导航：首页 / 视频 /（中间悬浮开关）/ 消息 / 我的
-  Widget _buildAdTabBar() {
+  Widget _buildAdTabBar({bool dark = false}) {
+    final Color barColor = dark ? const Color(0xFF0E1116) : Colors.white;
+    final Color normalColor = dark ? const Color(0xFF8B93A1) : muted;
+    final Color activeColor = dark ? const Color(0xFF6FD6C8) : brand;
     return Container(
-      decoration: const BoxDecoration(
-        color: Colors.white,
+      decoration: BoxDecoration(
+        color: barColor,
         boxShadow: <BoxShadow>[
-          BoxShadow(color: Color(0x11000000), blurRadius: 12, offset: Offset(0, -2)),
+          BoxShadow(
+              color: dark ? const Color(0x33000000) : const Color(0x11000000),
+              blurRadius: 12,
+              offset: const Offset(0, -2)),
         ],
       ),
       child: SafeArea(
@@ -99,11 +119,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             clipBehavior: Clip.none,
             children: <Widget>[
               Row(children: <Widget>[
-                _tabItem(0, Icons.home_rounded, '首页'),
-                _tabItem(1, Icons.play_circle_outline_rounded, '视频'),
+                _tabItem(0, Icons.home_rounded, '首页',
+                    normalColor: normalColor, activeColor: activeColor),
+                _tabItem(1, Icons.play_circle_outline_rounded, '视频',
+                    normalColor: normalColor, activeColor: activeColor),
                 const SizedBox(width: 72),
-                _tabItem(2, Icons.chat_bubble_outline_rounded, '消息', showBadge: true),
-                _tabItem(3, Icons.person_outline_rounded, '我的'),
+                _tabItem(2, Icons.chat_bubble_outline_rounded, '消息',
+                    showBadge: true,
+                    normalColor: normalColor,
+                    activeColor: activeColor),
+                _tabItem(3, Icons.person_outline_rounded, '我的',
+                    normalColor: normalColor, activeColor: activeColor),
               ]),
               Positioned(
                 top: -22,
@@ -119,7 +145,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _tabItem(int index, IconData icon, String label,
-      {bool showBadge = false}) {
+      {bool showBadge = false,
+      required Color normalColor,
+      required Color activeColor}) {
     final bool active = selectedTab == index;
     return Expanded(
       child: InkWell(
@@ -128,16 +156,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             Stack(clipBehavior: Clip.none, children: <Widget>[
-              Icon(icon, size: 23, color: active ? brand : muted),
+              Icon(icon, size: 23, color: active ? activeColor : normalColor),
               if (showBadge)
                 Positioned(
-                  right: -3,
-                  top: -2,
+                  right: -16,
+                  top: -7,
                   child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                        color: Color(0xFFFF3B30), shape: BoxShape.circle),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF3B30),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: const Text('99+',
+                        style: TextStyle(
+                            fontSize: 8,
+                            height: 1.1,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600)),
                   ),
                 ),
             ]),
@@ -146,7 +182,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 style: TextStyle(
                     fontSize: 11,
                     fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    color: active ? brand : muted)),
+                    color: active ? activeColor : normalColor)),
           ],
         ),
       ),
@@ -185,9 +221,205 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 }
 
+/// 首页广告位 Banner：轮播随机知识卡片，每 4 秒自动切换。
+class _KnowledgeBanner extends StatefulWidget {
+  const _KnowledgeBanner({required this.store});
+
+  final HuanriStore store;
+
+  @override
+  State<_KnowledgeBanner> createState() => _KnowledgeBannerState();
+}
+
+class _KnowledgeBannerState extends State<_KnowledgeBanner> {
+  static const int _count = 5;
+  static const List<List<Color>> _gradients = <List<Color>>[
+    <Color>[Color(0xFF7C5CFF), Color(0xFFFF6B9D)],
+    <Color>[Color(0xFF34C7B5), Color(0xFF2E7DFF)],
+    <Color>[Color(0xFFFF9A3C), Color(0xFFFF5E62)],
+    <Color>[Color(0xFF8E7CFF), Color(0xFF34C7B5)],
+    <Color>[Color(0xFFFF5E9C), Color(0xFFFFB347)],
+  ];
+
+  final PageController controller = PageController();
+  Timer? timer;
+  int index = 0;
+  List<StudyCard> cards = <StudyCard>[];
+
+  @override
+  void initState() {
+    super.initState();
+    _pickCards();
+    timer = Timer.periodic(const Duration(seconds: 4), (_) => _next());
+  }
+
+  void _pickCards() {
+    final List<StudyCard> all = widget.store.cards;
+    if (all.isEmpty) return;
+    final math.Random random = math.Random();
+    cards = List<StudyCard>.generate(
+      math.min(_count, all.length),
+      (_) => all[random.nextInt(all.length)],
+    );
+  }
+
+  void _next() {
+    if (!mounted || cards.isEmpty || !controller.hasClients) return;
+    final int next = (index + 1) % cards.length;
+    controller.animateToPage(next,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic);
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (cards.isEmpty) {
+      return Container(
+        height: 124,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[Color(0xFF7C5CFF), Color(0xFFFF6B9D)],
+          ),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: const Text('资料库还是空的，先导入一点知识吧',
+            style: TextStyle(fontSize: 13, color: Colors.white)),
+      );
+    }
+    return SizedBox(
+      height: 124,
+      child: Stack(children: <Widget>[
+        PageView.builder(
+          controller: controller,
+          onPageChanged: (int value) => setState(() => index = value),
+          itemCount: cards.length,
+          itemBuilder: (BuildContext context, int i) => _card(cards[i], i),
+        ),
+        Positioned(
+          bottom: 8,
+          left: 0,
+          right: 0,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              for (int i = 0; i < cards.length; i++)
+                Container(
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  width: i == index ? 12 : 5,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.white
+                        .withValues(alpha: i == index ? 0.9 : 0.45),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _card(StudyCard card, int i) {
+    final List<Color> gradient = _gradients[i % _gradients.length];
+    final String front = stripMarkdown(card.front);
+    final String title =
+        front.length > 18 ? '${front.substring(0, 18)}…' : front;
+    final String back = stripMarkdown(card.back);
+    final String subtitle = card.type == StudyCardType.flip && back.isNotEmpty
+        ? (back.length > 22 ? '${back.substring(0, 22)}…' : back)
+        : '点击查看这张知识卡';
+    return GestureDetector(
+      onTap: () => _open(card),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: gradient,
+          ),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Stack(children: <Widget>[
+          Positioned(
+            right: -20,
+            top: -20,
+            child: Container(
+              width: 110,
+              height: 110,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          Positioned(
+            right: 18,
+            bottom: 14,
+            child: Icon(Icons.auto_awesome_rounded,
+                size: 44, color: Colors.white.withValues(alpha: 0.82)),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 14, 76, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: const Text('知识卡片',
+                      style: TextStyle(fontSize: 10, color: Colors.white)),
+                ),
+                const SizedBox(height: 7),
+                Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white)),
+                const SizedBox(height: 3),
+                Text(subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 12, color: Color(0xE6FFFFFF))),
+              ],
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  void _open(StudyCard card) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.24),
+      builder: (BuildContext context) =>
+          ReminderDialog(store: widget.store, card: card),
+    );
+  }
+}
+
 /// 学习主页：开始/暂停提醒服务为主入口，下方保留规则管理列表。
-class StudyPage extends StatefulWidget {
-  const StudyPage({required this.store, super.key});
+class StudyPage extends StatefulWidget {  const StudyPage({required this.store, super.key});
 
   final HuanriStore store;
 
@@ -297,75 +529,8 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                           fontWeight: FontWeight.w700,
                           color: ink)),
                   const SizedBox(height: 14),
-                  // Banner 广告位
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(20),
-                    child: Container(
-                      height: 124,
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: <Color>[Color(0xFF7C5CFF), Color(0xFFFF6B9D)],
-                        ),
-                      ),
-                      child: Stack(children: <Widget>[
-                        Positioned(
-                          right: -18,
-                          top: -18,
-                          child: Container(
-                            width: 110,
-                            height: 110,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.12),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          right: 22,
-                          bottom: 16,
-                          child: Icon(Icons.campaign_rounded,
-                              size: 56,
-                              color: Colors.white.withValues(alpha: 0.85)),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 16, 100, 16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: <Widget>[
-                              const Text('广告学习法',
-                                  style: TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white)),
-                              const SizedBox(height: 6),
-                              const Text('知识以一种奇怪的方式，进入了你的脑子',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      height: 1.4,
-                                      color: Color(0xEEFFFFFF))),
-                              const SizedBox(height: 10),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 12, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: Colors.white,
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: const Text('今日已学 · 去看看',
-                                    style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: Color(0xFF6C4DFF))),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ]),
-                    ),
-                  ),
+                  // Banner 广告位：轮播随机知识卡片
+                  _KnowledgeBanner(store: widget.store),
                   const SizedBox(height: 12),
                   Card(
                     child: Padding(
@@ -438,8 +603,14 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                       borderRadius: BorderRadius.circular(16),
                       onTap: () => Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
-                              builder: (BuildContext context) =>
-                                  CardsPage(store: widget.store))),
+                              builder: (BuildContext context) => Scaffold(
+                                    backgroundColor: canvas,
+                                    body: SafeArea(
+                                      child: CardsPage(
+                                          store: widget.store,
+                                          showBack: true),
+                                    ),
+                                  ))),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(18, 14, 16, 14),
                         child: Row(children: <Widget>[
@@ -690,9 +861,12 @@ class RulesPage extends StatelessWidget {
 }
 
 class CardsPage extends StatefulWidget {
-  const CardsPage({required this.store, super.key});
+  const CardsPage({required this.store, this.showBack = false, super.key});
 
   final HuanriStore store;
+
+  /// 作为独立页面 push 进来时显示返回按钮。
+  final bool showBack;
 
   @override
   State<CardsPage> createState() => _CardsPageState();
@@ -771,6 +945,17 @@ class _CardsPageState extends State<CardsPage> {
               padding: const EdgeInsets.fromLTRB(20, 18, 16, 4),
               child: Row(
                 children: <Widget>[
+                  if (widget.showBack)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: IconButton(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.arrow_back_rounded, color: ink),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        iconSize: 22,
+                      ),
+                    ),
                   Expanded(
                       child: Text(
                           selectedCardIds.isEmpty
