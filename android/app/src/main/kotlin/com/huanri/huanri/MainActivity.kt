@@ -59,6 +59,7 @@ class MainActivity : FlutterActivity() {
                     "requestNotificationPermission" -> result.success(requestNotificationPermission())
                     "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
                     "isMonitoring" -> result.success(isMonitoringEnabled())
+                    "isServiceRunning" -> result.success(ReminderMonitorService.isRunning)
                     "readAppState" -> result.success(readAppState())
                     "writeAppState" -> writeAppState(call.argument<String>("value"), result)
                     "getAppStatePath" -> result.success(appStateFile().absolutePath)

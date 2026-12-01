@@ -55,6 +55,9 @@ class AndroidBridge {
 
   Future<bool> isMonitoring() async => _readBool('isMonitoring');
 
+  /// 提醒服务是否真的在运行（区别于「用户是否开启过」的偏好状态）。
+  Future<bool> isServiceRunning() async => _readBool('isServiceRunning');
+
   Future<String?> readAppState() =>
       _channel.invokeMethod<String>('readAppState');
 

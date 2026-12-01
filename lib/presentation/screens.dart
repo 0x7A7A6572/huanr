@@ -104,8 +104,10 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
       bridge.hasUsageAccess(),
       bridge.hasAccessibilityServiceEnabled(),
       bridge.isMonitoring(),
+      bridge.isServiceRunning(),
     ]);
     if (!mounted) return;
+    final bool serviceRunning = values[5];
     setState(() {
       overlayAccess = values[0];
       notificationAccess = values[1];
@@ -114,6 +116,21 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
       monitoring = values[4];
       loaded = true;
     });
+    // 重装/被系统杀进程后，prefs 仍是开启但服务已停：自动把服务拉起来
+    if (monitoring && !serviceRunning) {
+      await _restartServiceIfPossible();
+    }
+  }
+
+  /// 状态显示开启但服务实际没跑时，尝试重新启动服务。
+  Future<void> _restartServiceIfPossible() async {
+    if (!overlayAccess || widget.store.monitorReadinessIssue != null) return;
+    await widget.store.startMonitoring();
+    if (!mounted) return;
+    final bool running = await bridge.isServiceRunning();
+    if (!running && mounted) {
+      setState(() => monitoring = false);
+    }
   }
 
   Future<void> _toggleMonitoring() async {
@@ -365,6 +382,29 @@ class RulesPage extends StatelessWidget {
                             child: const Icon(Icons.delete_outline_rounded,
                                 color: Color(0xFF9A5743)),
                           ),
+                          // 滑动只做「露出删除」的提示，松手后弹确认，点删除才真删
+                          confirmDismiss: (DismissDirection direction) async {
+                            final bool? confirmed = await showDialog<bool>(
+                              context: context,
+                              builder: (BuildContext dialogContext) => AlertDialog(
+                                title: const Text('删除这条规则？'),
+                                content: Text('「${rule.appName}」的提醒规则将被删除。'),
+                                actions: <Widget>[
+                                  TextButton(
+                                    onPressed: () =>
+                                        Navigator.pop(dialogContext, false),
+                                    child: const Text('取消'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        Navigator.pop(dialogContext, true),
+                                    child: const Text('删除'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            return confirmed ?? false;
+                          },
                           onDismissed: (DismissDirection direction) async =>
                               store.removeRule(rule),
                           child: InkWell(
