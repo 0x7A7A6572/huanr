@@ -285,9 +285,10 @@ class _MarkdownFieldState extends State<MarkdownField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        SizedBox(
-          height: 40,
-          child: Row(children: <Widget>[
+        // 工具栏用 Wrap 自动换行，保证所有按钮始终可见（不再横向滚出屏幕）
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
             TextButton.icon(
               onPressed: () => setState(() => previewing = !previewing),
               icon: Icon(
@@ -301,28 +302,20 @@ class _MarkdownFieldState extends State<MarkdownField> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   textStyle: const TextStyle(fontSize: 12)),
             ),
-            const SizedBox(width: 2),
-            Expanded(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(children: <Widget>[
-                  _toolButton(Icons.format_bold_rounded,
-                      () => _wrap('**', '**', '加粗')),
-                  _toolButton(Icons.format_italic_rounded,
-                      () => _wrap('*', '*', '斜体')),
-                  _toolButton(Icons.title_rounded, () => _insertLine('## ')),
-                  _toolButton(Icons.format_list_bulleted_rounded,
-                      () => _insertLine('- ')),
-                  _toolButton(Icons.code_rounded, () => _wrap('`', '`', '代码')),
-                  _toolButton(Icons.link_rounded,
-                      () => _wrap('[', '](https://)', '链接文字')),
-                  _toolButton(Icons.image_outlined, _insertImage),
-                  _toolButton(Icons.videocam_outlined, _insertVideo),
-                  _toolButton(Icons.audiotrack_rounded, _insertAudio),
-                ]),
-              ),
-            ),
-          ]),
+            _toolButton(Icons.format_bold_rounded,
+                () => _wrap('**', '**', '加粗')),
+            _toolButton(Icons.format_italic_rounded,
+                () => _wrap('*', '*', '斜体')),
+            _toolButton(Icons.title_rounded, () => _insertLine('## ')),
+            _toolButton(Icons.format_list_bulleted_rounded,
+                () => _insertLine('- ')),
+            _toolButton(Icons.code_rounded, () => _wrap('`', '`', '代码')),
+            _toolButton(Icons.link_rounded,
+                () => _wrap('[', '](https://)', '链接文字')),
+            _toolButton(Icons.image_outlined, _insertImage),
+            _toolButton(Icons.videocam_outlined, _insertVideo),
+            _toolButton(Icons.audiotrack_rounded, _insertAudio),
+          ],
         ),
         const SizedBox(height: 2),
         if (previewing)
