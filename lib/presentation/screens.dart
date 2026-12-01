@@ -23,37 +23,162 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
+  final AndroidBridge bridge = AndroidBridge();
   int selectedTab = 0;
+  bool monitoring = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshMonitoring();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refreshMonitoring();
+  }
+
+  Future<void> _refreshMonitoring() async {
+    final bool value = await bridge.isMonitoring();
+    if (!mounted) return;
+    setState(() => monitoring = value);
+  }
+
+  Future<void> _toggleService() async {
+    if (monitoring) {
+      await bridge.stopMonitoring();
+    } else {
+      final String? issue = widget.store.monitorReadinessIssue;
+      if (issue != null) {
+        setState(() => selectedTab = 0);
+        if (mounted) showInfo(context, '还差一点准备', issue);
+        return;
+      }
+      await widget.store.startMonitoring();
+    }
+    await _refreshMonitoring();
+  }
 
   @override
   Widget build(BuildContext context) {
     final List<Widget> pages = <Widget>[
       StudyPage(store: widget.store),
-      CardsPage(store: widget.store),
+      QuizPage(store: widget.store),
       AssistantPage(store: widget.store),
       ProfilePage(store: widget.store),
     ];
     return Scaffold(
       backgroundColor: canvas,
       body: SafeArea(bottom: false, child: pages[selectedTab]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: selectedTab,
-        onDestinationSelected: (int index) =>
-            setState(() => selectedTab = index),
-        backgroundColor: Colors.white,
-        indicatorColor: softTeal,
-        height: 68,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        destinations: const <NavigationDestination>[
-          NavigationDestination(
-              icon: Icon(Icons.school_outlined), label: '学习'),
-          NavigationDestination(
-              icon: Icon(Icons.library_books_outlined), label: '资料库'),
-          NavigationDestination(
-              icon: Icon(Icons.smart_toy_outlined), label: '助手'),
-          NavigationDestination(
-              icon: Icon(Icons.person_outline_rounded), label: '我的'),
+      bottomNavigationBar: _buildAdTabBar(),
+    );
+  }
+
+  /// 广告式底部导航：首页 / 视频 /（中间悬浮开关）/ 消息 / 我的
+  Widget _buildAdTabBar() {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        boxShadow: <BoxShadow>[
+          BoxShadow(color: Color(0x11000000), blurRadius: 12, offset: Offset(0, -2)),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 64,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              Row(children: <Widget>[
+                _tabItem(0, Icons.home_rounded, '首页'),
+                _tabItem(1, Icons.play_circle_outline_rounded, '视频'),
+                const SizedBox(width: 72),
+                _tabItem(2, Icons.chat_bubble_outline_rounded, '消息', showBadge: true),
+                _tabItem(3, Icons.person_outline_rounded, '我的'),
+              ]),
+              Positioned(
+                top: -22,
+                left: 0,
+                right: 0,
+                child: Center(child: _serviceButton()),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tabItem(int index, IconData icon, String label,
+      {bool showBadge = false}) {
+    final bool active = selectedTab == index;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => selectedTab = index),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Stack(clipBehavior: Clip.none, children: <Widget>[
+              Icon(icon, size: 23, color: active ? brand : muted),
+              if (showBadge)
+                Positioned(
+                  right: -3,
+                  top: -2,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                        color: Color(0xFFFF3B30), shape: BoxShape.circle),
+                  ),
+                ),
+            ]),
+            const SizedBox(height: 3),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                    color: active ? brand : muted)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _serviceButton() {
+    return GestureDetector(
+      onTap: _toggleService,
+      child: Column(
+        children: <Widget>[
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[Color(0xFF6FD6C8), Color(0xFF34877F)],
+              ),
+              shape: BoxShape.circle,
+              boxShadow: const <BoxShadow>[
+                BoxShadow(color: Color(0x5534C7B5), blurRadius: 14, offset: Offset(0, 6)),
+              ],
+              border: Border.all(color: Colors.white, width: 3),
+            ),
+            child: Icon(monitoring ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                color: Colors.white, size: 28),
+          ),
+          const SizedBox(height: 2),
+          Text(monitoring ? '暂停' : '开始',
+              style: const TextStyle(fontSize: 10, color: brand)),
         ],
       ),
     );
@@ -166,12 +291,82 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  const Text('学习',
+                  const Text('首页',
                       style: TextStyle(
                           fontSize: 26,
                           fontWeight: FontWeight.w700,
                           color: ink)),
                   const SizedBox(height: 14),
+                  // Banner 广告位
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      height: 124,
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: <Color>[Color(0xFF7C5CFF), Color(0xFFFF6B9D)],
+                        ),
+                      ),
+                      child: Stack(children: <Widget>[
+                        Positioned(
+                          right: -18,
+                          top: -18,
+                          child: Container(
+                            width: 110,
+                            height: 110,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.12),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          right: 22,
+                          bottom: 16,
+                          child: Icon(Icons.campaign_rounded,
+                              size: 56,
+                              color: Colors.white.withValues(alpha: 0.85)),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 16, 100, 16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              const Text('广告学习法',
+                                  style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white)),
+                              const SizedBox(height: 6),
+                              const Text('知识以一种奇怪的方式，进入了你的脑子',
+                                  style: TextStyle(
+                                      fontSize: 12,
+                                      height: 1.4,
+                                      color: Color(0xEEFFFFFF))),
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: const Text('今日已学 · 去看看',
+                                    style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF6C4DFF))),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(18),
@@ -212,7 +407,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                                     Text(
                                         monitoring
                                             ? '打开目标 App 或达到时长时会弹出学习卡片'
-                                            : '开启后，广告学习法会在后台检查你设置的提醒规则',
+                                            : '点底部中间的按钮开始，广告学习法会在后台盯着你的手机',
                                         style: const TextStyle(
                                             fontSize: 12, color: muted)),
                                   ],
@@ -220,55 +415,68 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 14),
-                          SizedBox(
-                            width: double.infinity,
-                            height: 46,
-                            child: FilledButton.icon(
-                              onPressed: loaded ? _toggleMonitoring : null,
-                              icon: Icon(monitoring
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded),
-                              label: Text(monitoring ? '暂停学习' : '开始学习'),
+                          if (!monitoring && (!overlayAccess || (!usageAccess && !accessibilityFallback)))
+                            Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: SizedBox(
+                                width: double.infinity,
+                                height: 42,
+                                child: OutlinedButton(
+                                  onPressed: loaded ? _toggleMonitoring : null,
+                                  child: const Text('去开启所需权限'),
+                                ),
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
                   ),
                   const SizedBox(height: 12),
-                  // 手动刷题入口：短视频式刷题页，竖滑切题
+                  // 资料库入口（从底部 tab 收到首页菜单，带红点）
                   Card(
                     child: InkWell(
                       borderRadius: BorderRadius.circular(16),
                       onTap: () => Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
                               builder: (BuildContext context) =>
-                                  QuizPage(store: widget.store))),
+                                  CardsPage(store: widget.store))),
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(18, 14, 16, 14),
                         child: Row(children: <Widget>[
-                          Container(
-                            width: 38,
-                            height: 38,
-                            decoration: const BoxDecoration(
-                                color: softTeal, shape: BoxShape.circle),
-                            child: const Icon(Icons.smart_display_rounded,
-                                color: primary, size: 20),
-                          ),
+                          Stack(clipBehavior: Clip.none, children: <Widget>[
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: const BoxDecoration(
+                                  color: softTeal, shape: BoxShape.circle),
+                              child: const Icon(Icons.library_books_rounded,
+                                  color: primary, size: 20),
+                            ),
+                            Positioned(
+                              right: -1,
+                              top: -1,
+                              child: Container(
+                                width: 9,
+                                height: 9,
+                                decoration: const BoxDecoration(
+                                    color: Color(0xFFFF3B30),
+                                    shape: BoxShape.circle),
+                              ),
+                            ),
+                          ]),
                           const SizedBox(width: 12),
-                          const Expanded(
+                          Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Text('刷题',
+                                const Text('资料库',
                                     style: TextStyle(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                         color: ink)),
-                                SizedBox(height: 2),
-                                Text('像刷短视频一样上下滑，点赞 / 评论记笔记',
-                                    style: TextStyle(
+                                const SizedBox(height: 2),
+                                Text('${widget.store.cards.length} 条资料 · 搜索 / 标签 / 导入',
+                                    style: const TextStyle(
                                         fontSize: 12, color: muted)),
                               ],
                             ),
@@ -279,6 +487,8 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  // 刷题已移到「视频」tab，首页不再重复入口
                   if (widget.store.cards.isNotEmpty) ...<Widget>[
                     const SizedBox(height: 12),
                     Padding(

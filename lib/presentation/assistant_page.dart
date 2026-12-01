@@ -796,7 +796,7 @@ class _AssistantPageState extends State<AssistantPage> {
               child: Row(
                 children: <Widget>[
                   const Expanded(
-                      child: Text('助手',
+                      child: Text('消息',
                           style: TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.w700,
