@@ -1793,6 +1793,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
     });
   }
 
+  /// 配置弹层打开时的刷新回调（让弹层里的改动即时反映）。
+  VoidCallback? _sheetRefresh;
+
   void _updateMode(TriggerType type, Map<String, Object?> patch) {
     setState(() {
       final int index =
@@ -1801,6 +1804,130 @@ class _RuleFormPageState extends State<RuleFormPage> {
       modes[index] =
           modes[index].withConfig(<String, Object?>{...modes[index].config, ...patch});
     });
+    _sheetRefresh?.call();
+  }
+
+  /// 模式卡片上的一行摘要（配置不再内联展开）。
+  String _modeSummary(RuleMode mode) {
+    switch (mode.type) {
+      case TriggerType.onOpen:
+        final int cooldown = mode.intOf('cooldownSeconds', 60);
+        return '冷却 ${cooldown <= 0 ? '不限' : '$cooldown 秒'} · '
+            '跳过 ${mode.intOf('skipSeconds', 5)} 秒';
+      case TriggerType.afterMinutes:
+        final bool continuous = mode.config['usageStyle'] == 'continuous';
+        return '使用满 ${mode.intOf('minutes', 30)} 分钟 · '
+            '${continuous ? '本次连续' : '今日累计'}';
+      case TriggerType.notification:
+        return '首推 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
+            '${mode.intOf('delayMaxSeconds', 300) ~/ 60} 分钟 · '
+            '每 ${mode.intOf('intervalMinutes', 20)} 分钟 · '
+            '每天 ${mode.intOf('dailyLimit', 8)} 条';
+      case TriggerType.floating:
+        return '首飘 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
+            '${mode.intOf('delayMaxSeconds', 300) ~/ 60} 分钟 · '
+            '每 ${mode.intOf('intervalMinutes', 20)} 分钟 · '
+            '每天 ${mode.intOf('dailyLimit', 8)} 个';
+      case TriggerType.revive:
+        return '连续用满 ${mode.intOf('minutes', 60)} 分钟 · '
+            '锁定 ${mode.intOf('lockSeconds', 15)} 秒';
+    }
+  }
+
+  /// 点击模式卡片后弹出的配置面板。
+  Future<void> _openModeConfigSheet(TriggerType type) async {
+    if (!type.available) {
+      showInfo(context, '即将支持', '「${type.label}」正在开发中，先看看其他模式吧。');
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: canvas,
+      builder: (BuildContext sheetContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setSheetState) {
+          _sheetRefresh = () => setSheetState(() {});
+          final List<RuleMode> matched = modes
+              .where((RuleMode mode) => mode.type == type)
+              .toList(growable: false);
+          final RuleMode? mode = matched.isEmpty ? null : matched.first;
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Center(
+                      child: Container(
+                        width: 38,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE4E7EC),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(children: <Widget>[
+                      Icon(type.icon, size: 22, color: primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(type.label,
+                            style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: ink)),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        icon: const Icon(Icons.close_rounded,
+                            size: 20, color: muted),
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                      ),
+                    ]),
+                    const SizedBox(height: 2),
+                    Text(type.description,
+                        style: const TextStyle(fontSize: 12, color: muted)),
+                    const SizedBox(height: 6),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: mode != null,
+                      onChanged: (bool value) {
+                        _toggleMode(type);
+                        setSheetState(() {});
+                      },
+                      title: Text(mode != null ? '已启用' : '未启用',
+                          style: const TextStyle(fontSize: 14, color: ink)),
+                      subtitle: const Text('启用后该模式会参与提醒投放',
+                          style: TextStyle(fontSize: 12, color: muted)),
+                    ),
+                    if (mode != null) ...<Widget>[
+                      const Divider(height: 20, color: Color(0xFFE8ECF1)),
+                      _buildModeConfig(type, mode),
+                    ],
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 44,
+                      child: FilledButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        child: const Text('完成'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    _sheetRefresh = null;
   }
 
   Widget _buildModeCard(TriggerType type) {
@@ -1827,10 +1954,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
         child: Column(children: <Widget>[
           InkWell(
             borderRadius: BorderRadius.circular(14),
-            onTap: usable
-                ? () => _toggleMode(type)
-                : () => showInfo(context, '即将支持',
-                    '「${type.label}」正在开发中，先看看其他模式吧。'),
+            onTap: () => _openModeConfigSheet(type),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(children: <Widget>[
@@ -1881,8 +2005,17 @@ class _RuleFormPageState extends State<RuleFormPage> {
           ),
           if (on && usable)
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: _buildModeConfig(type, mode),
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Row(children: <Widget>[
+                const Icon(Icons.tune_rounded, size: 14, color: muted),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(_modeSummary(mode),
+                      style: const TextStyle(fontSize: 12, color: muted)),
+                ),
+                const Icon(Icons.chevron_right_rounded,
+                    size: 16, color: muted),
+              ]),
             ),
         ]),
       ),
