@@ -337,7 +337,11 @@ class ReminderMonitorService : Service() {
             val showContent = modeConfigBool(rule, "afterMinutes", "showContent", false)
             val contentCard = if (showContent) chooseCard(rule) else null
             val metrics = resources.displayMetrics
-            val overlay = FrameLayout(this).apply { setBackgroundColor(0xA6000000.toInt()) }
+            val overlay = FrameLayout(this).apply {
+                setBackgroundColor(0xA6000000.toInt())
+                // 礼盒要顶出面板，不能被 overlay 裁剪
+                clipChildren = false
+            }
             val panelWidth = (metrics.widthPixels * 0.86).toInt()
             // 自定义背板 + 单独抠出的礼盒 / 限时活动 / 立即领取按钮叠加
             val panel = FrameLayout(this).apply {
@@ -352,8 +356,8 @@ class ReminderMonitorService : Service() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            // 顶部给礼盒留出的位置（= 礼盒实际底部高度 + 一点呼吸空间）
-            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.60f).toInt()))
+            // 顶部给礼盒留位置：礼盒顶部会顶出背板，这里只留给它露在背板内的部分
+            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.46f).toInt()))
 
             // 中间内容区：随内容拉长，最高 50vh，超出可滚动；最少约 4 行高度
             val contentMinHeight = dp(104)
@@ -438,9 +442,9 @@ class ReminderMonitorService : Service() {
             column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.30f).toInt()))
             panel.addView(column, FrameLayout.LayoutParams(-1, -2))
 
-            // 礼盒：左上角，略微顶出面板（底部不能压到内容）
+            // 礼盒：左上角，顶部明显顶出背板（骑在卡片上沿）
             loadAssetBitmap("element_gift.png")?.let { bitmap ->
-                val giftWidth = (panelWidth * 0.58f).toInt()
+                val giftWidth = (panelWidth * 0.56f).toInt()
                 val giftHeight = (giftWidth.toFloat() * bitmap.height / bitmap.width).toInt()
                 val gift = ImageView(this).apply {
                     setImageBitmap(bitmap)
@@ -448,11 +452,11 @@ class ReminderMonitorService : Service() {
                 }
                 panel.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    leftMargin = -(panelWidth * 0.03f).toInt()
-                    topMargin = -(panelWidth * 0.04f).toInt()
+                    leftMargin = -(panelWidth * 0.04f).toInt()
+                    topMargin = -(panelWidth * 0.14f).toInt()
                 })
             }
-            // 限时活动角标：右上角
+            // 限时活动角标：右上角，位于礼盒右侧偏下
             loadAssetBitmap("element_badge.png")?.let { bitmap ->
                 val badgeWidth = (panelWidth * 0.26f).toInt()
                 val badgeHeight = (badgeWidth.toFloat() * bitmap.height / bitmap.width).toInt()
@@ -462,7 +466,7 @@ class ReminderMonitorService : Service() {
                 }
                 panel.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
                     gravity = Gravity.TOP or Gravity.END
-                    topMargin = (panelWidth * 0.30f).toInt()
+                    topMargin = (panelWidth * 0.16f).toInt()
                 })
             }
             // 立即领取按钮：底部居中
