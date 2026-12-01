@@ -1,6 +1,7 @@
 package com.huanri.huanri
 
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -20,6 +21,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -63,6 +65,7 @@ class ReminderMonitorService : Service() {
     private var redPacketView: View? = null
     private var redPacketPackage = ""
     private var redPacketRuleId: String? = null
+    private var redPacketDragAnimator: ValueAnimator? = null
     private var adNotificationId = 20_000
     private var redPacketAnimator: android.animation.ObjectAnimator? = null
     private var redPacketBreatheY: android.animation.ObjectAnimator? = null
@@ -848,24 +851,6 @@ class ReminderMonitorService : Service() {
                     leftMargin = dp(6)
                     gravity = Gravity.CENTER_VERTICAL
                 })
-                setOnClickListener {
-                    val clickedRuleId = redPacketRuleId
-                    removeRedPacket()
-                    showAdCard(clickedRuleId?.toIntOrNull() ?: -1)
-                    // Toast 延后一点，避免被刚弹出的全屏卡片盖住
-                    handler.postDelayed({
-                        Toast.makeText(
-                            this@ReminderMonitorService,
-                            "是学习大礼包哦~",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }, 600L)
-                    // 只有点击过才计入间隔与每日次数；不点击就一直在
-                    if (clickedRuleId != null) {
-                        lastRedPacketAt[clickedRuleId] = System.currentTimeMillis()
-                        redPacketCount[clickedRuleId] = (redPacketCount[clickedRuleId] ?: 0) + 1
-                    }
-                }
             }
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -890,6 +875,50 @@ class ReminderMonitorService : Service() {
             redPacketView = container
             redPacketPackage = foregroundPackage
             redPacketRuleId = ruleId
+            // 拖拽换位置 + 松手吸附到左右边缘；轻点则打开资料
+            val dragSlop = dp(8)
+            var startX = 0
+            var startY = 0
+            var downRawX = 0f
+            var downRawY = 0f
+            var dragging = false
+            container.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        startX = params.x
+                        startY = params.y
+                        dragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - downRawX).toInt()
+                        val dy = (event.rawY - downRawY).toInt()
+                        if (!dragging &&
+                            (kotlin.math.abs(dx) > dragSlop || kotlin.math.abs(dy) > dragSlop)
+                        ) {
+                            dragging = true
+                        }
+                        if (dragging) {
+                            params.x = startX + dx
+                            params.y = startY + dy
+                            runCatching { windowManager.updateViewLayout(container, params) }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (dragging) {
+                            snapRedPacketToEdge(container, params)
+                        } else {
+                            onRedPacketTapped()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> true
+                    else -> false
+                }
+            }
             // 呼吸效果：缩放来回循环，吸引注意力
             redPacketAnimator = ObjectAnimator.ofFloat(image, View.SCALE_X, 1f, 0.88f, 1f).apply {
                 duration = 1100
@@ -915,8 +944,50 @@ class ReminderMonitorService : Service() {
         }
     }
 
+    /** 松手后吸附到最近的左右边缘（防越界，带平移动画）。 */
+    private fun snapRedPacketToEdge(view: View, params: WindowManager.LayoutParams) {
+        val metrics = resources.displayMetrics
+        val viewWidth = view.width
+        val targetX = if (params.x + viewWidth / 2 < metrics.widthPixels / 2) {
+            dp(4)
+        } else {
+            metrics.widthPixels - viewWidth - dp(4)
+        }
+        params.y = params.y.coerceIn(dp(40), metrics.heightPixels - view.height - dp(120))
+        redPacketDragAnimator?.cancel()
+        redPacketDragAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
+            duration = 180
+            addUpdateListener { animator ->
+                params.x = animator.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+            start()
+        }
+    }
+
+    /** 轻点红包：打开资料并弹「是学习大礼包哦~」。 */
+    private fun onRedPacketTapped() {
+        val clickedRuleId = redPacketRuleId
+        removeRedPacket()
+        showAdCard(clickedRuleId?.toIntOrNull() ?: -1)
+        handler.postDelayed({
+            Toast.makeText(
+                this,
+                "是学习大礼包哦~",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }, 600L)
+        // 只有点击过才计入间隔与每日次数；不点击就一直在
+        if (clickedRuleId != null) {
+            lastRedPacketAt[clickedRuleId] = System.currentTimeMillis()
+            redPacketCount[clickedRuleId] = (redPacketCount[clickedRuleId] ?: 0) + 1
+        }
+    }
+
     private fun removeRedPacket() {
         handler.removeCallbacks(removeRedPacketTask)
+        redPacketDragAnimator?.cancel()
+        redPacketDragAnimator = null
         redPacketAnimator?.cancel()
         redPacketBreatheY?.cancel()
         redPacketAnimator = null
