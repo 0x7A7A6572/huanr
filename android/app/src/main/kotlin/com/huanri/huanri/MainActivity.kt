@@ -75,6 +75,7 @@ class MainActivity : FlutterActivity() {
                     "testAdMode" -> result.success(
                         ReminderMonitorService.testAdMode(
                             call.argument<String>("mode").orEmpty(),
+                            call.argument<String>("config").orEmpty(),
                         )
                     )
                     "openUsageSettings" -> openUsageSettings(result)

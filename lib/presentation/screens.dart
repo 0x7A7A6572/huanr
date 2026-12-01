@@ -1392,7 +1392,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: () => _testAd(type.name),
+                onPressed: () => _testAd(type.name, mode.config),
                 icon: const Icon(Icons.play_circle_outline_rounded, size: 16),
                 label: const Text('立即测试'),
                 style: TextButton.styleFrom(
@@ -1654,9 +1654,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
     }
   }
 
-  /// 就地测试某个广告模式（绕过随机延迟与免打扰，需要提醒服务运行中）。
-  Future<void> _testAd(String mode) async {
-    final bool ok = await bridge.testAdMode(mode);
+  /// 就地测试某个广告模式（用当前界面配置，绕过随机延迟与免打扰）。
+  Future<void> _testAd(String mode, Map<String, Object?> config) async {
+    final bool ok = await bridge.testAdMode(mode, config);
     if (!mounted) return;
     if (!ok) {
       showInfo(context, '测试失败', '请先在「学习」页开启提醒服务，并确认悬浮窗权限已开启。');

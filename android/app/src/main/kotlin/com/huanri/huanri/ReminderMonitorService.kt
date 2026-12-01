@@ -1534,37 +1534,46 @@ class ReminderMonitorService : Service() {
         )
     }
 
-    /** 「立即测试」：直接展示对应模式的广告，跳过延迟/免打扰判断。 */
-    private fun runTestAdMode(mode: String) {
-        val rules = readRules()
+    /** 「立即测试」：直接展示对应模式的广告，用传入的当前配置覆盖规则配置。 */
+    private fun runTestAdMode(mode: String, configJson: String) {
+        val override = runCatching { JSONObject(configJson) }.getOrNull()
+        val baseRule = readRules().firstOrNull { ruleHasTrigger(it, mode) }
+            ?: readRules().firstOrNull()
+            ?: return
+        val rule = JSONObject(baseRule.toString())
+        val modes = rule.optJSONArray("modes")
+        if (modes != null && override != null) {
+            for (index in 0 until modes.length()) {
+                val modeJson = modes.optJSONObject(index) ?: continue
+                if (modeJson.optString("type") != mode) continue
+                val config = modeJson.optJSONObject("config") ?: JSONObject()
+                val keys = override.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    config.put(key, override.get(key))
+                }
+                modeJson.put("config", config)
+            }
+        }
         when (mode) {
             "floating" -> {
-                val rule = rules.firstOrNull { ruleHasTrigger(it, "floating") } ?: return
                 if (redPacketView != null) removeRedPacket()
                 redPacketRuleId = rule.optInt("id").toString()
-                showRedPacket(redPacketRuleId.orEmpty())
+                val showContent = modeConfigBool(rule, "floating", "showContent", false)
+                val bubble = if (showContent) {
+                    chooseCard(rule)?.let { plainPreview(it.optString("front"), 16) }
+                } else {
+                    null
+                }
+                showRedPacket(redPacketRuleId.orEmpty(), bubble)
             }
-            "notification" -> {
-                val rule = rules.firstOrNull { ruleHasTrigger(it, "notification") } ?: return
-                postAdNotification(rule)
-            }
-            "revive" -> {
-                val rule = rules.firstOrNull { ruleHasTrigger(it, "revive") } ?: return
-                showReviveCard(rule)
-            }
+            "notification" -> postAdNotification(rule)
+            "revive" -> showReviveCard(rule)
             "onOpen" -> {
-                val rule = rules.firstOrNull {
-                    ruleHasTrigger(it, mode) && rulePackages(it).isNotEmpty()
-                } ?: return
                 val card = chooseCard(rule) ?: return
                 displayCard(card, rule, preview = false)
             }
-            "afterMinutes" -> {
-                val rule = rules.firstOrNull {
-                    ruleHasTrigger(it, mode) && rulePackages(it).isNotEmpty()
-                } ?: return
-                showMidroll(rule)
-            }
+            "afterMinutes" -> showMidroll(rule)
             else -> Unit
         }
     }
@@ -1773,10 +1782,10 @@ class ReminderMonitorService : Service() {
             return true
         }
 
-        /** 手动测试某个广告模式（绕过免打扰与随机延迟，用于验证效果）。 */
-        fun testAdMode(mode: String): Boolean {
+        /** 手动测试某个广告模式（绕过免打扰与随机延迟，用界面上当前的配置）。 */
+        fun testAdMode(mode: String, configJson: String): Boolean {
             val service = activeInstance ?: return false
-            service.handler.post { service.runTestAdMode(mode) }
+            service.handler.post { service.runTestAdMode(mode, configJson) }
             return true
         }
 

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 
 class InstalledApplication {
@@ -98,12 +100,15 @@ class AndroidBridge {
     return ok ?? false;
   }
 
-  /// 立即测试某个广告模式（floating / notification / revive），
-  /// 绕过免打扰与随机延迟，用于验证效果。需要提醒服务正在运行。
-  Future<bool> testAdMode(String mode) async {
+  /// 立即测试某个广告模式（floating / notification / revive / onOpen / afterMinutes），
+  /// 用界面上当前的配置覆盖规则配置，绕过免打扰与随机延迟。
+  Future<bool> testAdMode(String mode, Map<String, Object?> config) async {
     final bool? ok = await _channel.invokeMethod<bool>(
       'testAdMode',
-      <String, Object?>{'mode': mode},
+      <String, Object?>{
+        'mode': mode,
+        'config': jsonEncode(config),
+      },
     );
     return ok ?? false;
   }
