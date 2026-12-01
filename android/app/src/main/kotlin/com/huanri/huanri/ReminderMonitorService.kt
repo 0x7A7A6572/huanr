@@ -1362,7 +1362,16 @@ class ReminderMonitorService : Service() {
         }
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFF7F7F7.toInt())
+            // 马卡龙渐变背板：开屏（淡紫→淡粉）、复活（淡蓝→淡紫）
+            background = when (adStyle) {
+                "splash" -> roundedGradientBackground(
+                    0xFFEAD9FF.toInt(), 0xFFFFD9EC.toInt(), 0f,
+                )
+                "rewarded" -> roundedGradientBackground(
+                    0xFFDDEBFF.toInt(), 0xFFE8D9FF.toInt(), 0f,
+                )
+                else -> roundedBackground(0xFFF7F7F7.toInt(), 0f)
+            }
             setPadding(0, dp(6), 0, dp(6))
         }
         applyFullScreenInsets(container)
@@ -1370,21 +1379,23 @@ class ReminderMonitorService : Service() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(22), dp(12), dp(22), dp(16))
         }
-        val appMark = TextView(this).apply {
-            text = "☼"
-            gravity = Gravity.CENTER
-            textSize = 14f
-            setTextColor(0xFF276566.toInt())
-            background = roundedBackground(0xFFE8F1F1.toInt(), dp(7).toFloat())
+        if (adStyle != "splash") {
+            val appMark = TextView(this).apply {
+                text = "☼"
+                gravity = Gravity.CENTER
+                textSize = 14f
+                setTextColor(0xFF276566.toInt())
+                background = roundedBackground(0xFFE8F1F1.toInt(), dp(7).toFloat())
+            }
+            topBar.addView(appMark, LinearLayout.LayoutParams(dp(22), dp(22)))
+            // 诱饵标题：用生活化的钩子吸引点击，点开才发现是学习卡
+            topBar.addView(TextView(this).apply {
+                text = BAIT_TITLES.random()
+                textSize = 12f
+                setTextColor(0xFF8A8A8A.toInt())
+                setPadding(dp(8), 0, 0, 0)
+            })
         }
-        topBar.addView(appMark, LinearLayout.LayoutParams(dp(22), dp(22)))
-        // 诱饵标题：用生活化的钩子吸引点击，点开才发现是学习卡
-        topBar.addView(TextView(this).apply {
-            text = BAIT_TITLES.random()
-            textSize = 12f
-            setTextColor(0xFF8A8A8A.toInt())
-            setPadding(dp(8), 0, 0, 0)
-        })
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         if (adStyle == "splash") {
             // 开屏广告头部：右上角「跳过 | N」胶囊（倒计时结束才可点）
