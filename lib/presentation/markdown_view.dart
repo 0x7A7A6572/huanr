@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
+import '../services/media_store.dart';
 
 /// 统一的卡片内容渲染：支持 Markdown（标题/加粗/列表/代码/表格/链接/图片）。
 ///
@@ -30,6 +33,20 @@ class MarkdownView extends StatelessWidget {
       selectable: false,
       fitContent: true,
       onTapLink: (String text, String? href, String title) {},
+      imageBuilder: (Uri uri, String? title, String? alt) {
+        if (MediaStore.isLocal(uri.toString())) {
+          return _LocalMarkdownImage(uri: uri.toString());
+        }
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Image.network(
+            uri.toString(),
+            fit: BoxFit.contain,
+            errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
+                const Text('图片加载失败', style: TextStyle(fontSize: 12, color: muted)),
+          ),
+        );
+      },
       styleSheet: MarkdownStyleSheet(
         textAlign: alignment,
         p: TextStyle(fontSize: fontSize, height: 1.55, color: color),
@@ -88,6 +105,52 @@ class MarkdownView extends StatelessWidget {
           child: body,
         ),
       ),
+    );
+  }
+}
+
+/// 本地媒体（相册图片）渲染。
+class _LocalMarkdownImage extends StatelessWidget {
+  const _LocalMarkdownImage({required this.uri});
+
+  final String uri;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<File?>(
+      future: MediaStore.fileOf(uri),
+      builder: (BuildContext context, AsyncSnapshot<File?> snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const SizedBox(
+            height: 100,
+            child: Center(
+                child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))),
+          );
+        }
+        final File? file = snapshot.data;
+        if (file == null) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('图片已丢失（可能被清理）',
+                style: TextStyle(fontSize: 12, color: muted)),
+          );
+        }
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Image.file(
+            file,
+            fit: BoxFit.contain,
+            cacheWidth: 1000,
+            errorBuilder:
+                (BuildContext context, Object error, StackTrace? stack) =>
+                    const Text('图片无法显示',
+                        style: TextStyle(fontSize: 12, color: muted)),
+          ),
+        );
+      },
     );
   }
 }
@@ -203,8 +266,7 @@ class _MarkdownFieldState extends State<MarkdownField> {
                   _toolButton(Icons.code_rounded, () => _wrap('`', '`', '代码')),
                   _toolButton(Icons.link_rounded,
                       () => _wrap('[', '](https://)', '链接文字')),
-                  _toolButton(Icons.image_outlined,
-                      () => _wrap('![', '](https://)', '图片描述')),
+                  _toolButton(Icons.image_outlined, _insertImage),
                 ]),
               ),
             ),
@@ -269,6 +331,47 @@ class _MarkdownFieldState extends State<MarkdownField> {
           ),
       ],
     );
+  }
+
+  /// 图片按钮：可选网络链接或从相册插入本地图片。
+  Future<void> _insertImage() async {
+    final String? choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.link_rounded, color: brand),
+            title: const Text('网络图片链接'),
+            subtitle: const Text('插入 https:// 开头的图片地址'),
+            onTap: () => Navigator.pop(sheetContext, 'link'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined, color: brand),
+            title: const Text('从相册选择'),
+            subtitle: const Text('图片会复制到 App 内，离线也能看'),
+            onTap: () => Navigator.pop(sheetContext, 'album'),
+          ),
+        ]),
+      ),
+    );
+    if (choice == 'link') {
+      _wrap('![', '](https://)', '图片描述');
+      return;
+    }
+    if (choice != 'album') return;
+    final String? uri = await MediaStore.pickImage();
+    if (uri == null) return;
+    final TextSelection selection = widget.controller.selection;
+    final String value = widget.controller.text;
+    final int start = selection.start < 0 ? value.length : selection.start;
+    final int end = selection.end < 0 ? value.length : selection.end;
+    final String insertion = '\n![]($uri)\n';
+    widget.controller.value = TextEditingValue(
+      text: value.replaceRange(start, end, insertion),
+      selection: TextSelection.collapsed(offset: start + insertion.length),
+    );
+    setState(() {});
   }
 
   Widget _toolButton(IconData icon, VoidCallback onTap) {

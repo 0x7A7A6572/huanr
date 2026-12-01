@@ -425,7 +425,7 @@ class ReminderMonitorService : Service() {
                     frontText
                 }
                 val html = loadMidrollTemplate()
-                    .replace("__CONTENT__", JSONObject.quote(markdown))
+                    .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(markdown)))
                 contentWeb.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                 contentWeb.webViewClient = object : android.webkit.WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
@@ -1659,6 +1659,29 @@ class ReminderMonitorService : Service() {
 
     // ---------------- Markdown 卡片渲染（WebView） ----------------
 
+    /** 把卡片里的本地相册图片转成 base64 data URI，供 WebView 渲染。 */
+    private fun inlineLocalMedia(source: String): String {
+        if (!source.contains(MEDIA_SCHEME)) return source
+        return MEDIA_URI_REGEX.replace(source) { match ->
+            val name = match.groupValues[1]
+            val file = java.io.File(java.io.File(filesDir, "media"), name)
+            val bytes = if (file.exists()) {
+                runCatching { file.readBytes() }.getOrNull()
+            } else {
+                null
+            }
+            if (bytes == null) {
+                match.value
+            } else {
+                val base64 = android.util.Base64.encodeToString(
+                    bytes,
+                    android.util.Base64.NO_WRAP,
+                )
+                "data:image/jpeg;base64,$base64"
+            }
+        }
+    }
+
     private fun loadCardTemplate(): String {
         cardTemplateHtml?.let { return it }
         val html = runCatching {
@@ -1732,7 +1755,7 @@ class ReminderMonitorService : Service() {
             .replace("__FONT_SIZE__", fontSize.toString())
             .replace("__ALIGN_CLASS__", align)
             .replace("__ALIGN__", align)
-            .replace("__CONTENT__", JSONObject.quote(text))
+            .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(text)))
             .replace("__HINT__", JSONObject.quote(hint))
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
@@ -2058,6 +2081,10 @@ class ReminderMonitorService : Service() {
 
         /** 悬浮红包的气泡文案：出现时展示，3 秒后收起。 */
         private const val RED_PACKET_BUBBLE_TEXT = "你有一个红包待领取"
+
+        /** 卡片里的本地媒体引用（相册图片）前缀。 */
+        private const val MEDIA_SCHEME = "huanri-media://"
+        private val MEDIA_URI_REGEX = Regex("huanri-media://([A-Za-z0-9_.-]+)")
 
         private const val AD_NOTIFICATION_ID_BASE = 3000
         private const val AD_REQUEST_CODE_BASE = 7000
