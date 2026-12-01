@@ -8,6 +8,7 @@ import '../app_theme.dart';
 import '../data/huanri_store.dart';
 import '../domain/models.dart';
 import '../services/llm_service.dart';
+import '../services/web_search.dart';
 
 /// 助手页：可配置 OpenAI 兼容 LLM 的聊天助手，
 /// 通过工具调用访问本地资料库（统计 / 搜索 / 新增）。
@@ -345,6 +346,28 @@ class _AssistantPageState extends State<AssistantPage> {
             },
           },
         },
+        <String, Object?>{
+          'type': 'function',
+          'function': <String, Object?>{
+            'name': 'web_search',
+            'description':
+                '联网搜索最新信息（新闻、技术动态、资料链接、百科等）。当问题涉及时效性、或需要资料库之外的公开信息时使用。返回标题、链接与摘要。',
+            'parameters': <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'query': <String, Object?>{
+                  'type': 'string',
+                  'description': '搜索关键词',
+                },
+                'limit': <String, Object?>{
+                  'type': 'integer',
+                  'description': '返回条数，默认 5，最多 10',
+                },
+              },
+              'required': <String>['query'],
+            },
+          },
+        },
       ];
 
   Future<String> _executeTool(String name, String argumentsJson) async {
@@ -373,8 +396,28 @@ class _AssistantPageState extends State<AssistantPage> {
         return _batchSetTag(args);
       case 'delete_cards':
         return _deleteCards(args);
+      case 'web_search':
+        return _webSearch(args);
       default:
         return '未知工具：$name';
+    }
+  }
+
+  Future<String> _webSearch(Map<String, Object?> args) async {
+    final String query = (args['query'] as String? ?? '').trim();
+    if (query.isEmpty) return '缺少搜索关键词 query。';
+    final int limit = ((args['limit'] as int?) ?? 5).clamp(1, 10);
+    try {
+      final List<WebSearchResult> results =
+          await WebSearchService.search(query, limit: limit);
+      if (results.isEmpty) return '没有搜索到「$query」的结果。';
+      return jsonEncode(<String, Object?>{
+        'query': query,
+        'results':
+            results.map((WebSearchResult item) => item.toJson()).toList(),
+      });
+    } catch (error) {
+      return '搜索失败：$error';
     }
   }
 
@@ -640,6 +683,7 @@ class _AssistantPageState extends State<AssistantPage> {
 
   String get _systemPrompt => <String>[
         '你是「广告学习法」App 内置的学习助手。「广告学习法」是一款 Android 学习提醒应用：把广告抓注意力的那套手法用在学习上——在用户打开目标应用或累计使用一段时间后，用醒目的卡片吸引注意力，弹出学习卡片进行主动回忆。',
+        '你可以调用 web_search 工具联网搜索最新信息（新闻、版本动态、技术资料、出处等）；问题涉及时效性时就先搜索，并在回答里附上来源链接，不要凭记忆编造最新事实。',
         '用户的资料库是学习资料的集合，每条资料有唯一 id、类型（翻转卡 flip / 知识点 knowledge / 轻任务 task）和一个标签（tag，即分类）。',
         '你拥有资料库的完整管理能力：',
         '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',
