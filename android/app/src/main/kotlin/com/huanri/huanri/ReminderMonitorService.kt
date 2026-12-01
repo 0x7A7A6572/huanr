@@ -339,7 +339,10 @@ class ReminderMonitorService : Service() {
             val panel = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(24), dp(26), dp(24), dp(22))
+                // 图片要顶出面板边界，不能裁剪子 View
+                clipChildren = false
+                // 顶部不再留白，红包图直接骑在面板上沿
+                setPadding(dp(24), 0, dp(24), dp(22))
                 // 红底渐变 + 金黄文字：色彩冲击，加深记忆
                 background = roundedGradientBackground(
                     0xFFFF5A4E.toInt(),
@@ -347,7 +350,8 @@ class ReminderMonitorService : Service() {
                     dp(22).toFloat(),
                 )
             }
-            val packetSize = dp(132)
+            val packetSize = dp(140)
+            val overlap = dp(34)
             val bitmap = loadRedPacketBitmap()
             val image = ImageView(this).apply {
                 if (bitmap != null) {
@@ -356,12 +360,12 @@ class ReminderMonitorService : Service() {
                     setImageResource(R.mipmap.ic_launcher)
                 }
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                // 金色光晕垫底，让红包在红底上更跳
-                background = roundedBackground(0x33FFD54F, dp(20).toFloat())
+                // 不加背景：红包图直接叠在面板上沿外
+                translationY = -overlap.toFloat()
             }
             panel.addView(image, LinearLayout.LayoutParams(packetSize, packetSize).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = -overlap
             })
             panel.addView(TextView(this).apply {
                 text = "恭喜获得学习大礼包"
