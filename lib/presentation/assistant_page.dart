@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app_theme.dart';
@@ -10,6 +9,7 @@ import '../domain/models.dart';
 import '../services/llm_service.dart';
 import '../services/deepseek_tools.dart';
 import '../services/web_search.dart';
+import 'markdown_view.dart';
 
 /// 助手页：可配置 OpenAI 兼容 LLM 的聊天助手，
 /// 通过工具调用访问本地资料库（统计 / 搜索 / 新增）。
@@ -1190,8 +1190,7 @@ class _AssistantPageState extends State<AssistantPage> {
           child: entry.isUser
               ? Text(entry.content,
                   style: const TextStyle(fontSize: 14, height: 1.5, color: Colors.white))
-              : GptMarkdown(entry.content,
-                  style: const TextStyle(fontSize: 14, height: 1.5, color: ink)),
+              : MarkdownView(entry.content, fontSize: 14, color: ink),
         ),
       ),
     );
@@ -1247,8 +1246,7 @@ class _AssistantPageState extends State<AssistantPage> {
                   ],
                 )
               else if (streamingText.isNotEmpty)
-                GptMarkdown('$streamingText▍',
-                    style: const TextStyle(fontSize: 14, height: 1.5, color: ink)),
+                MarkdownView('$streamingText▍', fontSize: 14, color: ink),
             ],
           ),
         ),

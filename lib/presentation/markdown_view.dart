@@ -6,6 +6,7 @@ import 'package:video_player/video_player.dart';
 
 import '../app_theme.dart';
 import '../services/media_store.dart';
+import '../services/url_opener.dart';
 
 /// 统一的卡片内容渲染：支持 Markdown（标题/加粗/列表/代码/表格/链接/图片）。
 ///
@@ -80,7 +81,9 @@ class MarkdownView extends StatelessWidget {
       data: source,
       selectable: false,
       fitContent: true,
-      onTapLink: (String text, String? href, String title) {},
+      onTapLink: (String text, String? href, String title) {
+        if (href != null && href.isNotEmpty) openExternalUrl(href);
+      },
       imageBuilder: (Uri uri, String? title, String? alt) {
         if (MediaStore.isLocal(uri.toString())) {
           return _LocalMarkdownImage(uri: uri.toString());
@@ -691,6 +694,19 @@ class _MarkdownMediaState extends State<_MarkdownMedia> {
             const SizedBox(height: 6),
             const Text('这是网页而不是视频文件，卡片内无法直接播放；复制链接到对应 App 里打开观看。',
                 style: TextStyle(fontSize: 11, height: 1.4, color: muted)),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 34,
+              child: FilledButton.icon(
+                onPressed: () => openExternalUrl(pageLink!),
+                icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                label: const Text('打开链接',
+                    style: TextStyle(fontSize: 12)),
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+              ),
+            ),
           ],
         ),
       );
