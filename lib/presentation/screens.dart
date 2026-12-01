@@ -1498,6 +1498,22 @@ class _RuleFormPageState extends State<RuleFormPage> {
             const SizedBox(height: 10),
             _usageStylePicker(type, mode),
           ],
+          if (type == TriggerType.onOpen) ...<Widget>[
+            const SizedBox(height: 10),
+            const Text('跳过倒计时',
+                style: TextStyle(fontSize: 12, color: muted)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+              for (final int seconds in <int>[0, 3, 5, 10])
+                ChoiceChip(
+                  label: Text(seconds == 0 ? '可立即跳过' : '$seconds 秒'),
+                  selected: mode.intOf('skipSeconds', 5) == seconds,
+                  onSelected: (_) => _updateMode(
+                      type, <String, Object?>{'skipSeconds': seconds}),
+                  visualDensity: VisualDensity.compact,
+                ),
+            ]),
+          ],
           if (type == TriggerType.afterMinutes)
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

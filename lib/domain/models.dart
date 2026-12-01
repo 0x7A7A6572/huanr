@@ -57,7 +57,10 @@ extension TriggerTypeMeta on TriggerType {
   /// 该模式默认配置。
   Map<String, Object?> get defaultConfig =>
       switch (this) {
-        TriggerType.onOpen => <String, Object?>{'cooldownSeconds': 60},
+        TriggerType.onOpen => <String, Object?>{
+            'cooldownSeconds': 60,
+            'skipSeconds': 5,
+          },
         TriggerType.afterMinutes => <String, Object?>{
             'minutes': 30,
             'cooldownSeconds': 1800,

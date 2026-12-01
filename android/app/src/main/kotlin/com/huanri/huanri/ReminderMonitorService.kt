@@ -51,6 +51,7 @@ class ReminderMonitorService : Service() {
     private val firedReviveRules = mutableSetOf<String>()
     private val lastContinuousFiredAt = mutableMapOf<String, Long>()
     private var reviveCountdownTimer: CountDownTimer? = null
+    private var splashCountdownTimer: CountDownTimer? = null
     private var lockRewardLabel: TextView? = null
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
     private val lastAdNotificationAt = mutableMapOf<String, Long>()
@@ -1157,7 +1158,18 @@ class ReminderMonitorService : Service() {
         if (reminderView != null) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         val card = chooseCard(rule) ?: return false
-        return displayCard(card, rule, preview = false)
+        // 开屏广告：右上角「跳过 | N」倒计时，倒计时结束才能跳过
+        val skipSeconds = if (ruleHasTrigger(rule, "onOpen")) {
+            modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
+        } else {
+            -1
+        }
+        return displayCard(
+            card, rule,
+            preview = false,
+            adStyle = if (skipSeconds >= 0) "splash" else "",
+            skipSeconds = skipSeconds,
+        )
     }
 
     /** 预览：直接展示指定卡片，手动关闭、不计入复习统计。 */
@@ -1197,12 +1209,13 @@ class ReminderMonitorService : Service() {
         lockSeconds: Int = 0,
         adStyle: String = "",
         showTopBar: Boolean = true,
+        skipSeconds: Int = -1,
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         previewMode = preview
         reminderRule = rule
-        val root = buildReminderCard(card, rule, lockSeconds, adStyle, showTopBar)
+        val root = buildReminderCard(card, rule, lockSeconds, adStyle, showTopBar, skipSeconds)
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
         windowManager.addView(root, overlayParams(touchable = true))
@@ -1329,6 +1342,7 @@ class ReminderMonitorService : Service() {
         lockSeconds: Int = 0,
         adStyle: String = "",
         showTopBar: Boolean = true,
+        skipSeconds: Int = -1,
     ): View {
         val type = card.optString("type")
         val typeLabel = when (type) {
@@ -1372,14 +1386,30 @@ class ReminderMonitorService : Service() {
             setPadding(dp(8), 0, 0, 0)
         })
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        topBar.addView(TextView(this).apply {
-            text = typeLabel
-            textSize = 12f
-            setTextColor(accent)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(7), dp(12), dp(7))
-            background = roundedBackground(panelColor, dp(20).toFloat(), accent)
-        })
+        if (adStyle == "splash") {
+            // 开屏广告头部：右上角「跳过 | N」胶囊（倒计时结束才可点）
+            val skipButton = TextView(this).apply {
+                text = if (skipSeconds > 0) "跳过 | $skipSeconds" else "跳过"
+                textSize = 12f
+                setTextColor(0xFFFFFFFF.toInt())
+                gravity = Gravity.CENTER
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                background = roundedBackground(0x66000000, dp(18).toFloat())
+                isEnabled = skipSeconds <= 0
+                setOnClickListener { closeReminder() }
+            }
+            topBar.addView(skipButton)
+            if (skipSeconds > 0) startSplashCountdown(skipButton, skipSeconds)
+        } else {
+            topBar.addView(TextView(this).apply {
+                text = typeLabel
+                textSize = 12f
+                setTextColor(accent)
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(7), dp(12), dp(7))
+                background = roundedBackground(panelColor, dp(20).toFloat(), accent)
+            })
+        }
         if (adStyle == "rewarded") {
             // 激励广告头部：广告 ▾ + 「N 秒后可获得奖励」 + 关闭
             topBar.removeAllViews()
@@ -1479,8 +1509,8 @@ class ReminderMonitorService : Service() {
         val skip = actionButton("跳过", filled = false)
         skip.setOnClickListener { closeReminder() }
         val skipParams = LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
-        // 「看广告复活」锁定模式：不给跳过按钮，必须等倒计时
-        if (lockSeconds <= 0) actionArea.addView(skip, skipParams)
+        // 「看广告复活」锁定模式不给跳过；开屏广告用右上角「跳过 | N」代替底部跳过
+        if (lockSeconds <= 0 && adStyle != "splash") actionArea.addView(skip, skipParams)
         container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
 
         if (lockSeconds > 0) {
@@ -1625,6 +1655,24 @@ class ReminderMonitorService : Service() {
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
 
+    /** 开屏广告：右上角「跳过 | N」倒计时，倒计时期间不可跳过。 */
+    private fun startSplashCountdown(button: TextView, skipSeconds: Int) {
+        splashCountdownTimer?.cancel()
+        var remaining = skipSeconds
+        splashCountdownTimer = object : CountDownTimer(skipSeconds * 1000L, 1000L) {
+            override fun onTick(millisUntilFinished: Long) {
+                remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
+                button.text = "跳过 | $remaining"
+            }
+
+            override fun onFinish() {
+                button.text = "跳过"
+                button.isEnabled = true
+                button.background = roundedBackground(0x99000000.toInt(), dp(18).toFloat())
+            }
+        }.start()
+    }
+
     /** 「看广告复活」：按钮锁定倒计时，看满才能继续用 App。 */
     private fun startLockCountdown(button: TextView, lockSeconds: Int) {
         reviveCountdownTimer?.cancel()
@@ -1735,7 +1783,14 @@ class ReminderMonitorService : Service() {
             "revive" -> showReviveCard(rule)
             "onOpen" -> {
                 val card = chooseCard(rule) ?: return
-                displayCard(card, rule, preview = false)
+                val skipSeconds =
+                    modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
+                displayCard(
+                    card, rule,
+                    preview = false,
+                    adStyle = "splash",
+                    skipSeconds = skipSeconds,
+                )
             }
             "afterMinutes" -> showMidroll(rule)
             else -> Unit
@@ -1843,6 +1898,8 @@ class ReminderMonitorService : Service() {
         closeTimer = null
         reviveCountdownTimer?.cancel()
         reviveCountdownTimer = null
+        splashCountdownTimer?.cancel()
+        splashCountdownTimer = null
         lockRewardLabel = null
         reminderWebView = null
         reminderActionArea = null
