@@ -324,6 +324,103 @@ class ReminderMonitorService : Service() {
         }
     }
 
+    /** 中场广告：淘宝优惠券式居中弹窗（半透明遮罩 + 红包大礼包 + 底部关闭）。 */
+    private fun showMidroll(rule: JSONObject): Boolean {
+        if (reminderView != null) return false
+        if (isQuietHours(System.currentTimeMillis())) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        return try {
+            val ruleId = rule.optInt("id")
+            val showContent = modeConfigBool(rule, "afterMinutes", "showContent", false)
+            val contentCard = if (showContent) chooseCard(rule) else null
+            val metrics = resources.displayMetrics
+            val overlay = FrameLayout(this).apply { setBackgroundColor(0x66000000.toInt()) }
+            val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(24), dp(26), dp(24), dp(22))
+                background = roundedBackground(0xFFFFFFFF.toInt(), dp(22).toFloat())
+            }
+            val packetSize = dp(132)
+            val bitmap = loadRedPacketBitmap()
+            val image = ImageView(this).apply {
+                if (bitmap != null) {
+                    setImageBitmap(bitmap)
+                } else {
+                    setImageResource(R.mipmap.ic_launcher)
+                }
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            panel.addView(image, LinearLayout.LayoutParams(packetSize, packetSize).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
+            panel.addView(TextView(this).apply {
+                text = "恭喜获得学习大礼包"
+                textSize = 18f
+                setTextColor(0xFFE8453C.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(14), 0, dp(6))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            }, LinearLayout.LayoutParams(-1, -2))
+            // 红包体不变，文字在「直接显示资料」时换成真实内容
+            val contentText = contentCard?.let { plainPreview(it.optString("front"), 80) }
+                ?: "点击立即领取，拆开你的专属礼包"
+            panel.addView(TextView(this).apply {
+                text = contentText
+                textSize = if (contentCard != null) 15f else 13f
+                setTextColor(if (contentCard != null) 0xFF2D2D2D.toInt() else 0xFF8A8A8A.toInt())
+                gravity = Gravity.CENTER
+                setLineSpacing(dp(2).toFloat(), 1f)
+            }, LinearLayout.LayoutParams(-1, -2))
+            val claimButton = TextView(this).apply {
+                text = "立即领取"
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(0xFFFFFFFF.toInt())
+                setPadding(0, dp(12), 0, dp(12))
+                background = roundedBackground(0xFFE8453C.toInt(), dp(24).toFloat())
+                setOnClickListener {
+                    closeReminder()
+                    showAdCard(ruleId)
+                }
+            }
+            panel.addView(claimButton, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(18)
+            })
+            image.setOnClickListener {
+                closeReminder()
+                showAdCard(ruleId)
+            }
+            overlay.addView(panel, FrameLayout.LayoutParams(
+                (metrics.widthPixels * 0.86).toInt(),
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = Gravity.CENTER })
+            val closeButton = TextView(this).apply {
+                text = "关闭"
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setTextColor(0xCCFFFFFF.toInt())
+                setPadding(dp(28), dp(10), dp(28), dp(10))
+                background = roundedBackground(0x33FFFFFF, dp(20).toFloat())
+                setOnClickListener { closeReminder() }
+            }
+            overlay.addView(closeButton, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(56)
+            })
+            windowManager.addView(overlay, overlayParams(touchable = true))
+            reminderView = overlay
+            reminderCard = contentCard
+            reminderRule = rule
+            true
+        } catch (error: Exception) {
+            false
+        }
+    }
+
     private fun handleDurationRules(packageName: String, now: Long) {
         val activeSessionStart = maxOf(foregroundSince, dayStartMillis(now))
         val activeSessionUsage = (now - activeSessionStart).coerceAtLeast(0L)
@@ -342,8 +439,8 @@ class ReminderMonitorService : Service() {
                 .coerceAtLeast(1) * 60_000L
             if (totalUsageMs >= requiredMs && ruleId !in firedDurationRules) {
                 if (monitorMode == MODE_ACCESSIBILITY) saveAccessibilityUsageState()
-                // 只有真正弹出来才算当天已触发（免打扰/已有卡片时不算）
-                if (showReminder(rule)) {
+                // 中场广告用优惠券式弹窗；只有真正弹出来才算当天已触发
+                if (showMidroll(rule)) {
                     firedDurationRules.add(ruleId)
                     return
                 }
@@ -1455,12 +1552,18 @@ class ReminderMonitorService : Service() {
                 val rule = rules.firstOrNull { ruleHasTrigger(it, "revive") } ?: return
                 showReviveCard(rule)
             }
-            "onOpen", "afterMinutes" -> {
+            "onOpen" -> {
                 val rule = rules.firstOrNull {
                     ruleHasTrigger(it, mode) && rulePackages(it).isNotEmpty()
                 } ?: return
                 val card = chooseCard(rule) ?: return
                 displayCard(card, rule, preview = false)
+            }
+            "afterMinutes" -> {
+                val rule = rules.firstOrNull {
+                    ruleHasTrigger(it, mode) && rulePackages(it).isNotEmpty()
+                } ?: return
+                showMidroll(rule)
             }
             else -> Unit
         }

@@ -1454,6 +1454,20 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 visualDensity: VisualDensity.compact,
               ),
           ]),
+          if (type == TriggerType.afterMinutes)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: mode.config['showContent'] == true,
+              onChanged: (bool value) => _updateMode(
+                  type, <String, Object?>{'showContent': value}),
+              title: const Text('直接显示资料',
+                  style: TextStyle(fontSize: 13, color: ink)),
+              subtitle: const Text(
+                '关闭时红包里是「恭喜获得学习大礼包」，开启后红包不变、内容换成真实资料',
+                style: TextStyle(fontSize: 12, color: muted),
+              ),
+            ),
         ]);
   }
 
