@@ -400,8 +400,18 @@ class ReminderMonitorService : Service() {
                     isHorizontalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_NEVER
                 }
+                // 翻转卡把答案和题目一起展示，避免内容显得太短
+                val frontText = contentCard.optString("front")
+                val backText = contentCard.optString("back")
+                val markdown = if (contentCard.optString("type") == "flip" &&
+                    backText.isNotBlank()
+                ) {
+                    "$frontText\n\n---\n\n**答案**\n\n$backText"
+                } else {
+                    frontText
+                }
                 val html = loadMidrollTemplate()
-                    .replace("__CONTENT__", JSONObject.quote(contentCard.optString("front")))
+                    .replace("__CONTENT__", JSONObject.quote(markdown))
                 contentWeb.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
                 contentWeb.webViewClient = object : android.webkit.WebViewClient() {
                     override fun onPageFinished(view: WebView, url: String) {
