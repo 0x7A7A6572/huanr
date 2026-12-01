@@ -352,8 +352,8 @@ class ReminderMonitorService : Service() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            // 顶部给礼盒留出的位置
-            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.48f).toInt()))
+            // 顶部给礼盒留出的位置（= 礼盒实际底部高度 + 一点呼吸空间）
+            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.60f).toInt()))
 
             // 中间内容区：随内容拉长，最高 50vh，超出可滚动；最少约 4 行高度
             val contentMinHeight = dp(104)
@@ -438,9 +438,9 @@ class ReminderMonitorService : Service() {
             column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.30f).toInt()))
             panel.addView(column, FrameLayout.LayoutParams(-1, -2))
 
-            // 礼盒：左上角，略微顶出面板
+            // 礼盒：左上角，略微顶出面板（底部不能压到内容）
             loadAssetBitmap("element_gift.png")?.let { bitmap ->
-                val giftWidth = (panelWidth * 0.62f).toInt()
+                val giftWidth = (panelWidth * 0.58f).toInt()
                 val giftHeight = (giftWidth.toFloat() * bitmap.height / bitmap.width).toInt()
                 val gift = ImageView(this).apply {
                     setImageBitmap(bitmap)
@@ -449,7 +449,7 @@ class ReminderMonitorService : Service() {
                 panel.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
                     gravity = Gravity.TOP or Gravity.START
                     leftMargin = -(panelWidth * 0.03f).toInt()
-                    topMargin = -(panelWidth * 0.05f).toInt()
+                    topMargin = -(panelWidth * 0.04f).toInt()
                 })
             }
             // 限时活动角标：右上角
@@ -462,7 +462,7 @@ class ReminderMonitorService : Service() {
                 }
                 panel.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
                     gravity = Gravity.TOP or Gravity.END
-                    topMargin = (panelWidth * 0.26f).toInt()
+                    topMargin = (panelWidth * 0.30f).toInt()
                 })
             }
             // 立即领取按钮：底部居中
