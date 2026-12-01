@@ -27,6 +27,7 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -335,80 +336,107 @@ class ReminderMonitorService : Service() {
             val showContent = modeConfigBool(rule, "afterMinutes", "showContent", false)
             val contentCard = if (showContent) chooseCard(rule) else null
             val metrics = resources.displayMetrics
-            val overlay = FrameLayout(this).apply { setBackgroundColor(0x66000000.toInt()) }
+            val overlay = FrameLayout(this).apply { setBackgroundColor(0xA6000000.toInt()) }
+            val panelWidth = (metrics.widthPixels * 0.86).toInt()
+            // 用设计好的礼物卡切片拼装：顶部礼物/角标 + 中间红色内容区 + 底部金色按钮
+            val topHeight = (panelWidth * 795f / 1284f).toInt()
+            val bottomHeight = (panelWidth * 313f / 1284f).toInt()
             val panel = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                // 图片要顶出面板边界，不能裁剪子 View
-                clipChildren = false
-                // 顶部不再留白，红包图直接骑在面板上沿
-                setPadding(dp(24), 0, dp(24), dp(22))
-                // 红底渐变 + 金黄文字：色彩冲击，加深记忆
-                background = roundedGradientBackground(
-                    0xFFFF5A4E.toInt(),
-                    0xFFC81E12.toInt(),
-                    dp(22).toFloat(),
-                )
             }
-            val packetSize = dp(140)
-            val overlap = dp(34)
-            val bitmap = loadRedPacketBitmap()
-            val image = ImageView(this).apply {
-                if (bitmap != null) {
-                    setImageBitmap(bitmap)
-                } else {
-                    setImageResource(R.mipmap.ic_launcher)
-                }
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                // 不加背景：红包图直接叠在面板上沿外
-                translationY = -overlap.toFloat()
+            val topImage = ImageView(this).apply {
+                loadAssetBitmap("packet_top.png")?.let { setImageBitmap(it) }
+                scaleType = ImageView.ScaleType.FIT_XY
             }
-            panel.addView(image, LinearLayout.LayoutParams(packetSize, packetSize).apply {
+            panel.addView(topImage, LinearLayout.LayoutParams(panelWidth, topHeight))
+
+            // 中间内容区：随文字拉长，最高 50vh，超出可滚动
+            val contentArea = FrameLayout(this).apply {
+                setBackgroundColor(0xFFD21F25.toInt())
+                minimumHeight = dp(88)
+            }
+            val scroll = ScrollView(this).apply {
+                setBackgroundColor(0xFFD21F25.toInt())
+                isVerticalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+            }
+            val contentBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = -overlap
-            })
-            panel.addView(TextView(this).apply {
-                text = "恭喜获得学习大礼包"
-                textSize = 19f
-                setTextColor(0xFFFFD54F.toInt())
-                gravity = Gravity.CENTER
-                setPadding(0, dp(14), 0, dp(6))
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            }, LinearLayout.LayoutParams(-1, -2))
-            // 红包体不变，文字在「直接显示资料」时换成真实内容
-            val contentText = contentCard?.let { plainPreview(it.optString("front"), 80) }
-                ?: "点击立即领取，拆开你的专属礼包"
-            panel.addView(TextView(this).apply {
-                text = contentText
-                textSize = if (contentCard != null) 15f else 13f
-                setTextColor(0xFFFFE9C4.toInt())
-                gravity = Gravity.CENTER
-                setLineSpacing(dp(3).toFloat(), 1f)
-            }, LinearLayout.LayoutParams(-1, -2))
-            val claimButton = TextView(this).apply {
+                setPadding(dp(24), dp(4), dp(24), dp(10))
+            }
+            if (contentCard == null) {
+                contentBox.addView(TextView(this).apply {
+                    text = "恭喜获得学习大礼包"
+                    textSize = 19f
+                    setTextColor(0xFFFFD54F.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(10), 0, dp(6))
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                }, LinearLayout.LayoutParams(-1, -2))
+                contentBox.addView(TextView(this).apply {
+                    text = "点击立即领取，拆开你的专属礼包"
+                    textSize = 13f
+                    setTextColor(0xFFFFE9C4.toInt())
+                    gravity = Gravity.CENTER
+                    setLineSpacing(dp(3).toFloat(), 1f)
+                }, LinearLayout.LayoutParams(-1, -2))
+            } else {
+                contentBox.addView(TextView(this).apply {
+                    text = plainPreview(contentCard.optString("front"), 600)
+                    textSize = 15f
+                    setTextColor(0xFFFFE9C4.toInt())
+                    gravity = Gravity.CENTER
+                    setLineSpacing(dp(4).toFloat(), 1f)
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            scroll.addView(contentBox, FrameLayout.LayoutParams(-1, -2))
+            contentArea.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+            panel.addView(contentArea, LinearLayout.LayoutParams(panelWidth, -2))
+
+            // 底部金色按钮：切图自带药丸形状与圆角，背景必须透明
+            val bottomArea = FrameLayout(this)
+            val bottomImage = ImageView(this).apply {
+                loadAssetBitmap("packet_bottom.png")?.let { setImageBitmap(it) }
+                scaleType = ImageView.ScaleType.FIT_XY
+            }
+            bottomArea.addView(bottomImage, FrameLayout.LayoutParams(panelWidth, bottomHeight))
+            val claimText = TextView(this).apply {
                 text = "立即领取"
-                textSize = 15f
+                textSize = 16f
                 gravity = Gravity.CENTER
                 setTextColor(0xFFB01810.toInt())
-                setPadding(0, dp(12), 0, dp(12))
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-                background = roundedBackground(0xFFFFD54F.toInt(), dp(24).toFloat())
                 setOnClickListener {
                     closeReminder()
                     showAdCard(ruleId)
                 }
             }
-            panel.addView(claimButton, LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(18)
+            bottomArea.addView(claimText, FrameLayout.LayoutParams(-1, -1).apply {
+                topMargin = (bottomHeight * 0.14f).toInt()
+                bottomMargin = (bottomHeight * 0.36f).toInt()
             })
-            image.setOnClickListener {
+            bottomArea.setOnClickListener {
                 closeReminder()
                 showAdCard(ruleId)
             }
-            overlay.addView(panel, FrameLayout.LayoutParams(
-                (metrics.widthPixels * 0.86).toInt(),
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { gravity = Gravity.CENTER })
+            panel.addView(bottomArea, LinearLayout.LayoutParams(panelWidth, bottomHeight))
+
+            overlay.addView(panel, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
+                .apply { gravity = Gravity.CENTER })
+
+            // 内容超过 50vh 就固定高度并允许滑动
+            contentArea.post {
+                val maxHeight = (metrics.heightPixels * 0.5).toInt()
+                if (contentArea.height > maxHeight) {
+                    contentArea.layoutParams = contentArea.layoutParams.apply {
+                        height = maxHeight
+                    }
+                    contentArea.requestLayout()
+                }
+            }
+
             val closeButton = TextView(this).apply {
                 text = "关闭"
                 textSize = 14f
@@ -835,8 +863,14 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun loadRedPacketBitmap(): android.graphics.Bitmap? {
-        redPacketBitmap?.let { return it }
+    /** 读取打包在 assets 里的图片。 */
+    private fun loadAssetBitmap(name: String): android.graphics.Bitmap? {
+        return runCatching {
+            assets.open(name).use { android.graphics.BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+    }
+
+    private fun loadRedPacketBitmap(): android.graphics.Bitmap? {        redPacketBitmap?.let { return it }
         val bitmap = runCatching {
             assets.open("red_packet.png").use {
                 android.graphics.BitmapFactory.decodeStream(it)
