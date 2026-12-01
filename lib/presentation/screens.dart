@@ -89,7 +89,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               systemNavigationBarColor: Colors.white,
             ),
       child: Scaffold(
-        backgroundColor: canvas,
+        // 视频 tab 沉浸式：状态栏区域也用深色，避免白条
+        backgroundColor: dark ? const Color(0xFF0E1116) : canvas,
         body: SafeArea(bottom: false, child: pages[selectedTab]),
         bottomNavigationBar: _buildAdTabBar(dark: dark),
       ),
