@@ -356,8 +356,8 @@ class ReminderMonitorService : Service() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            // 顶部给礼盒留位置：礼盒顶部会顶出背板，这里只留给它露在背板内的部分
-            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.46f).toInt()))
+            // 顶部给礼盒留位置（礼盒顶部与右上角角标齐平）
+            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.50f).toInt()))
 
             // 中间内容区：随内容拉长，最高 50vh，超出可滚动；最少约 4 行高度
             val contentMinHeight = dp(104)
@@ -442,9 +442,9 @@ class ReminderMonitorService : Service() {
             column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.30f).toInt()))
             panel.addView(column, FrameLayout.LayoutParams(-1, -2))
 
-            // 礼盒：左上角，顶部明显顶出背板（骑在卡片上沿）
+            // 礼盒：左上角，缩小到与角标同高（几乎不超出背板）
             loadAssetBitmap("element_gift.png")?.let { bitmap ->
-                val giftWidth = (panelWidth * 0.56f).toInt()
+                val giftWidth = (panelWidth * 0.48f).toInt()
                 val giftHeight = (giftWidth.toFloat() * bitmap.height / bitmap.width).toInt()
                 val gift = ImageView(this).apply {
                     setImageBitmap(bitmap)
@@ -452,13 +452,13 @@ class ReminderMonitorService : Service() {
                 }
                 panel.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    leftMargin = -(panelWidth * 0.04f).toInt()
-                    topMargin = -(panelWidth * 0.14f).toInt()
+                    leftMargin = -(panelWidth * 0.02f).toInt()
+                    topMargin = -(panelWidth * 0.02f).toInt()
                 })
             }
-            // 限时活动角标：右上角，位于礼盒右侧偏下
+            // 限时活动角标：卡在右上角
             loadAssetBitmap("element_badge.png")?.let { bitmap ->
-                val badgeWidth = (panelWidth * 0.26f).toInt()
+                val badgeWidth = (panelWidth * 0.24f).toInt()
                 val badgeHeight = (badgeWidth.toFloat() * bitmap.height / bitmap.width).toInt()
                 val badge = ImageView(this).apply {
                     setImageBitmap(bitmap)
@@ -466,7 +466,8 @@ class ReminderMonitorService : Service() {
                 }
                 panel.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
                     gravity = Gravity.TOP or Gravity.END
-                    topMargin = (panelWidth * 0.16f).toInt()
+                    rightMargin = 0
+                    topMargin = 0
                 })
             }
             // 立即领取按钮：底部居中
