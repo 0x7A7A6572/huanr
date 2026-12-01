@@ -199,6 +199,40 @@ class StudyCard {
       };
 }
 
+/// 短视频式刷题里的「评论」= 本地笔记：只存本机，跟着卡片走。
+class CardNote {
+  CardNote({
+    required this.id,
+    required this.cardId,
+    required this.text,
+    required this.createdAt,
+  });
+
+  final int id;
+  final int cardId;
+  final String text;
+  final DateTime createdAt;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'id': id,
+        'cardId': cardId,
+        'text': text,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory CardNote.fromJson(Map<String, Object?> json) {
+    final Object? rawText = json['text'];
+    final Object? rawCreatedAt = json['createdAt'];
+    return CardNote(
+      id: json['id'] as int,
+      cardId: json['cardId'] as int,
+      text: rawText is String ? rawText : '',
+      createdAt: DateTime.tryParse(rawCreatedAt is String ? rawCreatedAt : '') ??
+          DateTime.now(),
+    );
+  }
+}
+
 class StudyRule {
   StudyRule({
     required this.id,

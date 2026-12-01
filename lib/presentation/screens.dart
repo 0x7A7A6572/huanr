@@ -220,7 +220,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  // 手动刷题入口：按标签筛选或随机抽卡，横滑切换
+                  // 手动刷题入口：短视频式刷题页，竖滑切题
                   Card(
                     child: InkWell(
                       borderRadius: BorderRadius.circular(16),
@@ -236,7 +236,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                             height: 38,
                             decoration: const BoxDecoration(
                                 color: softTeal, shape: BoxShape.circle),
-                            child: const Icon(Icons.style_rounded,
+                            child: const Icon(Icons.smart_display_rounded,
                                 color: primary, size: 20),
                           ),
                           const SizedBox(width: 12),
@@ -244,13 +244,13 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Text('手动刷题',
+                                Text('刷题',
                                     style: TextStyle(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                         color: ink)),
                                 SizedBox(height: 2),
-                                Text('按标签或随机抽卡，横滑切换上一题/下一题',
+                                Text('像刷短视频一样上下滑，点赞 / 评论记笔记',
                                     style: TextStyle(
                                         fontSize: 12, color: muted)),
                               ],

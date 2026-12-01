@@ -31,6 +31,7 @@ class MarkdownView extends StatelessWidget {
       fitContent: true,
       onTapLink: (String text, String? href, String title) {},
       styleSheet: MarkdownStyleSheet(
+        textAlign: alignment,
         p: TextStyle(fontSize: fontSize, height: 1.55, color: color),
         h1: TextStyle(
             fontSize: fontSize + 8,

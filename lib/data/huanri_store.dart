@@ -10,6 +10,12 @@ class HuanriStore extends ChangeNotifier {
   final List<StudyRule> rules = <StudyRule>[];
   final List<StudyCard> cards = <StudyCard>[];
 
+  /// 短视频式刷题的「评论」= 卡片笔记，只存本机，最新在前。
+  final List<CardNote> notes = <CardNote>[];
+
+  /// 收藏过的卡片 id（刷题页顶部「收藏」标签页）。
+  final Set<int> favorites = <int>{};
+
   /// 助手 LLM 配置（LlmConfig 的 JSON），随应用状态一并持久化。
   String llmConfigJson = '';
 
@@ -130,6 +136,18 @@ class HuanriStore extends ChangeNotifier {
     cards
       ..clear()
       ..addAll(_decodeList<StudyCard>(rawCards, StudyCard.fromJson));
+    final Object? rawNotes = decoded['notes'];
+    if (rawNotes is List<Object?>) {
+      notes
+        ..clear()
+        ..addAll(_decodeList<CardNote>(rawNotes, CardNote.fromJson));
+    }
+    final Object? rawFavorites = decoded['favorites'];
+    if (rawFavorites is List<Object?>) {
+      favorites
+        ..clear()
+        ..addAll(rawFavorites.whereType<int>());
+    }
     final Object? starterDataVersion = decoded['starterDataVersion'];
     final int savedStarterVersion =
         starterDataVersion is int ? starterDataVersion : 0;
@@ -455,6 +473,9 @@ class HuanriStore extends ChangeNotifier {
       'reviewedToday': reviewedToday,
       'streakDays': streakDays,
       'reviewedDate': _reviewedDate,
+      'notes':
+          notes.map((CardNote note) => note.toJson()).toList(growable: false),
+      'favorites': favorites.toList(growable: false),
       'llmConfig': llmConfigJson,
       'chatHistory': chatHistoryJson,
       'chatSummary': chatSummary,
@@ -617,6 +638,45 @@ class HuanriStore extends ChangeNotifier {
       }
       return;
     }
+  }
+
+  /// 某张卡片的笔记，最新在前。
+  List<CardNote> notesOf(int cardId) => notes
+      .where((CardNote note) => note.cardId == cardId)
+      .toList(growable: false);
+
+  int noteCountOf(int cardId) =>
+      notes.where((CardNote note) => note.cardId == cardId).length;
+
+  Future<CardNote> addNote(int cardId, String text) async {
+    final String trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(text, 'text', '笔记内容不能为空');
+    }
+    final CardNote note = CardNote(
+      id: nextId(),
+      cardId: cardId,
+      text: trimmed,
+      createdAt: DateTime.now(),
+    );
+    notes.insert(0, note);
+    await _persist();
+    notifyListeners();
+    return note;
+  }
+
+  Future<void> removeNote(int noteId) async {
+    notes.removeWhere((CardNote note) => note.id == noteId);
+    await _persist();
+    notifyListeners();
+  }
+
+  bool isFavorite(int cardId) => favorites.contains(cardId);
+
+  Future<void> toggleFavorite(int cardId) async {
+    if (!favorites.remove(cardId)) favorites.add(cardId);
+    await _persist();
+    notifyListeners();
   }
 
   Future<void> saveLlmConfig(String json) async {
