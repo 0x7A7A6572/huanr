@@ -339,28 +339,30 @@ class ReminderMonitorService : Service() {
             val metrics = resources.displayMetrics
             val overlay = FrameLayout(this).apply { setBackgroundColor(0xA6000000.toInt()) }
             val panelWidth = (metrics.widthPixels * 0.86).toInt()
-            // 用设计好的礼物卡切片拼装：顶部礼物/角标 + 中间红色内容区 + 底部金色按钮
-            val topHeight = (panelWidth * 795f / 1284f).toInt()
-            val bottomHeight = (panelWidth * 313f / 1284f).toInt()
-            val panel = LinearLayout(this).apply {
+            // 自定义背板 + 单独抠出的礼盒 / 限时活动 / 立即领取按钮叠加
+            val panel = FrameLayout(this).apply {
+                clipChildren = false
+                background = roundedGradientBackground(
+                    0xFFFF5A4E.toInt(),
+                    0xFFC81E12.toInt(),
+                    dp(22).toFloat(),
+                )
+            }
+            val column = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            val topImage = ImageView(this).apply {
-                loadAssetBitmap("packet_top.png")?.let { setImageBitmap(it) }
-                scaleType = ImageView.ScaleType.FIT_XY
-            }
-            panel.addView(topImage, LinearLayout.LayoutParams(panelWidth, topHeight))
+            // 顶部给礼盒留出的位置
+            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.48f).toInt()))
 
-            // 中间内容区：随内容拉长，最高 50vh，超出可滚动
+            // 中间内容区：随内容拉长，最高 50vh，超出可滚动；最少约 4 行高度
+            val contentMinHeight = dp(104)
             val contentArea = FrameLayout(this).apply {
-                setBackgroundColor(0xFFD21F25.toInt())
-                minimumHeight = dp(88)
+                minimumHeight = contentMinHeight
             }
             val maxContentHeight = (metrics.heightPixels * 0.5).toInt()
             if (contentCard == null) {
                 val scroll = ScrollView(this).apply {
-                    setBackgroundColor(0xFFD21F25.toInt())
                     isVerticalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_NEVER
                 }
@@ -418,7 +420,10 @@ class ReminderMonitorService : Service() {
                         view.evaluateJavascript("document.body.scrollHeight") { value ->
                             val raw = value?.replace("\"", "")?.toFloatOrNull() ?: return@evaluateJavascript
                             if (raw <= 0f) return@evaluateJavascript
-                            val target = maxContentHeight.coerceAtMost(raw.toInt() + dp(12))
+                            // 至少 4 行高度，最多 50% 屏高
+                            val target = maxContentHeight
+                                .coerceAtMost(raw.toInt() + dp(12))
+                                .coerceAtLeast(contentMinHeight)
                             view.layoutParams =
                                 view.layoutParams.apply { height = target }
                             view.requestLayout()
@@ -427,35 +432,56 @@ class ReminderMonitorService : Service() {
                 }
                 contentArea.addView(contentWeb, FrameLayout.LayoutParams(-1, -2))
             }
-            panel.addView(contentArea, LinearLayout.LayoutParams(panelWidth, -2))
+            column.addView(contentArea, LinearLayout.LayoutParams(-1, -2))
 
-            // 底部金色按钮：切图自带药丸形状与圆角，背景必须透明
-            val bottomArea = FrameLayout(this)
-            val bottomImage = ImageView(this).apply {
-                loadAssetBitmap("packet_bottom.png")?.let { setImageBitmap(it) }
-                scaleType = ImageView.ScaleType.FIT_XY
-            }
-            bottomArea.addView(bottomImage, FrameLayout.LayoutParams(panelWidth, bottomHeight))
-            val claimText = TextView(this).apply {
-                text = "立即领取"
-                textSize = 16f
-                gravity = Gravity.CENTER
-                setTextColor(0xFFB01810.toInt())
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-                setOnClickListener {
-                    closeReminder()
-                    showAdCard(ruleId)
+            // 底部给「立即领取」按钮留出的位置
+            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.30f).toInt()))
+            panel.addView(column, FrameLayout.LayoutParams(-1, -2))
+
+            // 礼盒：左上角，略微顶出面板
+            loadAssetBitmap("element_gift.png")?.let { bitmap ->
+                val giftWidth = (panelWidth * 0.62f).toInt()
+                val giftHeight = (giftWidth.toFloat() * bitmap.height / bitmap.width).toInt()
+                val gift = ImageView(this).apply {
+                    setImageBitmap(bitmap)
+                    scaleType = ImageView.ScaleType.FIT_XY
                 }
+                panel.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    leftMargin = -(panelWidth * 0.03f).toInt()
+                    topMargin = -(panelWidth * 0.05f).toInt()
+                })
             }
-            bottomArea.addView(claimText, FrameLayout.LayoutParams(-1, -1).apply {
-                topMargin = (bottomHeight * 0.14f).toInt()
-                bottomMargin = (bottomHeight * 0.36f).toInt()
-            })
-            bottomArea.setOnClickListener {
-                closeReminder()
-                showAdCard(ruleId)
+            // 限时活动角标：右上角
+            loadAssetBitmap("element_badge.png")?.let { bitmap ->
+                val badgeWidth = (panelWidth * 0.26f).toInt()
+                val badgeHeight = (badgeWidth.toFloat() * bitmap.height / bitmap.width).toInt()
+                val badge = ImageView(this).apply {
+                    setImageBitmap(bitmap)
+                    scaleType = ImageView.ScaleType.FIT_XY
+                }
+                panel.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
+                    gravity = Gravity.TOP or Gravity.END
+                    topMargin = (panelWidth * 0.26f).toInt()
+                })
             }
-            panel.addView(bottomArea, LinearLayout.LayoutParams(panelWidth, bottomHeight))
+            // 立即领取按钮：底部居中
+            loadAssetBitmap("element_button.png")?.let { bitmap ->
+                val buttonWidth = (panelWidth * 0.82f).toInt()
+                val buttonHeight = (buttonWidth.toFloat() * bitmap.height / bitmap.width).toInt()
+                val button = ImageView(this).apply {
+                    setImageBitmap(bitmap)
+                    scaleType = ImageView.ScaleType.FIT_XY
+                    setOnClickListener {
+                        closeReminder()
+                        showAdCard(ruleId)
+                    }
+                }
+                panel.addView(button, FrameLayout.LayoutParams(buttonWidth, buttonHeight).apply {
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    bottomMargin = (panelWidth * 0.05f).toInt()
+                })
+            }
 
             overlay.addView(panel, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
                 .apply { gravity = Gravity.CENTER })
