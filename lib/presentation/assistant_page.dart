@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -52,7 +53,25 @@ class _AssistantPageState extends State<AssistantPage> {
   @override
   void initState() {
     super.initState();
+    scrollController.addListener(_onScroll);
     _loadChat();
+  }
+
+  /// 是否正在加载更早的历史消息（懒加载分页）。
+  static const int _pageSize = 30;
+  int visibleCount = _pageSize;
+
+  void _onScroll() {
+    if (!scrollController.hasClients) return;
+    final ScrollPosition position = scrollController.position;
+    // reverse 列表：向上滑（pixels 增大）到接近顶部时加载更早的消息
+    if (position.pixels >= position.maxScrollExtent - 240 &&
+        visibleCount < messages.length) {
+      setState(() {
+        visibleCount =
+            math.min(messages.length, visibleCount + _pageSize);
+      });
+    }
   }
 
   void _loadChat() {
@@ -152,6 +171,7 @@ class _AssistantPageState extends State<AssistantPage> {
   @override
   void dispose() {
     inputController.dispose();
+    scrollController.removeListener(_onScroll);
     scrollController.dispose();
     super.dispose();
   }
@@ -159,8 +179,9 @@ class _AssistantPageState extends State<AssistantPage> {
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
       if (!scrollController.hasClients) return;
+      // reverse 列表的「底部」（最新消息）是 offset 0
       scrollController.animateTo(
-        scrollController.position.maxScrollExtent,
+        0,
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOut,
       );
@@ -959,15 +980,24 @@ class _AssistantPageState extends State<AssistantPage> {
     if (messages.isEmpty && !busy) {
       return _buildEmptyHint();
     }
+    // 只渲染最近 visibleCount 条，向上滑再懒加载更早的历史
+    final List<_ChatEntry> visible = messages.length <= visibleCount
+        ? messages
+        : messages.sublist(messages.length - visibleCount);
     return ListView.builder(
       controller: scrollController,
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      itemCount: messages.length + (busy ? 1 : 0),
+      // reverse：进入即停在最新消息（底部），向上滑看历史
+      reverse: true,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      itemCount: visible.length + (busy ? 1 : 0),
       itemBuilder: (BuildContext context, int index) {
-        if (index < messages.length) {
-          return _buildBubble(messages[index]);
+        if (busy && index == 0) {
+          // reverse 的 index 0 是最底部：流式回复气泡
+          return _buildStreamingBubble();
         }
-        return _buildStreamingBubble();
+        final int offset = busy ? 1 : 0;
+        final int visibleIndex = visible.length - 1 - (index - offset);
+        return _buildBubble(visible[visibleIndex]);
       },
     );
   }
