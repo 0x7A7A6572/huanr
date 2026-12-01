@@ -537,13 +537,30 @@ class _MarkdownMedia extends StatefulWidget {
 }
 
 class _MarkdownMediaState extends State<_MarkdownMedia> {
+  /// 常见的直链视频文件扩展名。
+  static final RegExp _videoFilePattern =
+      RegExp(r'\.(mp4|m3u8|webm|mov|m4v|mkv|flv|ts)(\?|#|$)', caseSensitive: false);
+
   VideoPlayerController? controller;
   bool loading = true;
   String? error;
+  String? pageLink;
+
+  /// 判断是否是「能直接播放的视频文件」（本地文件或带视频扩展名的链接）。
+  bool _playableAsFile(String uri) {
+    if (MediaStore.isLocal(uri)) return true;
+    return _videoFilePattern.hasMatch(uri);
+  }
 
   @override
   void initState() {
     super.initState();
+    // 网页链接（B站/抖音等视频页）不是视频流，直接给出提示而不是让播放器报错
+    if (widget.kind == 'video' && !_playableAsFile(widget.uri)) {
+      loading = false;
+      pageLink = widget.uri;
+      return;
+    }
     _init();
   }
 
@@ -636,7 +653,46 @@ class _MarkdownMediaState extends State<_MarkdownMedia> {
           color: const Color(0xFFF5F7FA),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: Text(error!, style: const TextStyle(fontSize: 12, color: muted)),
+        child: Row(children: <Widget>[
+          const Icon(Icons.error_outline_rounded, size: 16, color: muted),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(error!,
+                style: const TextStyle(fontSize: 12, color: muted)),
+          ),
+        ]),
+      );
+    }
+    if (pageLink != null) {
+      // 页面链接：卡片内不能播放，提示用户打开原网页
+      return Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F7FA),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFFE3E8F0)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Row(children: <Widget>[
+              Icon(Icons.videocam_rounded, size: 16, color: brand),
+              SizedBox(width: 6),
+              Text('视频网页链接',
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: ink)),
+            ]),
+            const SizedBox(height: 6),
+            SelectableText(pageLink!,
+                maxLines: 2,
+                style: const TextStyle(fontSize: 11, color: muted)),
+            const SizedBox(height: 6),
+            const Text('这是网页而不是视频文件，卡片内无法直接播放；复制链接到对应 App 里打开观看。',
+                style: TextStyle(fontSize: 11, height: 1.4, color: muted)),
+          ],
+        ),
       );
     }
     final VideoPlayerController player = controller!;
