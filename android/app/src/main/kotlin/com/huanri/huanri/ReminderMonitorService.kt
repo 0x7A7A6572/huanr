@@ -343,7 +343,11 @@ class ReminderMonitorService : Service() {
                 clipChildren = false
             }
             val panelWidth = (metrics.widthPixels * 0.86).toInt()
-            // 自定义背板 + 单独抠出的礼盒 / 限时活动 / 立即领取按钮叠加
+            // 容器（不裁剪）：礼盒与角标画在容器里，背板从 overhang 位置开始，
+            // 这样礼盒上半截露在背板之外
+            val overhang = (panelWidth * 0.22f).toInt()
+            val container = FrameLayout(this).apply { clipChildren = false }
+            // 自定义背板（红色渐变圆角）
             val panel = FrameLayout(this).apply {
                 clipChildren = false
                 background = roundedGradientBackground(
@@ -356,8 +360,8 @@ class ReminderMonitorService : Service() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            // 顶部给礼盒留位置（礼盒顶部与右上角角标齐平）
-            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.50f).toInt()))
+            // 背板内顶部给礼盒下半截留位置
+            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.34f).toInt()))
 
             // 中间内容区：随内容拉长，最高 50vh，超出可滚动；最少约 4 行高度
             val contentMinHeight = dp(104)
@@ -442,35 +446,43 @@ class ReminderMonitorService : Service() {
             column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.30f).toInt()))
             panel.addView(column, FrameLayout.LayoutParams(-1, -2))
 
-            // 礼盒：左上角，缩小到与角标同高（几乎不超出背板）
+            // 背板先入容器（下移到 overhang），礼盒与角标叠在背板之上
+            container.addView(panel, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = overhang
+            })
+            container.addView(View(this), FrameLayout.LayoutParams(-1, (panelWidth * 0.06f).toInt()).apply {
+                gravity = Gravity.BOTTOM
+            })
+
+            // 礼盒：骑在背板上沿，上半截露在背板之外
             loadAssetBitmap("element_gift.png")?.let { bitmap ->
-                val giftWidth = (panelWidth * 0.48f).toInt()
+                val giftWidth = (panelWidth * 0.56f).toInt()
                 val giftHeight = (giftWidth.toFloat() * bitmap.height / bitmap.width).toInt()
                 val gift = ImageView(this).apply {
                     setImageBitmap(bitmap)
                     scaleType = ImageView.ScaleType.FIT_XY
                 }
-                panel.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
+                container.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
                     gravity = Gravity.TOP or Gravity.START
-                    leftMargin = -(panelWidth * 0.02f).toInt()
-                    topMargin = -(panelWidth * 0.02f).toInt()
+                    leftMargin = -(panelWidth * 0.03f).toInt()
+                    topMargin = 0
                 })
             }
-            // 限时活动角标：卡在右上角
+            // 限时活动角标：与背板上沿齐平、贴住右上角
             loadAssetBitmap("element_badge.png")?.let { bitmap ->
-                val badgeWidth = (panelWidth * 0.24f).toInt()
+                val badgeWidth = (panelWidth * 0.26f).toInt()
                 val badgeHeight = (badgeWidth.toFloat() * bitmap.height / bitmap.width).toInt()
                 val badge = ImageView(this).apply {
                     setImageBitmap(bitmap)
                     scaleType = ImageView.ScaleType.FIT_XY
                 }
-                panel.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
+                container.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
                     gravity = Gravity.TOP or Gravity.END
                     rightMargin = 0
-                    topMargin = 0
+                    topMargin = overhang
                 })
             }
-            // 立即领取按钮：底部居中
+            // 立即领取按钮：底部居中（回到背板内部）
             loadAssetBitmap("element_button.png")?.let { bitmap ->
                 val buttonWidth = (panelWidth * 0.82f).toInt()
                 val buttonHeight = (buttonWidth.toFloat() * bitmap.height / bitmap.width).toInt()
@@ -488,7 +500,7 @@ class ReminderMonitorService : Service() {
                 })
             }
 
-            overlay.addView(panel, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
+            overlay.addView(container, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
                 .apply { gravity = Gravity.CENTER })
 
             val closeButton = TextView(this).apply {
