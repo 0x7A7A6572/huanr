@@ -1843,6 +1843,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
       case TriggerType.revive:
         return '连续用满 ${mode.intOf('minutes', 60)} 分钟 · '
             '锁定 ${mode.intOf('lockSeconds', 15)} 秒';
+      case TriggerType.danmaku:
+        final String position = '${mode.config['position'] ?? 'bottom'}';
+        final String positionLabel =
+            position == 'top' ? '顶部' : (position == 'full' ? '全屏' : '底部');
+        return '弹幕 · $positionLabel · '
+            '${(mode.config['fontSize'] as num?)?.toInt() ?? 18}sp · '
+            '每 ${mode.intOf('intervalMinutes', 10)} 分钟';
     }
   }
 
@@ -2039,6 +2046,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
       TriggerType.notification || TriggerType.floating =>
         _buildNotificationConfig(type, mode),
       TriggerType.revive => _buildReviveConfig(mode),
+      TriggerType.danmaku => _buildDanmakuConfig(mode),
       _ => _buildBasicModeConfig(type, mode),
     };
     // 「立即测试」放在模式配置里，方便就地验证（绕过延迟与免打扰）
@@ -2063,6 +2071,70 @@ class _RuleFormPageState extends State<RuleFormPage> {
           ]);
     }
     return body;
+  }
+
+  /// 弹幕广告的配置：触发节奏 + 透明度/字号/速度/位置。
+  Widget _buildDanmakuConfig(RuleMode mode) {
+    final int opacity = (mode.config['opacity'] as num?)?.toInt() ?? 80;
+    final int fontSize = (mode.config['fontSize'] as num?)?.toInt() ?? 18;
+    final int speed = (mode.config['speed'] as num?)?.toInt() ?? 2;
+    final String position = '${mode.config['position'] ?? 'bottom'}';
+    Widget label(String text) => Padding(
+          padding: const EdgeInsets.only(top: 12, bottom: 2),
+          child: Text(text, style: const TextStyle(fontSize: 12, color: muted)),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _buildNotificationConfig(TriggerType.danmaku, mode),
+        const Divider(height: 26, color: Color(0xFFE8ECF1)),
+        label('不透明度 $opacity%'),
+        Slider(
+          value: opacity.toDouble(),
+          min: 20,
+          max: 100,
+          divisions: 8,
+          label: '$opacity%',
+          onChanged: (double value) => _updateMode(
+              TriggerType.danmaku, <String, Object?>{'opacity': value.round()}),
+        ),
+        label('字号 $fontSize sp'),
+        Slider(
+          value: fontSize.toDouble(),
+          min: 12,
+          max: 30,
+          divisions: 9,
+          label: '$fontSize sp',
+          onChanged: (double value) => _updateMode(
+              TriggerType.danmaku, <String, Object?>{'fontSize': value.round()}),
+        ),
+        label('弹幕速度'),
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+          for (final MapEntry<String, String> entry
+              in <String, String>{'1': '慢', '2': '中', '3': '快'}.entries)
+            ChoiceChip(
+              label: Text(entry.value),
+              selected: speed == int.tryParse(entry.key),
+              onSelected: (_) => _updateMode(TriggerType.danmaku,
+                  <String, Object?>{'speed': int.tryParse(entry.key)}),
+              visualDensity: VisualDensity.compact,
+            ),
+        ]),
+        label('显示位置'),
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+          for (final MapEntry<String, String> entry
+              in <String, String>{'full': '全屏', 'top': '顶部', 'bottom': '底部'}
+                  .entries)
+            ChoiceChip(
+              label: Text(entry.value),
+              selected: position == entry.key,
+              onSelected: (_) => _updateMode(TriggerType.danmaku,
+                  <String, Object?>{'position': entry.key}),
+              visualDensity: VisualDensity.compact,
+            ),
+        ]),
+      ],
+    );
   }
 
   Widget _buildBasicModeConfig(TriggerType type, RuleMode mode) {

@@ -76,6 +76,14 @@ class ReminderMonitorService : Service() {
     private var redPacketTuckTask: Runnable? = null
     private var redPacketWebView: WebView? = null
     private var badge99Bitmap: android.graphics.Bitmap? = null
+    // 弹幕广告状态
+    private var danmakuView: View? = null
+    private var danmakuSessionPackage = ""
+    private val danmakuCount = mutableMapOf<String, Int>()
+    private val lastDanmakuAt = mutableMapOf<String, Long>()
+    private val danmakuSessionStart = mutableMapOf<String, Long>()
+    private val danmakuSessionDelay = mutableMapOf<String, Long>()
+    private val danmakuRemoveTask = Runnable { removeDanmaku() }
     private var adNotificationId = 20_000
     private var redPacketAnimator: android.animation.ObjectAnimator? = null
     private var redPacketBreatheY: android.animation.ObjectAnimator? = null
@@ -276,6 +284,7 @@ class ReminderMonitorService : Service() {
                 handleReviveRules(foregroundPackage, now)
                 handleNotificationRules(foregroundPackage, now)
                 handleFloatingRules(foregroundPackage, now)
+                handleDanmakuRules(foregroundPackage, now)
             }
             return
         }
@@ -304,6 +313,7 @@ class ReminderMonitorService : Service() {
             handleReviveRules(foregroundPackage, now)
             handleNotificationRules(foregroundPackage, now)
             handleFloatingRules(foregroundPackage, now)
+            handleDanmakuRules(foregroundPackage, now)
         }
     }
 
@@ -1037,6 +1047,152 @@ class ReminderMonitorService : Service() {
     }
 
     /** 松手后吸附到最近的左右边缘（防越界，带平移动画）。 */
+    /** 弹幕广告：目标 App 内按配置飘过几条知识弹幕。 */
+    private fun handleDanmakuRules(packageName: String, now: Long) {
+        if (packageName.isBlank()) return
+        if (!Settings.canDrawOverlays(this)) return
+        if (danmakuView != null) return
+        if (packageName != danmakuSessionPackage) {
+            danmakuSessionPackage = packageName
+            danmakuSessionStart.clear()
+            danmakuSessionDelay.clear()
+        }
+        val rules = readRules().filter {
+            rulePackages(it).contains(packageName) && ruleHasTrigger(it, "danmaku")
+        }
+        for (rule in rules) {
+            val ruleId = rule.optInt("id").toString()
+            val dailyLimit = modeConfig(rule, "danmaku", "dailyLimit", "dailyLimit", 12)
+            val sent = danmakuCount[ruleId] ?: 0
+            if (sent >= dailyLimit) continue
+            val sessionStart = danmakuSessionStart.getOrPut(ruleId) { now }
+            val delayMs = danmakuSessionDelay.getOrPut(ruleId) {
+                val minSeconds =
+                    modeConfig(rule, "danmaku", "delayMinSeconds", "delayMinSeconds", 30)
+                        .coerceAtLeast(10)
+                val maxSeconds =
+                    modeConfig(rule, "danmaku", "delayMaxSeconds", "delayMaxSeconds", 120)
+                        .coerceAtLeast(minSeconds)
+                (minSeconds + Random().nextInt(maxSeconds - minSeconds + 1)) * 1000L
+            }
+            val firstDueAt = sessionStart + delayMs
+            val intervalMinutes =
+                modeConfig(rule, "danmaku", "intervalMinutes", "openCooldownSeconds", 10)
+                    .coerceAtLeast(3)
+            val intervalMs = (intervalMinutes * 60_000L *
+                (0.7 + Random().nextDouble() * 0.6)).toLong()
+            val last = lastDanmakuAt[ruleId] ?: 0L
+            val dueAt = if (last == 0L) firstDueAt else maxOf(firstDueAt, last + intervalMs)
+            if (now < dueAt) continue
+            if (showDanmaku(rule)) {
+                lastDanmakuAt[ruleId] = now
+                danmakuCount[ruleId] = sent + 1
+            }
+            return
+        }
+    }
+
+    /** 渲染一批知识弹幕（从右向左滚动，指定时长后自动消失）。 */
+    private fun showDanmaku(rule: JSONObject): Boolean {
+        if (danmakuView != null) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        if (isQuietHours(System.currentTimeMillis())) return false
+        return try {
+            val metrics = resources.displayMetrics
+            val opacity =
+                (modeConfig(rule, "danmaku", "opacity", "opacity", 80).coerceIn(20, 100)) / 100f
+            val fontSize =
+                modeConfig(rule, "danmaku", "fontSize", "fontSize", 18).coerceIn(12, 30)
+            val speed = modeConfig(rule, "danmaku", "speed", "speed", 2)
+            val position =
+                modeConfigString(rule, "danmaku", "position", "position", "bottom")
+            val durationMs = when (speed) {
+                1 -> 14000L
+                3 -> 6000L
+                else -> 9000L
+            }
+            val cards = readCards().shuffled().take(6)
+            if (cards.isEmpty()) return false
+            val laneHeight = dp(fontSize + 14)
+            val trackHeight: Int
+            val trackTop: Int
+            when (position) {
+                "top" -> {
+                    trackHeight = laneHeight * 3
+                    trackTop = dp(64)
+                }
+                "full" -> {
+                    trackTop = dp(80)
+                    trackHeight = (metrics.heightPixels - dp(280)).coerceAtLeast(laneHeight * 6)
+                }
+                else -> {
+                    trackHeight = laneHeight * 3
+                    trackTop = (metrics.heightPixels - trackHeight - dp(170))
+                        .coerceAtLeast(dp(80))
+                }
+            }
+            val container = FrameLayout(this).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                clipChildren = false
+            }
+            val laneCount = (trackHeight / laneHeight).coerceAtLeast(1)
+            for ((index, card) in cards.withIndex()) {
+                val front = plainPreview(card.optString("front"), 32)
+                if (front.isBlank()) continue
+                val item = TextView(this).apply {
+                    text = front
+                    textSize = fontSize.toFloat()
+                    setTextColor(0xFFFFFFFF.toInt())
+                    alpha = opacity
+                    setPadding(dp(14), dp(4), dp(14), dp(4))
+                    background = roundedBackground(0x7A000000, dp(fontSize).toFloat())
+                    setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
+                }
+                val lane = index % laneCount
+                container.addView(item, FrameLayout.LayoutParams(-2, -2).apply {
+                    leftMargin = metrics.widthPixels
+                    topMargin = lane * laneHeight
+                })
+                item.post {
+                    val distance = metrics.widthPixels + item.width + dp(120)
+                    ObjectAnimator.ofFloat(item, View.TRANSLATION_X, 0f, -distance.toFloat()).apply {
+                        duration = durationMs + index * 900L
+                        startDelay = index * 700L
+                        start()
+                    }
+                }
+            }
+            val params = WindowManager.LayoutParams(
+                metrics.widthPixels,
+                trackHeight,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = trackTop
+            }
+            windowManager.addView(container, params)
+            danmakuView = container
+            handler.postDelayed(danmakuRemoveTask, durationMs + 8000L)
+            true
+        } catch (error: Exception) {
+            false
+        }
+    }
+
+    private fun removeDanmaku() {
+        handler.removeCallbacks(danmakuRemoveTask)
+        val view = danmakuView ?: return
+        danmakuView = null
+        if (view.isAttachedToWindow) {
+            runCatching { windowManager.removeView(view) }
+        }
+    }
+
     private fun snapRedPacketToEdge(view: View, params: WindowManager.LayoutParams) {
         val metrics = resources.displayMetrics
         val size = redPacketCircleSize.coerceAtLeast(dp(48))
@@ -1359,6 +1515,20 @@ class ReminderMonitorService : Service() {
         val fromMode = mode?.optJSONObject("config")?.optInt(key, Int.MIN_VALUE)
         if (fromMode != null && fromMode != Int.MIN_VALUE) return fromMode
         return rule.optInt(legacyKey, fallback)
+    }
+
+    /** 读取某触发模式的字符串配置项。 */
+    private fun modeConfigString(
+        rule: JSONObject,
+        trigger: String,
+        key: String,
+        legacyKey: String,
+        fallback: String,
+    ): String {
+        val mode = ruleModes(rule).firstOrNull { it.optString("type") == trigger }
+        val fromMode = mode?.optJSONObject("config")?.optString(key).orEmpty()
+        if (fromMode.isNotBlank()) return fromMode
+        return rule.optString(legacyKey, fallback)
     }
 
     /** 规则的卡片集列表；兼容旧单值 collectionNames 缺省。 */
@@ -2133,6 +2303,10 @@ class ReminderMonitorService : Service() {
                 )
             }
             "afterMinutes" -> showMidroll(rule)
+            "danmaku" -> {
+                removeDanmaku()
+                showDanmaku(rule)
+            }
             else -> Unit
         }
     }

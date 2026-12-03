@@ -18,6 +18,9 @@ enum TriggerType {
 
   /// 看广告复活（占位）：用太久就锁定，学够一定的量才能继续用
   revive,
+
+  /// 弹幕广告：目标 App 内飘过一条条知识弹幕
+  danmaku,
 }
 
 extension TriggerTypeMeta on TriggerType {
@@ -27,13 +30,16 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.notification => '通知栏广告',
         TriggerType.floating => '悬浮广告',
         TriggerType.revive => '看广告复活',
+        TriggerType.danmaku => '弹幕广告',
       };
 
   String get description => switch (this) {
         TriggerType.onOpen => '一进目标 App，就像被开屏广告拦住',
         TriggerType.afterMinutes => '用了一阵子，插播一条广告',
         TriggerType.notification => '发一条勾人的通知，点击打开资料',
-        TriggerType.floating => '目标 App 内随机飘出悬浮红包，点击打开资料',        TriggerType.revive => '用太久就锁定，学够一定量才能继续用',
+        TriggerType.floating => '目标 App 内随机飘出悬浮红包，点击打开资料',
+        TriggerType.revive => '用太久就锁定，学够一定量才能继续用',
+        TriggerType.danmaku => '像弹幕一样从屏幕飘过一条条知识',
       };
 
   IconData get icon => switch (this) {
@@ -42,6 +48,7 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.notification => Icons.notifications_active_outlined,
         TriggerType.floating => Icons.redeem_rounded,
         TriggerType.revive => Icons.lock_clock_rounded,
+        TriggerType.danmaku => Icons.subtitles_rounded,
       };
 
   /// 是否已实现；false 时在界面上展示为「开发中」占位。
@@ -50,7 +57,8 @@ extension TriggerTypeMeta on TriggerType {
         TriggerType.afterMinutes ||
         TriggerType.notification ||
         TriggerType.floating ||
-        TriggerType.revive =>
+        TriggerType.revive ||
+        TriggerType.danmaku =>
           true,
       };
 
@@ -83,6 +91,16 @@ extension TriggerTypeMeta on TriggerType {
             'lockSeconds': 15,
             'cooldownSeconds': 1800,
             'usageStyle': 'continuous',
+          },
+        TriggerType.danmaku => <String, Object?>{
+            'delayMinSeconds': 30,
+            'delayMaxSeconds': 120,
+            'intervalMinutes': 10,
+            'dailyLimit': 12,
+            'opacity': 80,
+            'fontSize': 18,
+            'speed': 2,
+            'position': 'bottom',
           },
       };
 }
