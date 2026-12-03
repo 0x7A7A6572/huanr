@@ -1114,18 +1114,9 @@ class ReminderMonitorService : Service() {
 
     /** 渲染一批知识弹幕（从右向左滚动，指定时长后自动消失）。 */
     private fun showDanmaku(rule: JSONObject): Boolean {
-        if (danmakuView != null) {
-            Toast.makeText(this, "弹幕已在显示中", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "弹幕失败：没有悬浮窗权限", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        if (isQuietHours(System.currentTimeMillis())) {
-            Toast.makeText(this, "弹幕失败：当前处于免打扰时段", Toast.LENGTH_SHORT).show()
-            return false
-        }
+        if (danmakuView != null) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        if (isQuietHours(System.currentTimeMillis())) return false
         return try {
             val metrics = resources.displayMetrics
             val opacity =
@@ -1142,10 +1133,7 @@ class ReminderMonitorService : Service() {
             }
             val cards = readCards().shuffled()
                 .take(modeConfig(rule, "danmaku", "count", "count", 1).coerceIn(1, 6))
-            if (cards.isEmpty()) {
-                Toast.makeText(this, "弹幕失败：资料库是空的", Toast.LENGTH_SHORT).show()
-                return false
-            }
+            if (cards.isEmpty()) return false
             android.util.Log.d(
                 "Huanri",
                 "showDanmaku cards=${cards.size} opacity=$opacity fontSize=$fontSize " +
@@ -1220,10 +1208,7 @@ class ReminderMonitorService : Service() {
                 }
                 handler.postDelayed(stepper, 0L)
             }
-            if (added == 0) {
-                Toast.makeText(this, "弹幕失败：卡片内容为空", Toast.LENGTH_LONG).show()
-                return false
-            }
+            if (added == 0) return false
             val params = WindowManager.LayoutParams(
                 metrics.widthPixels,
                 trackHeight,
@@ -1243,7 +1228,6 @@ class ReminderMonitorService : Service() {
             true
         } catch (error: Exception) {
             android.util.Log.e("Huanri", "showDanmaku failed", error)
-            Toast.makeText(this, "弹幕失败：${error.message}", Toast.LENGTH_LONG).show()
             false
         }
     }
