@@ -1875,12 +1875,17 @@ class _RuleFormPageState extends State<RuleFormPage> {
               .toList(growable: false);
           final RuleMode? mode = matched.isEmpty ? null : matched.first;
           return SafeArea(
-            child: Padding(
-              padding: EdgeInsets.only(
-                  bottom: MediaQuery.of(context).viewInsets.bottom),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
-                child: Column(
+            child: ConstrainedBox(
+              // 限制配置弹层最大高度，超出的内容在内部滚动
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(context).size.height * 0.82,
+              ),
+              child: Padding(
+                padding: EdgeInsets.only(
+                    bottom: MediaQuery.of(context).viewInsets.bottom),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -1946,7 +1951,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 ),
               ),
             ),
-          );
+          ),
+        );
         },
       ),
     );

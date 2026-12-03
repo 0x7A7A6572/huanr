@@ -1173,8 +1173,8 @@ class ReminderMonitorService : Service() {
             val laneCount = (trackHeight / laneHeight).coerceAtLeast(1)
             var added = 0
             for ((index, card) in cards.withIndex()) {
-                val front = plainPreview(card.optString("front"), 24)
-                val back = plainPreview(card.optString("back"), 40)
+                val front = plainPreview(card.optString("front"), 80)
+                val back = plainPreview(card.optString("back"), 120)
                 val text = listOf(front, back)
                     .filter { it.isNotBlank() }
                     .joinToString("  ·  ")
@@ -1186,7 +1186,6 @@ class ReminderMonitorService : Service() {
                     alpha = opacity
                     isSingleLine = true
                     maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(dp(14), dp(4), dp(14), dp(4))
                     background = roundedBackground(0x7A000000, dp(fontSize).toFloat())
                     setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
@@ -1905,14 +1904,6 @@ class ReminderMonitorService : Service() {
             }
             topBar.addView(skipButton)
             if (skipSeconds > 0) startSplashCountdown(skipButton, skipSeconds)
-            // 上滑关闭提示
-            container.addView(TextView(this).apply {
-                text = "↑ 上滑关闭"
-                textSize = 11f
-                gravity = Gravity.CENTER
-                setTextColor(0x99000000.toInt())
-                setPadding(0, dp(8), 0, dp(4))
-            }, LinearLayout.LayoutParams(-1, -2))
         } else {
             topBar.addView(TextView(this).apply {
                 text = typeLabel
@@ -2101,8 +2092,15 @@ class ReminderMonitorService : Service() {
             })
         }
         reminderCard = card
-        // 开屏广告支持上滑关闭
+        // 开屏广告：底部轻提示「上滑关闭」，并支持上滑关闭
         if (adStyle == "splash") {
+            container.addView(TextView(this).apply {
+                text = "↑ 上滑关闭"
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTextColor(0x99000000.toInt())
+                setPadding(0, dp(6), 0, dp(12))
+            }, LinearLayout.LayoutParams(-1, -2))
             val wrapper = SwipeDismissLayout(this).apply {
                 onSwipeUp = { closeReminder() }
                 addView(container, FrameLayout.LayoutParams(-1, -1))
