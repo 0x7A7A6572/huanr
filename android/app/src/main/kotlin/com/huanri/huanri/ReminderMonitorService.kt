@@ -27,6 +27,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -73,6 +74,8 @@ class ReminderMonitorService : Service() {
     private var redPacketCardWidth = 0
     private var redPacketExpanded = false
     private var redPacketTuckTask: Runnable? = null
+    private var redPacketWebView: WebView? = null
+    private var badge99Bitmap: android.graphics.Bitmap? = null
     private var adNotificationId = 20_000
     private var redPacketAnimator: android.animation.ObjectAnimator? = null
     private var redPacketBreatheY: android.animation.ObjectAnimator? = null
@@ -852,14 +855,20 @@ class ReminderMonitorService : Service() {
         val bitmap = loadRedPacketBitmap() ?: return false
         return try {
             val metrics = resources.displayMetrics
-            val circleSize = dp(72)
-            val packetSize = dp(58)
-            // 收起态：半透明白色圆底 + 红包图片
+            val circleSize = dp(56)
+            val packetSize = dp(42)
+            // 收起态：半透明白色圆底 + 图片（红包图或消息 99+ 图，随机）
+            val useBadge = kotlin.random.Random.nextBoolean()
+            val face = if (useBadge) {
+                loadBadge99Bitmap() ?: bitmap
+            } else {
+                bitmap
+            }
             val circle = FrameLayout(this).apply {
                 background = roundedBackground(0xD9FFFFFF.toInt(), circleSize / 2f)
                 addView(
                     ImageView(this@ReminderMonitorService).apply {
-                        setImageBitmap(bitmap)
+                        setImageBitmap(face)
                         scaleType = ImageView.ScaleType.FIT_CENTER
                     },
                     FrameLayout.LayoutParams(packetSize, packetSize, Gravity.CENTER),
@@ -872,13 +881,7 @@ class ReminderMonitorService : Service() {
             val content = if (card == null) {
                 "暂无学习资料，去资料库添加一条吧"
             } else {
-                val front = card.optString("front")
-                val back = card.optString("back").trim()
-                if (card.optString("type") == "flip" && back.isNotEmpty()) {
-                    "$front\n\n---\n\n$back"
-                } else {
-                    front
-                }
+                redPacketCardContent(card)
             }
             val web = WebView(this).apply {
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -891,13 +894,9 @@ class ReminderMonitorService : Service() {
                 isVerticalScrollBarEnabled = false
                 overScrollMode = View.OVER_SCROLL_NEVER
             }
-            val html = loadCardTemplate()
-                .replace("__FONT_SIZE__", "15")
-                .replace("__ALIGN_CLASS__", "start")
-                .replace("__ALIGN__", "start")
-                .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(content)))
-                .replace("__HINT__", JSONObject.quote(""))
+            val html = redPacketCardHtml(content)
             web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            redPacketWebView = web
             val header = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(14), dp(10), dp(10), dp(2))
@@ -910,20 +909,31 @@ class ReminderMonitorService : Service() {
                 setPadding(dp(10), dp(3), dp(10), dp(3))
             })
             header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-            header.addView(TextView(this).apply {
-                text = "收起 ⌃"
-                textSize = 12f
-                setTextColor(0xFF8A9B99.toInt())
-                setPadding(dp(8), dp(6), dp(6), dp(6))
-                setOnClickListener { collapseRedPacket() }
-            })
-            header.addView(TextView(this).apply {
-                text = "✕"
-                textSize = 13f
-                setTextColor(0xFF8A9B99.toInt())
-                setPadding(dp(6), dp(6), dp(4), dp(6))
-                setOnClickListener { removeRedPacket() }
-            })
+            fun iconButton(res: Int, onClick: () -> Unit): ImageButton {
+                return ImageButton(this).apply {
+                    setImageResource(res)
+                    background = null
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setColorFilter(0xFF8A9B99.toInt())
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    setOnClickListener { onClick() }
+                }
+            }
+            // 随机一条
+            header.addView(
+                iconButton(android.R.drawable.ic_menu_rotate) { refreshRedPacketCard() },
+                LinearLayout.LayoutParams(dp(32), dp(32)),
+            )
+            // 收起
+            header.addView(
+                iconButton(android.R.drawable.arrow_down_float) { collapseRedPacket() },
+                LinearLayout.LayoutParams(dp(32), dp(32)),
+            )
+            // 关闭
+            header.addView(
+                iconButton(android.R.drawable.ic_menu_close_clear_cancel) { removeRedPacket() },
+                LinearLayout.LayoutParams(dp(32), dp(32)),
+            )
             val cardView = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = roundedBackground(0xFFFFFFFF.toInt(), dp(18).toFloat())
@@ -1029,13 +1039,14 @@ class ReminderMonitorService : Service() {
     /** 松手后吸附到最近的左右边缘（防越界，带平移动画）。 */
     private fun snapRedPacketToEdge(view: View, params: WindowManager.LayoutParams) {
         val metrics = resources.displayMetrics
-        val viewWidth = view.width
-        val targetX = if (params.x + viewWidth / 2 < metrics.widthPixels / 2) {
-            dp(4)
+        val size = redPacketCircleSize.coerceAtLeast(dp(48))
+        // 收起形态统一「一半露在屏幕外」：左边缘 -size/2，右边缘 width-size/2
+        val targetX = if (params.x + size / 2 < metrics.widthPixels / 2) {
+            -size / 2
         } else {
-            metrics.widthPixels - viewWidth - dp(4)
+            metrics.widthPixels - size / 2
         }
-        params.y = params.y.coerceIn(dp(40), metrics.heightPixels - view.height - dp(120))
+        params.y = params.y.coerceIn(dp(40), metrics.heightPixels - size - dp(120))
         redPacketDragAnimator?.cancel()
         redPacketDragAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
             duration = 180
@@ -1045,6 +1056,43 @@ class ReminderMonitorService : Service() {
             }
             start()
         }
+        view.animate().alpha(0.72f).setDuration(180).start()
+    }
+
+    /** 悬浮知识卡展示的正文：记忆卡 = 正面 + 分隔 + 答案。 */
+    private fun redPacketCardContent(card: JSONObject): String {
+        val front = card.optString("front")
+        val back = card.optString("back").trim()
+        return if (card.optString("type") == "flip" && back.isNotEmpty()) {
+            "$front\n\n---\n\n$back"
+        } else {
+            front
+        }
+    }
+
+    /** 悬浮知识卡的 HTML（浅色卡片模板）。 */
+    private fun redPacketCardHtml(content: String): String = loadCardTemplate()
+        .replace("__FONT_SIZE__", "15")
+        .replace("__ALIGN_CLASS__", "start")
+        .replace("__ALIGN__", "start")
+        .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(content)))
+        .replace("__ANSWER__", JSONObject.quote(""))
+        .replace("__HINT__", JSONObject.quote(""))
+
+    /** 「随机一条」：换一张资料重新渲染知识卡。 */
+    private fun refreshRedPacketCard() {
+        val web = redPacketWebView ?: return
+        val ruleId = redPacketRuleId
+        val rule = readRules().firstOrNull { it.optInt("id").toString() == ruleId }
+        val card = (if (rule != null) chooseCard(rule) else readCards().randomOrNull())
+            ?: return
+        web.loadDataWithBaseURL(
+            null,
+            redPacketCardHtml(redPacketCardContent(card)),
+            "text/html",
+            "UTF-8",
+            null,
+        )
     }
 
     /** 5 秒没被理会：自动缩到屏幕外并变半透明。 */
@@ -1134,13 +1182,26 @@ class ReminderMonitorService : Service() {
         }.getOrNull()
     }
 
-    private fun loadRedPacketBitmap(): android.graphics.Bitmap? {        redPacketBitmap?.let { return it }
+    private fun loadRedPacketBitmap(): android.graphics.Bitmap? {
+        redPacketBitmap?.let { return it }
         val bitmap = runCatching {
             assets.open("red_packet.png").use {
                 android.graphics.BitmapFactory.decodeStream(it)
             }
         }.getOrNull() ?: return null
         redPacketBitmap = bitmap
+        return bitmap
+    }
+
+    /** 悬浮载体的另一种外观：消息 99+ 图片（随机展示，不可配置）。 */
+    private fun loadBadge99Bitmap(): android.graphics.Bitmap? {
+        badge99Bitmap?.let { return it }
+        val bitmap = runCatching {
+            assets.open("badge_99.png").use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }
+        }.getOrNull() ?: return null
+        badge99Bitmap = bitmap
         return bitmap
     }
 
@@ -1719,16 +1780,19 @@ class ReminderMonitorService : Service() {
             filled = true,
             accent = accent,
         )
-        actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(52), 1f))
-        val skip = actionButton("跳过", filled = false)
-        skip.setOnClickListener { closeReminder() }
-        val skipParams = LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
-        // 「看广告复活」锁定模式不给跳过；开屏广告用右上角「跳过 | N」代替底部跳过；
-        // 直显模式只保留一个关闭按钮，不要营销/引导元素
-        if (lockSeconds <= 0 && adStyle != "splash" && !directContent) {
-            actionArea.addView(skip, skipParams)
+        // 开屏广告底部不放按钮：跳过在右上角，内容本身即可揭晓
+        if (adStyle != "splash") {
+            actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(52), 1f))
+            val skip = actionButton("跳过", filled = false)
+            skip.setOnClickListener { closeReminder() }
+            val skipParams =
+                LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
+            // 「看广告复活」锁定模式不给跳过；直显模式只保留一个关闭按钮
+            if (lockSeconds <= 0 && !directContent) {
+                actionArea.addView(skip, skipParams)
+            }
+            container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
         }
-        container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
 
         if (lockSeconds > 0) {
             // 右上角不太明显的关闭按钮（应急出口）
