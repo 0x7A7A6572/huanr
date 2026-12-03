@@ -66,6 +66,12 @@ class ReminderMonitorService : Service() {
     private var redPacketPackage = ""
     private var redPacketRuleId: String? = null
     private var redPacketDragAnimator: ValueAnimator? = null
+    private var redPacketCardView: View? = null
+    private var redPacketCircleView: View? = null
+    private var redPacketParams: WindowManager.LayoutParams? = null
+    private var redPacketCircleSize = 0
+    private var redPacketCardWidth = 0
+    private var redPacketExpanded = false
     private var adNotificationId = 20_000
     private var redPacketAnimator: android.animation.ObjectAnimator? = null
     private var redPacketBreatheY: android.animation.ObjectAnimator? = null
@@ -346,7 +352,8 @@ class ReminderMonitorService : Service() {
                 // 礼盒要顶出面板，不能被 overlay 裁剪
                 clipChildren = false
             }
-            val panelWidth = (metrics.widthPixels * 0.86).toInt()
+            val panelWidth = (minOf(metrics.widthPixels, metrics.heightPixels) *
+                (if (metrics.widthPixels > metrics.heightPixels) 0.62f else 0.86f)).toInt()
             // 容器（不裁剪）：礼盒与角标画在容器里，背板从 overhang 位置开始，
             // 这样礼盒上半截露在背板之外
             val overhang = (panelWidth * 0.22f).toInt()
@@ -372,7 +379,11 @@ class ReminderMonitorService : Service() {
             val contentArea = FrameLayout(this).apply {
                 minimumHeight = contentMinHeight
             }
-            val maxContentHeight = (metrics.heightPixels * 0.5).toInt()
+            // 内容最高高度：同时受屏高一半与「面板其他部分占位后剩余空间」限制，
+            // 横屏时面板变窄、剩余空间更小，避免整体超出屏幕
+            val reservedHeight = (panelWidth * 0.86f).toInt() + dp(60)
+            val maxContentHeight = (metrics.heightPixels - reservedHeight)
+                .coerceIn(contentMinHeight, (metrics.heightPixels * 0.5).toInt())
             if (contentCard == null) {
                 val scroll = ScrollView(this).apply {
                     isVerticalScrollBarEnabled = false
@@ -414,13 +425,13 @@ class ReminderMonitorService : Service() {
                     isHorizontalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_NEVER
                 }
-                // 翻转卡把答案和题目一起展示，避免内容显得太短
+                // 翻转卡把答案和题目一起展示，避免内容显得太短（不加「答案」标题，避免噪音）
                 val frontText = contentCard.optString("front")
                 val backText = contentCard.optString("back")
                 val markdown = if (contentCard.optString("type") == "flip" &&
                     backText.isNotBlank()
                 ) {
-                    "$frontText\n\n---\n\n**答案**\n\n$backText"
+                    "$frontText\n\n---\n\n$backText"
                 } else {
                     frontText
                 }
@@ -820,62 +831,119 @@ class ReminderMonitorService : Service() {
     }
 
     /**
-     * 在目标 App 内随机位置飘出一个红包：呼吸缩放 + 文案气泡（3 秒后收起）。
-     * 不点击不会消失；点击后展示资料并 toast「是学习大礼包哦~」。
+     * 在目标 App 内飘出悬浮知识气泡：
+     * 收起态是半透明圆形红包（一半露在屏幕外），点击展开成圆角知识卡直接显示资料，
+     * 再点收起。不点击不会消失。
      */
     private fun showRedPacket(ruleId: String, bubbleOverride: String? = null): Boolean {
         if (redPacketView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         val bitmap = loadRedPacketBitmap() ?: return false
         return try {
-            val packetSize = dp(64)
             val metrics = resources.displayMetrics
-            val image = ImageView(this).apply {
-                setImageBitmap(bitmap)
-                scaleType = ImageView.ScaleType.FIT_CENTER
+            val circleSize = dp(72)
+            val packetSize = dp(58)
+            // 收起态：半透明白色圆底 + 红包图片
+            val circle = FrameLayout(this).apply {
+                background = roundedBackground(0xD9FFFFFF.toInt(), circleSize / 2f)
+                addView(
+                    ImageView(this@ReminderMonitorService).apply {
+                        setImageBitmap(bitmap)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                    },
+                    FrameLayout.LayoutParams(packetSize, packetSize, Gravity.CENTER),
+                )
             }
-            val bubble = TextView(this).apply {
-                text = bubbleOverride?.takeIf { it.isNotBlank() } ?: RED_PACKET_BUBBLE_TEXT
-                textSize = 12f
-                setTextColor(0xFFFFFFFF.toInt())
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = roundedBackground(0xFFE8453C.toInt(), dp(14).toFloat())
-                alpha = 0f
+            // 展开态：圆角知识卡（标题行 + 资料内容）
+            val cardWidth = (metrics.widthPixels * 0.82f).toInt().coerceAtMost(dp(430))
+            val rule = readRules().firstOrNull { it.optInt("id").toString() == ruleId }
+            val card = if (rule != null) chooseCard(rule) else readCards().randomOrNull()
+            val content = if (card == null) {
+                "暂无学习资料，去资料库添加一条吧"
+            } else {
+                val front = card.optString("front")
+                val back = card.optString("back").trim()
+                if (card.optString("type") == "flip" && back.isNotEmpty()) {
+                    "$front\n\n---\n\n$back"
+                } else {
+                    front
+                }
             }
-            // 图片在左、文案在右（对齐极速版样式）
-            val container = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
+            val web = WebView(this).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                isVerticalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+            }
+            val html = loadCardTemplate()
+                .replace("__FONT_SIZE__", "15")
+                .replace("__ALIGN_CLASS__", "start")
+                .replace("__ALIGN__", "start")
+                .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(content)))
+                .replace("__HINT__", JSONObject.quote(""))
+            web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            val header = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                addView(image, LinearLayout.LayoutParams(packetSize, packetSize))
-                addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
-                    leftMargin = dp(6)
-                    gravity = Gravity.CENTER_VERTICAL
-                })
+                setPadding(dp(14), dp(10), dp(10), dp(2))
+            }
+            header.addView(TextView(this).apply {
+                text = "知识卡"
+                textSize = 12f
+                setTextColor(0xFF34877F.toInt())
+                background = roundedBackground(0xFFDFF3F0.toInt(), dp(10).toFloat())
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+            })
+            header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            header.addView(TextView(this).apply {
+                text = "收起 ⌃"
+                textSize = 12f
+                setTextColor(0xFF8A9B99.toInt())
+                setPadding(dp(8), dp(6), dp(4), dp(6))
+                setOnClickListener { collapseRedPacket() }
+            })
+            val cardView = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBackground(0xFFFFFFFF.toInt(), dp(18).toFloat())
+                elevation = dp(10).toFloat()
+                addView(header, LinearLayout.LayoutParams(-1, -2))
+                addView(web, LinearLayout.LayoutParams(-1, dp(230)))
+            }
+            val container = FrameLayout(this).apply {
+                addView(circle, FrameLayout.LayoutParams(circleSize, circleSize))
+                addView(cardView, FrameLayout.LayoutParams(cardWidth, -2))
+                cardView.visibility = View.GONE
             }
             val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WindowManager.LayoutParams.TYPE_PHONE
-                },
+                circleSize,
+                circleSize,
+                overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                // 跟极速版一样：固定在左上角、左贴边留 18dp
-                x = dp(18)
+                // 收起时一半露在屏幕外
+                x = -circleSize / 2
                 y = dp(150)
             }
             windowManager.addView(container, params)
+            container.alpha = 0.72f
             redPacketView = container
+            redPacketCardView = cardView
+            redPacketCircleView = circle
+            redPacketParams = params
+            redPacketCircleSize = circleSize
+            redPacketCardWidth = cardWidth
+            redPacketExpanded = false
             redPacketPackage = foregroundPackage
             redPacketRuleId = ruleId
-            // 拖拽换位置 + 松手吸附到左右边缘；轻点则打开资料
+            // 收起态：拖拽换位置 + 轻点展开知识卡
             val dragSlop = dp(8)
             var startX = 0
             var startY = 0
@@ -883,6 +951,7 @@ class ReminderMonitorService : Service() {
             var downRawY = 0f
             var dragging = false
             container.setOnTouchListener { _, event ->
+                if (redPacketExpanded) return@setOnTouchListener false
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downRawX = event.rawX
@@ -911,7 +980,7 @@ class ReminderMonitorService : Service() {
                         if (dragging) {
                             snapRedPacketToEdge(container, params)
                         } else {
-                            onRedPacketTapped()
+                            expandRedPacket()
                         }
                         true
                     }
@@ -919,25 +988,18 @@ class ReminderMonitorService : Service() {
                     else -> false
                 }
             }
-            // 呼吸效果：缩放来回循环，吸引注意力
-            redPacketAnimator = ObjectAnimator.ofFloat(image, View.SCALE_X, 1f, 0.88f, 1f).apply {
+            // 呼吸效果：圆形红包缩放来回循环，吸引注意力
+            redPacketAnimator = ObjectAnimator.ofFloat(circle, View.SCALE_X, 1f, 0.9f, 1f).apply {
                 duration = 1100
                 repeatCount = ObjectAnimator.INFINITE
             }
-            val breatheY = ObjectAnimator.ofFloat(image, View.SCALE_Y, 1f, 0.88f, 1f).apply {
+            val breatheY = ObjectAnimator.ofFloat(circle, View.SCALE_Y, 1f, 0.9f, 1f).apply {
                 duration = 1100
                 repeatCount = ObjectAnimator.INFINITE
             }
             redPacketBreatheY = breatheY
             redPacketAnimator?.start()
             breatheY.start()
-            // 文案气泡：弹出 → 停留 3 秒 → 收起
-            bubble.animate().alpha(1f).setDuration(220).start()
-            handler.postDelayed({
-                if (redPacketView === container) {
-                    bubble.animate().alpha(0f).setDuration(300).start()
-                }
-            }, 3_200L)
             true
         } catch (error: Exception) {
             false
@@ -965,23 +1027,44 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    /** 轻点红包：打开资料并弹「是学习大礼包哦~」。 */
-    private fun onRedPacketTapped() {
-        val clickedRuleId = redPacketRuleId
-        removeRedPacket()
-        showAdCard(clickedRuleId?.toIntOrNull() ?: -1)
-        handler.postDelayed({
-            Toast.makeText(
-                this,
-                "是学习大礼包哦~",
-                Toast.LENGTH_SHORT,
-            ).show()
-        }, 600L)
-        // 只有点击过才计入间隔与每日次数；不点击就一直在
-        if (clickedRuleId != null) {
-            lastRedPacketAt[clickedRuleId] = System.currentTimeMillis()
-            redPacketCount[clickedRuleId] = (redPacketCount[clickedRuleId] ?: 0) + 1
+    /** 展开：圆形红包收起，显示圆角知识卡（直接展示资料）。 */
+    private fun expandRedPacket() {
+        val view = redPacketView ?: return
+        val circle = redPacketCircleView ?: return
+        val cardView = redPacketCardView ?: return
+        val params = redPacketParams ?: return
+        redPacketExpanded = true
+        circle.visibility = View.GONE
+        cardView.visibility = View.VISIBLE
+        view.alpha = 1f
+        val metrics = resources.displayMetrics
+        params.width = redPacketCardWidth
+        params.height = WindowManager.LayoutParams.WRAP_CONTENT
+        params.x = dp(16).coerceAtMost(metrics.widthPixels - redPacketCardWidth - dp(16))
+        params.y = params.y.coerceIn(dp(60), (metrics.heightPixels - dp(320)).coerceAtLeast(dp(60)))
+        runCatching { windowManager.updateViewLayout(view, params) }
+        // 只有展开过才计入间隔与每日次数；不点击就一直在
+        val ruleId = redPacketRuleId
+        if (ruleId != null) {
+            lastRedPacketAt[ruleId] = System.currentTimeMillis()
+            redPacketCount[ruleId] = (redPacketCount[ruleId] ?: 0) + 1
         }
+    }
+
+    /** 收起：回到一半露在屏幕外的半透明圆形红包。 */
+    private fun collapseRedPacket() {
+        val view = redPacketView ?: return
+        val circle = redPacketCircleView ?: return
+        val cardView = redPacketCardView ?: return
+        val params = redPacketParams ?: return
+        redPacketExpanded = false
+        cardView.visibility = View.GONE
+        circle.visibility = View.VISIBLE
+        view.alpha = 0.72f
+        params.width = redPacketCircleSize
+        params.height = redPacketCircleSize
+        params.x = -redPacketCircleSize / 2
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun removeRedPacket() {
@@ -994,6 +1077,10 @@ class ReminderMonitorService : Service() {
         redPacketBreatheY = null
         redPacketPackage = ""
         redPacketRuleId = null
+        redPacketCardView = null
+        redPacketCircleView = null
+        redPacketParams = null
+        redPacketExpanded = false
         val view = redPacketView ?: return
         redPacketView = null
         if (view.isAttachedToWindow) {
@@ -1270,7 +1357,7 @@ class ReminderMonitorService : Service() {
             put("closeType", "manual")
             put("source", "random")
         }
-        displayCard(card, displayRule, preview = false, showTopBar = false)
+        displayCard(card, displayRule, preview = false, showTopBar = false, directContent = true)
     }
 
     private fun displayCard(
@@ -1281,12 +1368,15 @@ class ReminderMonitorService : Service() {
         adStyle: String = "",
         showTopBar: Boolean = true,
         skipSeconds: Int = -1,
+        directContent: Boolean = false,
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         previewMode = preview
         reminderRule = rule
-        val root = buildReminderCard(card, rule, lockSeconds, adStyle, showTopBar, skipSeconds)
+        val root = buildReminderCard(
+            card, rule, lockSeconds, adStyle, showTopBar, skipSeconds, directContent,
+        )
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
         windowManager.addView(root, overlayParams(touchable = true))
@@ -1414,6 +1504,7 @@ class ReminderMonitorService : Service() {
         adStyle: String = "",
         showTopBar: Boolean = true,
         skipSeconds: Int = -1,
+        directContent: Boolean = false,
     ): View {
         val type = card.optString("type")
         val typeLabel = when (type) {
@@ -1547,7 +1638,8 @@ class ReminderMonitorService : Service() {
             panel.addView(check, LinearLayout.LayoutParams(-2, -2))
         }
         // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片），原生 TextView 无法渲染富文本
-        val cardWeb = createCardWebView(card)
+        // 直显模式：内容与答案一次性全部展示，不再需要「查看答案」
+        val cardWeb = createCardWebView(card, showAll = directContent)
         panel.addView(cardWeb, LinearLayout.LayoutParams(-1, 0, 1f))
         reminderWebView = cardWeb
         content.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1579,9 +1671,10 @@ class ReminderMonitorService : Service() {
             setPadding(dp(22), dp(12), dp(22), dp(12))
         }
         val primaryButton = actionButton(
-            when (type) {
-                "task" -> "完成了"
-                "knowledge" -> "已掌握"
+            when {
+                directContent -> "关闭"
+                type == "task" -> "完成了"
+                type == "knowledge" -> "已掌握"
                 else -> "查看答案"
             },
             filled = true,
@@ -1591,8 +1684,11 @@ class ReminderMonitorService : Service() {
         val skip = actionButton("跳过", filled = false)
         skip.setOnClickListener { closeReminder() }
         val skipParams = LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
-        // 「看广告复活」锁定模式不给跳过；开屏广告用右上角「跳过 | N」代替底部跳过
-        if (lockSeconds <= 0 && adStyle != "splash") actionArea.addView(skip, skipParams)
+        // 「看广告复活」锁定模式不给跳过；开屏广告用右上角「跳过 | N」代替底部跳过；
+        // 直显模式只保留一个关闭按钮，不要营销/引导元素
+        if (lockSeconds <= 0 && adStyle != "splash" && !directContent) {
+            actionArea.addView(skip, skipParams)
+        }
         container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
 
         if (lockSeconds > 0) {
@@ -1605,6 +1701,8 @@ class ReminderMonitorService : Service() {
                 setOnClickListener { closeReminder() }
             })
             startLockCountdown(primaryButton, lockSeconds)
+        } else if (directContent) {
+            primaryButton.setOnClickListener { closeReminder() }
         } else if (type == "flip") {
             primaryButton.setOnClickListener { flipCardToBack() }
         } else {
@@ -1707,7 +1805,7 @@ class ReminderMonitorService : Service() {
         return html
     }
 
-    private fun createCardWebView(card: JSONObject): WebView {
+    private fun createCardWebView(card: JSONObject, showAll: Boolean = false): WebView {
         val web = WebView(this)
         web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         web.settings.apply {
@@ -1730,18 +1828,32 @@ class ReminderMonitorService : Service() {
                 }
             }
         }, "Huanri")
-        renderCardWebView(web, card, showBack = false)
+        renderCardWebView(web, card, showBack = false, showAll = showAll)
         return web
     }
 
-    private fun renderCardWebView(web: WebView, card: JSONObject, showBack: Boolean) {
+    private fun renderCardWebView(
+        web: WebView,
+        card: JSONObject,
+        showBack: Boolean,
+        showAll: Boolean = false,
+    ) {
         val type = card.optString("type")
         val tagText = card.optString("tag").trim()
-        var text = if (showBack) card.optString("back") else card.optString("front")
-        if (!showBack && type == "knowledge" && tagText.isNotBlank()) {
+        var text = when {
+            showAll -> {
+                val front = card.optString("front")
+                val back = card.optString("back").trim()
+                if (back.isEmpty()) front else "$front\n\n---\n\n$back"
+            }
+            showBack -> card.optString("back")
+            else -> card.optString("front")
+        }
+        if (!showBack && !showAll && type == "knowledge" && tagText.isNotBlank()) {
             text = "$tagText\n\n$text"
         }
         var hint = when {
+            showAll -> ""
             !showBack && type == "flip" -> "点击查看答案"
             !showBack && type == "knowledge" -> "读完后，试着回想一个重点"
             !showBack && type == "task" -> "做完这件小事后，点下方完成"
@@ -1751,12 +1863,13 @@ class ReminderMonitorService : Service() {
         if (rule != null && rule.optString("closeType") == "automatic") {
             hint += " · ${rule.optInt("seconds", 15)} 秒后自动消失"
         }
-        val fontSize = when (type) {
-            "task" -> 24
-            "knowledge" -> 19
+        val fontSize = when {
+            showAll -> 21
+            type == "task" -> 24
+            type == "knowledge" -> 19
             else -> if (showBack) 20 else 26
         }
-        val align = if (type == "knowledge") "start" else "center"
+        val align = if (type == "knowledge" || showAll) "start" else "center"
         val html = loadCardTemplate()
             .replace("__FONT_SIZE__", fontSize.toString())
             .replace("__ALIGN_CLASS__", align)
