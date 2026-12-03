@@ -469,16 +469,24 @@ class _KnowledgeBannerState extends State<_KnowledgeBanner> {
   }
 }
 
-/// Banner 点击后的卡片查看器：正面 + 背面（Markdown 渲染）。
-class _CardViewerSheet extends StatelessWidget {
+/// Banner 点击后的卡片查看器：正面 + 模糊遮挡的答案（点击揭晓）。
+class _CardViewerSheet extends StatefulWidget {
   const _CardViewerSheet({required this.card, required this.store});
 
   final StudyCard card;
   final HuanriStore store;
 
   @override
+  State<_CardViewerSheet> createState() => _CardViewerSheetState();
+}
+
+class _CardViewerSheetState extends State<_CardViewerSheet> {
+  bool revealed = false;
+
+  @override
   Widget build(BuildContext context) {
-    final String back = stripMarkdown(card.back);
+    final StudyCard card = widget.card;
+    final String back = card.back.trim();
     return Container(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.of(context).size.height * 0.72,
@@ -529,13 +537,11 @@ class _CardViewerSheet extends StatelessWidget {
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Divider(height: 1, color: Color(0xFFF0F0F0)),
                     ),
-                    const Text('答案',
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: brand)),
-                    const SizedBox(height: 6),
-                    MarkdownView(card.back, fontSize: 15),
+                    _BlurredAnswer(
+                      back: card.back,
+                      revealed: revealed,
+                      onReveal: () => setState(() => revealed = true),
+                    ),
                   ],
                 ],
               ),
@@ -547,10 +553,15 @@ class _CardViewerSheet extends StatelessWidget {
               height: 46,
               child: FilledButton(
                 onPressed: () {
+                  if (back.isNotEmpty && !revealed) {
+                    setState(() => revealed = true);
+                    return;
+                  }
                   Navigator.of(context).maybePop();
-                  store.markCardHit(card.id);
+                  widget.store.markCardHit(card.id);
                 },
-                child: const Text('记住了'),
+                child: Text(
+                    back.isNotEmpty && !revealed ? '揭晓答案' : '记住了'),
               ),
             ),
           ),
@@ -2283,21 +2294,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 visualDensity: VisualDensity.compact,
               ),
           ]),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: mode.config['showContent'] == true,
-            onChanged: (bool value) => _updateMode(
-                type, <String, Object?>{'showContent': value}),
-            title: const Text('直接显示资料',
-                style: TextStyle(fontSize: 13, color: ink)),
-            subtitle: Text(
-              isFloating
-                  ? '关闭时气泡是「你有一个红包待领取」，开启后换成真实卡片内容'
-                  : '关闭时标题是诱导文案，开启后直接显示卡片内容',
-              style: const TextStyle(fontSize: 12, color: muted),
-            ),
-          ),
+          // 通知/悬浮现在固定展示真实资料内容，不再需要「直接显示资料」开关
         ]);
   }
 

@@ -72,6 +72,7 @@ class ReminderMonitorService : Service() {
     private var redPacketCircleSize = 0
     private var redPacketCardWidth = 0
     private var redPacketExpanded = false
+    private var redPacketTuckTask: Runnable? = null
     private var adNotificationId = 20_000
     private var redPacketAnimator: android.animation.ObjectAnimator? = null
     private var redPacketBreatheY: android.animation.ObjectAnimator? = null
@@ -527,12 +528,19 @@ class ReminderMonitorService : Service() {
                 background = roundedBackground(0x33FFFFFF, dp(20).toFloat())
                 setOnClickListener { closeReminder() }
             }
+            // 竖屏放在面板下方居中；横屏面板几乎占满高度，改放右侧靠边，避免与卡片重叠
+            val landscape = metrics.widthPixels > metrics.heightPixels
             overlay.addView(closeButton, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(56)
+                if (landscape) {
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    rightMargin = dp(20)
+                } else {
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    bottomMargin = dp(56)
+                }
             })
             windowManager.addView(overlay, overlayParams(touchable = true))
             reminderView = overlay
@@ -678,12 +686,15 @@ class ReminderMonitorService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            // 「直接显示资料」：标题用真实卡片内容替换诱饵文案
-            val showContent = modeConfigBool(rule, "notification", "showContent", false)
-            val contentCard = if (showContent) chooseCard(rule) else null
-            val title = contentCard?.let { plainPreview(it.optString("front"), 24) }
-                ?: AD_NOTIFICATION_TITLES.random()
-            val body = if (contentCard != null) "点击查看答案" else "点击查看详情"
+            // 通知展现时就是知识本身：标题取正面，正文取答案摘要
+            val contentCard = chooseCard(rule)
+            val title = contentCard?.let {
+                plainPreview(it.optString("front"), 26)
+            }?.takeIf { it.isNotBlank() } ?: AD_NOTIFICATION_TITLES.random()
+            val answerText = contentCard
+                ?.let { plainPreview(it.optString("back"), 40) }
+                .orEmpty()
+            val body = answerText.takeIf { it.isNotBlank() } ?: "点击查看详情"
             val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, AD_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.ic_menu_info_details)
@@ -903,8 +914,15 @@ class ReminderMonitorService : Service() {
                 text = "收起 ⌃"
                 textSize = 12f
                 setTextColor(0xFF8A9B99.toInt())
-                setPadding(dp(8), dp(6), dp(4), dp(6))
+                setPadding(dp(8), dp(6), dp(6), dp(6))
                 setOnClickListener { collapseRedPacket() }
+            })
+            header.addView(TextView(this).apply {
+                text = "✕"
+                textSize = 13f
+                setTextColor(0xFF8A9B99.toInt())
+                setPadding(dp(6), dp(6), dp(4), dp(6))
+                setOnClickListener { removeRedPacket() }
             })
             val cardView = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -928,12 +946,11 @@ class ReminderMonitorService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                // 收起时一半露在屏幕外
-                x = -circleSize / 2
+                // 刚出现时正常显示（完整、不透明），不自动收起位置
+                x = dp(18)
                 y = dp(150)
             }
             windowManager.addView(container, params)
-            container.alpha = 0.72f
             redPacketView = container
             redPacketCardView = cardView
             redPacketCircleView = circle
@@ -1000,6 +1017,9 @@ class ReminderMonitorService : Service() {
             redPacketBreatheY = breatheY
             redPacketAnimator?.start()
             breatheY.start()
+            // 5 秒内没被理睬：自动缩到屏幕外并变半透明
+            redPacketTuckTask = Runnable { tuckRedPacketAway() }
+            handler.postDelayed(redPacketTuckTask!!, 5_000L)
             true
         } catch (error: Exception) {
             false
@@ -1025,6 +1045,23 @@ class ReminderMonitorService : Service() {
             }
             start()
         }
+    }
+
+    /** 5 秒没被理会：自动缩到屏幕外并变半透明。 */
+    private fun tuckRedPacketAway() {
+        val view = redPacketView ?: return
+        val params = redPacketParams ?: return
+        if (redPacketExpanded) return
+        redPacketDragAnimator?.cancel()
+        redPacketDragAnimator = ValueAnimator.ofInt(params.x, -redPacketCircleSize / 2).apply {
+            duration = 320
+            addUpdateListener { animator ->
+                params.x = animator.animatedValue as Int
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+            start()
+        }
+        view.animate().alpha(0.72f).setDuration(320).start()
     }
 
     /** 展开：圆形红包收起，显示圆角知识卡（直接展示资料）。 */
@@ -1069,6 +1106,8 @@ class ReminderMonitorService : Service() {
 
     private fun removeRedPacket() {
         handler.removeCallbacks(removeRedPacketTask)
+        redPacketTuckTask?.let { handler.removeCallbacks(it) }
+        redPacketTuckTask = null
         redPacketDragAnimator?.cancel()
         redPacketDragAnimator = null
         redPacketAnimator?.cancel()
@@ -1357,7 +1396,7 @@ class ReminderMonitorService : Service() {
             put("closeType", "manual")
             put("source", "random")
         }
-        displayCard(card, displayRule, preview = false, showTopBar = false, directContent = true)
+        displayCard(card, displayRule, preview = false, showTopBar = false)
     }
 
     private fun displayCard(
@@ -1675,7 +1714,7 @@ class ReminderMonitorService : Service() {
                 directContent -> "关闭"
                 type == "task" -> "完成了"
                 type == "knowledge" -> "已掌握"
-                else -> "查看答案"
+                else -> "揭晓答案"
             },
             filled = true,
             accent = accent,
@@ -1704,7 +1743,13 @@ class ReminderMonitorService : Service() {
         } else if (directContent) {
             primaryButton.setOnClickListener { closeReminder() }
         } else if (type == "flip") {
-            primaryButton.setOnClickListener { flipCardToBack() }
+            // 不再翻面：直接揭晓 WebView 里被模糊遮住的答案
+            primaryButton.setOnClickListener {
+                reminderWebView?.evaluateJavascript(
+                    "window.revealAnswer && window.revealAnswer()",
+                    null,
+                )
+            }
         } else {
             primaryButton.setOnClickListener { completeReview() }
         }
@@ -1852,9 +1897,15 @@ class ReminderMonitorService : Service() {
         if (!showBack && !showAll && type == "knowledge" && tagText.isNotBlank()) {
             text = "$tagText\n\n$text"
         }
+        // 记忆卡：答案随正面一起下发，由 WebView 内默认模糊遮住，点击揭晓
+        val answer = if (!showAll && !showBack && type == "flip") {
+            card.optString("back")
+        } else {
+            ""
+        }
         var hint = when {
             showAll -> ""
-            !showBack && type == "flip" -> "点击查看答案"
+            !showBack && type == "flip" -> ""
             !showBack && type == "knowledge" -> "读完后，试着回想一个重点"
             !showBack && type == "task" -> "做完这件小事后，点下方完成"
             else -> "回想一下，再做个自评"
@@ -1875,6 +1926,7 @@ class ReminderMonitorService : Service() {
             .replace("__ALIGN_CLASS__", align)
             .replace("__ALIGN__", align)
             .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(text)))
+            .replace("__ANSWER__", JSONObject.quote(inlineLocalMedia(answer)))
             .replace("__HINT__", JSONObject.quote(hint))
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
@@ -2021,42 +2073,9 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun onCardTapped() {        val card = reminderCard ?: return
-        if (card.optString("type") == "flip" && !reminderShowingBack) {
-            flipCardToBack()
-        }
-    }
-
-    private fun flipCardToBack() {
-        val web = reminderWebView ?: return
-        val card = reminderCard ?: return
-        if (reminderShowingBack) return
-        val actionArea = reminderActionArea ?: return
-        val accent = reminderAccent
-        ObjectAnimator.ofFloat(web, View.ROTATION_Y, 0f, 90f).apply {
-            duration = 160
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    reminderShowingBack = true
-                    renderCardWebView(web, card, showBack = true)
-                    ObjectAnimator.ofFloat(web, View.ROTATION_Y, -90f, 0f).apply {
-                        duration = 160
-                        start()
-                    }
-                    actionArea.removeAllViews()
-                    val remembered = actionButton("记住了", filled = true, accent = accent)
-                    remembered.setOnClickListener { completeReview() }
-                    actionArea.addView(remembered, LinearLayout.LayoutParams(0, dp(52), 1f))
-                    val forgot = actionButton("没记住", filled = false, accent = accent)
-                    forgot.setOnClickListener { completeReview() }
-                    actionArea.addView(
-                        forgot,
-                        LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(10) },
-                    )
-                }
-            })
-            start()
-        }
+    private fun onCardTapped() {
+        // 记忆卡现在直接展示全部内容、答案在卡片内模糊遮挡并点击揭晓，
+        // 不再需要整卡翻面；这里不做处理。
     }
 
     private fun actionButton(label: String, filled: Boolean, accent: Int = 0xFF276566.toInt()): TextView {

@@ -85,10 +85,40 @@
   th, td { border: 1px solid #E3E8F0; padding: 6px 8px; text-align: left; }
   th { background: var(--code); }
   .hint { color: var(--muted); font-size: 13px; margin-top: 14px; text-align: center; }
+  /* 答案默认模糊遮住，点击揭晓 */
+  #answer {
+    position: relative;
+    margin-top: 12px;
+    display: none;
+  }
+  #answer .answer-body {
+    transition: filter .18s ease;
+    filter: blur(7px);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #answer .answer-mask {
+    position: absolute;
+    left: 0; right: 0; top: 0; bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--brand);
+    font-size: 13px;
+    background: rgba(255, 255, 255, .18);
+    border-radius: 14px;
+  }
+  #answer.revealed .answer-body { filter: none; }
+  #answer.revealed .answer-mask { display: none; }
 </style>
 </head>
 <body>
-  <div id="wrap" class="__ALIGN_CLASS__"><div id="content"></div></div>
+  <div id="wrap" class="__ALIGN_CLASS__">
+    <div id="content"></div>
+    <div id="answer"></div>
+  </div>
   <script>
     function esc(s) {
       return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -175,9 +205,20 @@
       }
       return out.join('');
     }
-    window.renderCard = function (text, hint) {
+    var answerRevealed = false;
+    window.renderCard = function (text, answer, hint) {
       var html = text && String(text).trim() ? md(text) : '';
       document.getElementById('content').innerHTML = html;
+      var ans = document.getElementById('answer');
+      if (answer && String(answer).trim()) {
+        ans.innerHTML =
+          '<div class="answer-body">' + md(answer) + '</div>' +
+          '<div class="answer-mask">' +
+          '<span>点击揭晓答案</span>' +
+          '</div>';
+        ans.style.display = 'block';
+        answerRevealed = false;
+      }
       if (hint) {
         var d = document.createElement('div');
         d.className = 'hint';
@@ -185,8 +226,15 @@
         document.getElementById('content').appendChild(d);
       }
     };
-    window.renderCard(__CONTENT__, __HINT__);
-    // 点击卡片翻面；滑动浏览不触发（位移超过 8px 视为滚动）
+    /** 揭晓答案：去掉模糊与遮罩。 */
+    window.revealAnswer = function () {
+      var ans = document.getElementById('answer');
+      if (!ans || answerRevealed) return;
+      ans.classList.add('revealed');
+      answerRevealed = true;
+    };
+    window.renderCard(__CONTENT__, __ANSWER__, __HINT__);
+    // 点击：未揭晓时先揭晓答案，已揭晓再交给原生处理
     (function () {
       var startX = 0, startY = 0, moved = false;
       document.addEventListener('touchstart', function (e) {
@@ -201,11 +249,19 @@
       }, { passive: true });
       document.addEventListener('touchend', function () {
         if (moved) return;
+        if (!answerRevealed) {
+          window.revealAnswer();
+          return;
+        }
         if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
       }, { passive: true });
       // 无触摸设备（测试/无障碍点击）时退回 click
       document.addEventListener('click', function (e) {
         if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+        if (!answerRevealed) {
+          window.revealAnswer();
+          return;
+        }
         if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
       });
     })();
