@@ -1911,6 +1911,14 @@ class ReminderMonitorService : Service() {
             }
             topBar.addView(skipButton)
             if (skipSeconds > 0) startSplashCountdown(skipButton, skipSeconds)
+            // 上滑关闭提示
+            container.addView(TextView(this).apply {
+                text = "↑ 上滑关闭"
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setTextColor(0x99000000.toInt())
+                setPadding(0, dp(8), 0, dp(4))
+            }, LinearLayout.LayoutParams(-1, -2))
         } else {
             topBar.addView(TextView(this).apply {
                 text = typeLabel
@@ -2099,6 +2107,14 @@ class ReminderMonitorService : Service() {
             })
         }
         reminderCard = card
+        // 开屏广告支持上滑关闭
+        if (adStyle == "splash") {
+            val wrapper = SwipeDismissLayout(this).apply {
+                onSwipeUp = { closeReminder() }
+                addView(container, FrameLayout.LayoutParams(-1, -1))
+            }
+            return wrapper
+        }
         return container
     }
 
@@ -2473,6 +2489,36 @@ class ReminderMonitorService : Service() {
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    /** 开屏广告：向上滑动可直接关闭（不阻塞内部滚动/点击，未达阈值时交给子 View）。 */
+    private inner class SwipeDismissLayout(context: Context) : FrameLayout(context) {
+        var onSwipeUp: (() -> Unit)? = null
+        private var startY = 0f
+        private var startX = 0f
+        private var dismissed = false
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startY = event.rawY
+                    startX = event.rawX
+                    dismissed = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dismissed) {
+                        val dy = event.rawY - startY
+                        val dx = event.rawX - startX
+                        if (dy < -dp(110) && kotlin.math.abs(dx) < dp(90)) {
+                            dismissed = true
+                            onSwipeUp?.invoke()
+                            return true
+                        }
+                    }
+                }
+            }
+            return super.dispatchTouchEvent(event)
+        }
+    }
 
     companion object {
         const val ACTION_START = "cn.huanri.app.action.START_MONITOR"
