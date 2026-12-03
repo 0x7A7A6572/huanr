@@ -1748,9 +1748,12 @@ class _RuleFormPageState extends State<RuleFormPage> {
         .toSet()
         .toList()
       ..sort();
+    final bool hasUntagged =
+        widget.store.cards.any((StudyCard card) => card.tag.isEmpty);
     return <String>[
-      ...tags.take(5).map<String>((String tag) => '$tag集'),
-      '全部卡片'
+      ...tags.map<String>((String tag) => '$tag集'),
+      if (hasUntagged) '未分类',
+      '全部卡片',
     ];
   }
 
@@ -2921,24 +2924,56 @@ class _MultiSelectSheet extends StatefulWidget {
 
 class _MultiSelectSheetState extends State<_MultiSelectSheet> {
   late final Set<String> selected = <String>{...widget.initialSelected};
+  final TextEditingController queryController = TextEditingController();
+
+  @override
+  void dispose() {
+    queryController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
+    final String query = queryController.text.trim().toLowerCase();
+    final List<String> visible = query.isEmpty
+        ? widget.options
+        : widget.options
+            .where((String option) => option.toLowerCase().contains(query))
+            .toList(growable: false);
     return SafeArea(
       child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.6,
+        height: MediaQuery.sizeOf(context).height * 0.72,
         child: Column(children: <Widget>[
           Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
             child: Text(widget.title,
                 style: const TextStyle(
                     fontSize: 17, fontWeight: FontWeight.w600)),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
+            child: TextField(
+              controller: queryController,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                isDense: true,
+                hintText: '搜索卡片集',
+                prefixIcon: Icon(Icons.search_rounded, size: 20),
+              ),
+            ),
           ),
           Expanded(
             child: ListView(
               padding: const EdgeInsets.symmetric(horizontal: 8),
               children: <Widget>[
-                for (final String option in widget.options)
+                if (visible.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('没有匹配的卡片集',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 13, color: muted)),
+                  ),
+                for (final String option in visible)
                   ListTile(
                     title: Text(option),
                     trailing: selected.contains(option)

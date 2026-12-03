@@ -1620,8 +1620,13 @@ class ReminderMonitorService : Service() {
                 } else {
                     val matching = cards.filter { card ->
                         val tag = card.optString("tag")
-                        tag.isNotBlank() && collections.any { collection ->
-                            collection.contains(tag) || tag.contains(collection)
+                        collections.any { collection ->
+                            when {
+                                // 「未分类」= 没有标签的卡片
+                                collection == "未分类" -> tag.isBlank()
+                                tag.isBlank() -> false
+                                else -> collection.contains(tag) || tag.contains(collection)
+                            }
                         }
                     }
                     matching.randomOrNull()
