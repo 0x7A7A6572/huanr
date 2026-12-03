@@ -2338,6 +2338,8 @@ class ReminderMonitorService : Service() {
 
     /** 「立即测试」：直接展示对应模式的广告，用传入的当前配置覆盖规则配置。 */
     private fun runTestAdMode(mode: String, configJson: String) {
+        // 清掉残留的提醒卡，保证测试能看到新卡片
+        if (reminderView != null) closeReminder()
         val override = runCatching { JSONObject(configJson) }.getOrNull()
         val baseRule = readRules().firstOrNull { ruleHasTrigger(it, mode) }
             ?: readRules().firstOrNull()
@@ -2378,12 +2380,13 @@ class ReminderMonitorService : Service() {
                 val card = chooseCard(rule) ?: return
                 val skipSeconds =
                     modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
-                displayCard(
+                val shown = displayCard(
                     card, rule,
                     preview = false,
                     adStyle = "splash",
                     skipSeconds = skipSeconds,
                 )
+                android.util.Log.d("Huanri", "test onOpen shown=$shown")
             }
             "afterMinutes" -> showMidroll(rule)
             "danmaku" -> {
