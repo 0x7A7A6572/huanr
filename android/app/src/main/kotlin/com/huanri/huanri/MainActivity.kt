@@ -107,7 +107,8 @@ class MainActivity : FlutterActivity() {
         if (!intent.getBooleanExtra(ReminderMonitorService.EXTRA_OPEN_REMINDER, false)) return
         pendingOpenReminder = null
         val ruleId = intent.getIntExtra(ReminderMonitorService.EXTRA_RULE_ID, -1)
-        ReminderMonitorService.showAdCardFromNotification(ruleId)
+        val cardId = intent.getIntExtra(ReminderMonitorService.EXTRA_CARD_ID, -1)
+        ReminderMonitorService.showAdCardFromNotification(ruleId, cardId)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

@@ -695,10 +695,15 @@ class ReminderMonitorService : Service() {
             ensureAdChannel()
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ruleId = rule.optInt("id")
+            // 通知展现时就是知识本身：标题取正面，正文取答案摘要
+            val contentCard = chooseCard(rule)
+            val cardId = contentCard?.optInt("id") ?: -1
             val intent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_OPEN_REMINDER, true)
                 putExtra(EXTRA_RULE_ID, ruleId)
+                // 记住这条通知用的是哪张卡，点开时显示同一张
+                putExtra(EXTRA_CARD_ID, cardId)
             }
             val pending = PendingIntent.getActivity(
                 this,
@@ -706,8 +711,6 @@ class ReminderMonitorService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            // 通知展现时就是知识本身：标题取正面，正文取答案摘要
-            val contentCard = chooseCard(rule)
             val title = contentCard?.let {
                 plainPreview(it.optString("front"), 26)
             }?.takeIf { it.isNotBlank() } ?: AD_NOTIFICATION_TITLES.random()
@@ -1679,14 +1682,20 @@ class ReminderMonitorService : Service() {
     }
 
     /** 通知栏广告被点击：用同一套原生卡片展示资料（按规则数据源抽卡）。 */
-    fun showAdCard(ruleId: Int) {
+    fun showAdCard(ruleId: Int, cardId: Int = -1) {
         val rules = readRules()
         val rule = if (ruleId >= 0) {
             rules.firstOrNull { it.optInt("id") == ruleId }
         } else {
             null
         }
-        val card = if (rule != null) chooseCard(rule) else readCards().randomOrNull()
+        // 通知点进来时按记录下的卡片 id 打开同一张，避免又随机抽到别的
+        val pinned = if (cardId >= 0) {
+            readCards().firstOrNull { it.optInt("id") == cardId }
+        } else {
+            null
+        }
+        val card = pinned ?: if (rule != null) chooseCard(rule) else readCards().randomOrNull()
         if (card == null) return
         val displayRule = rule ?: JSONObject().apply {
             put("id", -1)
@@ -2587,6 +2596,7 @@ class ReminderMonitorService : Service() {
         private const val AD_REQUEST_CODE_BASE = 7000
         const val EXTRA_OPEN_REMINDER = "openReminder"
         const val EXTRA_RULE_ID = "ruleId"
+        const val EXTRA_CARD_ID = "cardId"
 
         @Volatile
         var isRunning: Boolean = false
@@ -2617,9 +2627,9 @@ class ReminderMonitorService : Service() {
         }
 
         /** 通知点击：让运行中的服务用原生卡展示资料（按规则数据源抽卡）。 */
-        fun showAdCardFromNotification(ruleId: Int): Boolean {
+        fun showAdCardFromNotification(ruleId: Int, cardId: Int = -1): Boolean {
             val service = activeInstance ?: return false
-            service.handler.post { service.showAdCard(ruleId) }
+            service.handler.post { service.showAdCard(ruleId, cardId) }
             return true
         }
 
