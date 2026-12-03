@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -2926,7 +2927,7 @@ class _CardFormPageState extends State<CardFormPage> {
       return;
     }
     if (type == StudyCardType.flip && backController.text.trim().isEmpty) {
-      showInfo(context, '答案不能为空', '翻转卡需要填写背面答案。');
+      showInfo(context, '答案不能为空', '回忆卡需要填写背面答案。');
       return;
     }
     final StudyCard updated = StudyCard(
@@ -2966,7 +2967,7 @@ class _CardFormPageState extends State<CardFormPage> {
                 child: SegmentedButton<StudyCardType>(
                   segments: const <ButtonSegment<StudyCardType>>[
                     ButtonSegment<StudyCardType>(
-                        value: StudyCardType.flip, label: Text('翻转卡')),
+                        value: StudyCardType.flip, label: Text('回忆卡')),
                     ButtonSegment<StudyCardType>(
                         value: StudyCardType.knowledge, label: Text('知识点')),
                     ButtonSegment<StudyCardType>(
@@ -3121,7 +3122,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
   }
 
   String get formatHint => switch (type) {
-        StudyCardType.flip => '每行一张翻转卡，使用“|”分隔正面和背面。也可以用 Tab 分隔。',
+        StudyCardType.flip => '每行一张回忆卡，使用「|」分隔正面和背面，也可以用 Tab 分隔。',
         StudyCardType.knowledge => '每段内容作为一张知识点卡，段落之间空一行。',
         StudyCardType.task => '每行一句轻任务。',
       };
@@ -3149,7 +3150,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
             child: SegmentedButton<StudyCardType>(
               segments: const <ButtonSegment<StudyCardType>>[
                 ButtonSegment<StudyCardType>(
-                    value: StudyCardType.flip, label: Text('翻转卡')),
+                    value: StudyCardType.flip, label: Text('回忆卡')),
                 ButtonSegment<StudyCardType>(
                     value: StudyCardType.knowledge, label: Text('知识点')),
                 ButtonSegment<StudyCardType>(
@@ -3225,6 +3226,66 @@ class _BatchImportPageState extends State<BatchImportPage> {
                   child: Text('确认导入 ${previewCards.length} 张卡片'))),
         ],
       ),
+    );
+  }
+}
+
+/// 答案区域：内容直接展示，未揭晓时盖一层模糊遮罩，点击揭晓。
+class _BlurredAnswer extends StatelessWidget {
+  const _BlurredAnswer({
+    required this.back,
+    required this.revealed,
+    required this.onReveal,
+  });
+
+  final String back;
+  final bool revealed;
+  final VoidCallback onReveal;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Stack(children: <Widget>[
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF3F7F6),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: MarkdownView(
+            back,
+            fontSize: 21,
+            alignment: WrapAlignment.center,
+          ),
+        ),
+        if (!revealed)
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: onReveal,
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                child: Container(
+                  alignment: Alignment.center,
+                  color: Colors.white.withValues(alpha: 0.10),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const Icon(Icons.touch_app_rounded,
+                          size: 16, color: brand),
+                      const SizedBox(width: 5),
+                      Text('点击揭晓答案',
+                          style: TextStyle(
+                              fontSize: 13,
+                              color: brand.withValues(alpha: 0.9))),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ]),
     );
   }
 }
@@ -3323,46 +3384,27 @@ class _ReminderDialogState extends State<ReminderDialog> {
                     ],
                     if (card.type == StudyCardType.flip)
                       Expanded(
-                        // 内容超高一屏时可上下滑动查看全文，不足一屏时居中
-                        child: CustomScrollView(
-                          slivers: <Widget>[
-                            SliverFillRemaining(
-                              hasScrollBody: false,
-                              child: Center(
-                                child: AnimatedSwitcher(
-                                  duration:
-                                      const Duration(milliseconds: 420),
-                                  transitionBuilder: (Widget child,
-                                      Animation<double> animation) {
-                                    return AnimatedBuilder(
-                                      animation: animation,
-                                      child: child,
-                                      builder: (BuildContext context,
-                                          Widget? child) {
-                                        final double angle =
-                                            (1 - animation.value) *
-                                                math.pi /
-                                                2;
-                                        return Transform(
-                                          alignment: Alignment.center,
-                                          transform: Matrix4.identity()
-                                            ..setEntry(3, 2, 0.001)
-                                            ..rotateY(angle),
-                                          child: child,
-                                        );
-                                      },
-                                    );
-                                  },
-                                  child: MarkdownView(
-                                    showingAnswer ? card.back : card.front,
-                                    fontSize: showingAnswer ? 21 : 30,
-                                    alignment: WrapAlignment.center,
-                                    key: ValueKey<bool>(showingAnswer),
-                                  ),
-                                ),
+                        // 直接显示全部内容，答案默认模糊遮住，点击揭晓
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              MarkdownView(
+                                card.front,
+                                fontSize: 24,
+                                alignment: WrapAlignment.center,
                               ),
-                            ),
-                          ],
+                              if (card.back.trim().isNotEmpty) ...<Widget>[
+                                const SizedBox(height: 16),
+                                _BlurredAnswer(
+                                  back: card.back,
+                                  revealed: showingAnswer,
+                                  onReveal: () =>
+                                      setState(() => showingAnswer = true),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       )
                     else ...<Widget>[
@@ -3382,7 +3424,7 @@ class _ReminderDialogState extends State<ReminderDialog> {
                     if (card.type == StudyCardType.flip)
                       Padding(
                         padding: const EdgeInsets.only(top: 14),
-                        child: Text(showingAnswer ? '想一想：这张卡你记住了吗？' : '点击查看答案',
+                        child: Text(showingAnswer ? '想一想：这张卡你记住了吗？' : '答案先遮住了，点击揭晓',
                             textAlign: TextAlign.center,
                             style: const TextStyle(fontSize: 13, color: muted)),
                       ),
@@ -3427,7 +3469,7 @@ class _ReminderDialogState extends State<ReminderDialog> {
                             ? () => setState(() => completed = true)
                             : _finish,
                     child: Text(card.type == StudyCardType.flip
-                        ? '查看答案'
+                        ? '揭晓答案'
                         : card.type == StudyCardType.task
                             ? completed
                                 ? '完成'

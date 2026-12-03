@@ -196,7 +196,7 @@ class StudyCard {
       );
 
   String get typeLabel => switch (type) {
-        StudyCardType.flip => '翻转卡',
+        StudyCardType.flip => '回忆卡',
         StudyCardType.knowledge => '知识点',
         StudyCardType.task => '轻任务',
       };

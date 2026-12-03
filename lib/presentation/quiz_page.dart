@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,7 +14,7 @@ import 'markdown_view.dart';
 ///
 /// 手势与按钮都照短视频 App 的手感来：
 /// - 上滑 / 下滑切换下一题、上一题，滑到底自动续一轮（永远刷不完）；
-/// - 轻点画面翻面看答案，长按等于点了个赞；
+/// - 答案默认模糊遮住，轻点揭晓；长按等于点了个赞；
 /// - 右侧竖排是头像（点了收藏）、点赞（= 记住了）、评论（= 本地笔记）、分享。
 class QuizPage extends StatefulWidget {
   const QuizPage({required this.store, this.initialTag, super.key});
@@ -389,9 +390,9 @@ class _QuizPageState extends State<QuizPage> {
   }
 
   Widget _content(StudyCard card, bool flipped) {
-    final String text = flipped
-        ? (card.back.isEmpty ? '（这张卡没有背面内容）' : card.back)
-        : card.front;
+    final String front = card.front;
+    final String back = card.back;
+    final bool hasBack = back.trim().isNotEmpty;
     return Positioned(
       top: 116,
       left: 26,
@@ -425,37 +426,24 @@ class _QuizPageState extends State<QuizPage> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 22),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 220),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (Widget child,
-                            Animation<double> animation) {
-                          return FadeTransition(
-                            opacity: animation,
-                            child: ScaleTransition(
-                              scale: Tween<double>(begin: 0.96, end: 1)
-                                  .animate(animation),
-                              child: child,
-                            ),
-                          );
-                        },
-                        child: MarkdownView(
-                          text,
-                          key: ValueKey<bool>(flipped),
-                          fontSize: flipped ? 23 : 32,
-                          color: Colors.white,
-                          alignment: WrapAlignment.center,
-                        ),
+                      const SizedBox(height: 20),
+                      MarkdownView(
+                        front,
+                        fontSize: 28,
+                        color: Colors.white,
+                        alignment: WrapAlignment.center,
                       ),
-                      const SizedBox(height: 18),
+                      if (hasBack) ...<Widget>[
+                        const SizedBox(height: 18),
+                        _blurredAnswer(card, back, flipped),
+                      ],
+                      const SizedBox(height: 16),
                       Icon(
                         flipped
-                            ? Icons.flip_rounded
-                            : Icons.touch_app_rounded,
-                        size: 16,
-                        color: Colors.white.withValues(alpha: 0.45),
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.visibility_off_rounded,
+                        size: 15,
+                        color: Colors.white.withValues(alpha: 0.4),
                       ),
                     ],
                   ),
@@ -464,6 +452,57 @@ class _QuizPageState extends State<QuizPage> {
             );
           },
         ),
+      ),
+    );
+  }
+
+  /// 答案区域：直接显示内容，未揭晓时用模糊遮罩盖住，点击揭晓。
+  Widget _blurredAnswer(StudyCard card, String back, bool flipped) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: Stack(
+        children: <Widget>[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.07),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: MarkdownView(
+              back,
+              fontSize: 19,
+              color: Colors.white,
+              alignment: WrapAlignment.center,
+            ),
+          ),
+          if (!flipped)
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: () => _toggleFlip(card),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+                  child: Container(
+                    alignment: Alignment.center,
+                    color: Colors.black.withValues(alpha: 0.18),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Icon(Icons.touch_app_rounded,
+                            size: 15,
+                            color: Colors.white.withValues(alpha: 0.78)),
+                        const SizedBox(width: 5),
+                        Text('点击揭晓答案',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.white.withValues(alpha: 0.78))),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -590,7 +629,7 @@ class _QuizPageState extends State<QuizPage> {
               Expanded(
                 child: Text(
                   '今日已记 ${store.reviewedToday} 条'
-                  ' · ${flipped ? '上滑看下一题' : '轻点翻面看答案'}',
+                  ' · ${flipped ? '上滑看下一题' : '轻点揭晓答案'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
