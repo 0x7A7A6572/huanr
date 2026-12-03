@@ -987,7 +987,6 @@ class ReminderMonitorService : Service() {
             }
             windowManager.addView(container, params)
             redPacketView = container
-            Toast.makeText(this, "悬浮气泡已出现", Toast.LENGTH_SHORT).show()
             redPacketCardView = cardView
             redPacketCircleView = circle
             redPacketParams = params
@@ -1239,11 +1238,6 @@ class ReminderMonitorService : Service() {
             windowManager.addView(container, params)
             danmakuView = container
             handler.postDelayed(danmakuRemoveTask, durationMs + 8000L)
-            Toast.makeText(
-                this,
-                "弹幕已出现（$position · ${added}条 · ${fontSize}sp）",
-                Toast.LENGTH_SHORT,
-            ).show()
             true
         } catch (error: Exception) {
             android.util.Log.e("Huanri", "showDanmaku failed", error)
