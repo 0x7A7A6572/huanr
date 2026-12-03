@@ -1833,15 +1833,17 @@ class _RuleFormPageState extends State<RuleFormPage> {
         return '使用满 ${mode.intOf('minutes', 30)} 分钟 · '
             '${continuous ? '本次连续' : '今日累计'}';
       case TriggerType.notification:
+        final int dailyLimit = mode.intOf('dailyLimit', 8);
         return '首推 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
             '${mode.intOf('delayMaxSeconds', 300) ~/ 60} 分钟 · '
             '每 ${mode.intOf('intervalMinutes', 20)} 分钟 · '
-            '每天 ${mode.intOf('dailyLimit', 8)} 条';
+            '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 条'}';
       case TriggerType.floating:
+        final int dailyLimit = mode.intOf('dailyLimit', 8);
         return '首飘 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
             '${mode.intOf('delayMaxSeconds', 300) ~/ 60} 分钟 · '
             '每 ${mode.intOf('intervalMinutes', 20)} 分钟 · '
-            '每天 ${mode.intOf('dailyLimit', 8)} 个';
+            '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 个'}';
       case TriggerType.revive:
         return '连续用满 ${mode.intOf('minutes', 60)} 分钟 · '
             '锁定 ${mode.intOf('lockSeconds', 15)} 秒';
@@ -2359,9 +2361,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
           ]),
           label('每天最多'),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
-            for (final int limit in <int>[4, 8, 12, 20])
+            for (final int limit in <int>[4, 8, 12, 20, 0])
               ChoiceChip(
-                label: Text('$limit 条'),
+                label: Text(limit == 0 ? '不限' : '$limit 条'),
                 selected: dailyLimit == limit,
                 onSelected: (_) => _updateMode(
                     type, <String, Object?>{'dailyLimit': limit}),

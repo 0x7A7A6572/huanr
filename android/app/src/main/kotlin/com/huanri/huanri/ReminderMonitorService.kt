@@ -656,7 +656,8 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val dailyLimit = modeConfig(rule, "notification", "dailyLimit", "dailyLimit", 8)
             val sent = adNotificationCount[ruleId] ?: 0
-            if (sent >= dailyLimit) continue
+            // dailyLimit <= 0 表示不限条数
+            if (dailyLimit > 0 && sent >= dailyLimit) continue
             // 进入 App 后先随机等一段时间再发第一条（不再"一打开就弹"）
             val sessionStart = adSessionStart.getOrPut(ruleId) { now }
             val delayMs = adSessionDelayMs.getOrPut(ruleId) {
@@ -825,7 +826,8 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val dailyLimit = modeConfig(rule, "floating", "dailyLimit", "dailyLimit", 8)
             val sent = redPacketCount[ruleId] ?: 0
-            if (sent >= dailyLimit) continue
+            // dailyLimit <= 0 表示不限条数
+            if (dailyLimit > 0 && sent >= dailyLimit) continue
             val sessionStart = redPacketSessionStart.getOrPut(ruleId) { now }
             val delayMs = redPacketSessionDelay.getOrPut(ruleId) {
                 val minSeconds = modeConfig(rule, "floating", "delayMinSeconds", "delayMinSeconds", 60)
@@ -1066,7 +1068,8 @@ class ReminderMonitorService : Service() {
             val ruleId = rule.optInt("id").toString()
             val dailyLimit = modeConfig(rule, "danmaku", "dailyLimit", "dailyLimit", 12)
             val sent = danmakuCount[ruleId] ?: 0
-            if (sent >= dailyLimit) continue
+            // dailyLimit <= 0 表示不限条数
+            if (dailyLimit > 0 && sent >= dailyLimit) continue
             val sessionStart = danmakuSessionStart.getOrPut(ruleId) { now }
             val delayMs = danmakuSessionDelay.getOrPut(ruleId) {
                 val minSeconds =
