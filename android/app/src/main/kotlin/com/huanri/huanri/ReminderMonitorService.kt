@@ -860,7 +860,8 @@ class ReminderMonitorService : Service() {
      * 再点收起。不点击不会消失。
      */
     private fun showRedPacket(ruleId: String, bubbleOverride: String? = null): Boolean {
-        if (redPacketView != null) return false
+        // 旧气泡还在时先清掉，保证测试/重新出现都能看到
+        if (redPacketView != null) removeRedPacket()
         if (!Settings.canDrawOverlays(this)) return false
         val bitmap = loadRedPacketBitmap() ?: return false
         return try {
@@ -966,9 +967,9 @@ class ReminderMonitorService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                // 刚出现时正常显示（完整、不透明），不自动收起位置
-                x = dp(18)
-                y = dp(150)
+                // 刚出现时正常显示（完整、不透明），位置放在屏幕上方偏中，避免被状态栏遮挡
+                x = dp(20)
+                y = (metrics.heightPixels * 0.18f).toInt().coerceAtLeast(dp(120))
             }
             windowManager.addView(container, params)
             redPacketView = container
@@ -1042,6 +1043,7 @@ class ReminderMonitorService : Service() {
             handler.postDelayed(redPacketTuckTask!!, 5_000L)
             true
         } catch (error: Exception) {
+            android.util.Log.e("Huanri", "showRedPacket failed", error)
             false
         }
     }
@@ -2155,9 +2157,11 @@ class ReminderMonitorService : Service() {
             else -> if (showBack) 20 else 26
         }
         val align = if (type == "knowledge" || showAll) "start" else "center"
+        // 回忆卡：题目主题色加粗、比答案大一点（模板里靠 recall class 控制）
+        val modeClass = if (type == "flip" && !showAll && !showBack) " recall" else ""
         val html = loadCardTemplate()
             .replace("__FONT_SIZE__", fontSize.toString())
-            .replace("__ALIGN_CLASS__", align)
+            .replace("__ALIGN_CLASS__", align + modeClass)
             .replace("__ALIGN__", align)
             .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(text)))
             .replace("__ANSWER__", JSONObject.quote(inlineLocalMedia(answer)))

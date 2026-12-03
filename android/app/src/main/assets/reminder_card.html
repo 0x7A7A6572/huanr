@@ -84,6 +84,15 @@
   table { border-collapse: collapse; width: 100%; margin: 0 0 0.62em; font-size: 0.95em; }
   th, td { border: 1px solid #E3E8F0; padding: 6px 8px; text-align: left; }
   th { background: var(--code); }
+  /* 回忆卡：题目用主题色 + 粗体、字号略大于答案 */
+  #wrap.recall #content {
+    font-size: 1.14em;
+    font-weight: 700;
+    color: var(--brand);
+  }
+  #wrap.recall #answer {
+    font-size: 0.9em;
+  }
   .hint { color: var(--muted); font-size: 13px; margin-top: 14px; text-align: center; }
   /* 答案默认模糊遮住，点击揭晓 */
   #answer {

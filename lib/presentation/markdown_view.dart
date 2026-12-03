@@ -19,6 +19,7 @@ class MarkdownView extends StatelessWidget {
     this.color = ink,
     this.maxLines,
     this.alignment = WrapAlignment.start,
+    this.bold = false,
     super.key,
   });
 
@@ -27,6 +28,9 @@ class MarkdownView extends StatelessWidget {
   final Color color;
   final int? maxLines;
   final WrapAlignment alignment;
+
+  /// 整段加粗（回忆卡题目用，和答案区分开）。
+  final bool bold;
 
   /// 媒体占位语法：`@[video](url)` / `@[audio](url)`。
   static final RegExp _mediaPattern =
@@ -104,7 +108,12 @@ class MarkdownView extends StatelessWidget {
       },
       styleSheet: MarkdownStyleSheet(
         textAlign: alignment,
-        p: TextStyle(fontSize: fontSize, height: 1.55, color: color),
+        p: TextStyle(
+          fontSize: fontSize,
+          height: 1.55,
+          color: color,
+          fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+        ),
         h1: TextStyle(
             fontSize: fontSize + 8,
             fontWeight: FontWeight.w700,
@@ -120,7 +129,10 @@ class MarkdownView extends StatelessWidget {
             fontWeight: FontWeight.w600,
             color: color,
             height: 1.4),
-        listBullet: TextStyle(fontSize: fontSize, color: color),
+        listBullet: TextStyle(
+            fontSize: fontSize,
+            color: color,
+            fontWeight: bold ? FontWeight.w700 : FontWeight.w400),
         blockquote: TextStyle(fontSize: fontSize, color: muted),
         blockquoteDecoration: const BoxDecoration(
           color: softTeal,

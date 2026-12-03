@@ -531,7 +531,8 @@ class _CardViewerSheetState extends State<_CardViewerSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  MarkdownView(card.front, fontSize: 17),
+                  MarkdownView(card.front,
+                      fontSize: 19, bold: true, color: brand),
                   if (back.isNotEmpty) ...<Widget>[
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
@@ -540,6 +541,7 @@ class _CardViewerSheetState extends State<_CardViewerSheet> {
                     _BlurredAnswer(
                       back: card.back,
                       revealed: revealed,
+                      fontSize: 17,
                       onReveal: () => setState(() => revealed = true),
                     ),
                   ],
@@ -3305,11 +3307,13 @@ class _BlurredAnswer extends StatelessWidget {
     required this.back,
     required this.revealed,
     required this.onReveal,
+    this.fontSize = 21,
   });
 
   final String back;
   final bool revealed;
   final VoidCallback onReveal;
+  final double fontSize;
 
   @override
   Widget build(BuildContext context) {
@@ -3325,7 +3329,7 @@ class _BlurredAnswer extends StatelessWidget {
           ),
           child: MarkdownView(
             back,
-            fontSize: 21,
+            fontSize: fontSize,
             alignment: WrapAlignment.center,
           ),
         ),
@@ -3460,7 +3464,9 @@ class _ReminderDialogState extends State<ReminderDialog> {
                             children: <Widget>[
                               MarkdownView(
                                 card.front,
-                                fontSize: 24,
+                                fontSize: 26,
+                                bold: true,
+                                color: brand,
                                 alignment: WrapAlignment.center,
                               ),
                               if (card.back.trim().isNotEmpty) ...<Widget>[

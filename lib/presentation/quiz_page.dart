@@ -429,8 +429,9 @@ class _QuizPageState extends State<QuizPage> {
                       const SizedBox(height: 20),
                       MarkdownView(
                         front,
-                        fontSize: 28,
-                        color: Colors.white,
+                        fontSize: 27,
+                        color: const Color(0xFF6FD6C8),
+                        bold: true,
                         alignment: WrapAlignment.center,
                       ),
                       if (hasBack) ...<Widget>[
