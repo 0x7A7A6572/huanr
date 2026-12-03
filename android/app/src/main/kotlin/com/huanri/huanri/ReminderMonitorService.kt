@@ -1138,7 +1138,8 @@ class ReminderMonitorService : Service() {
                 3 -> 6000L
                 else -> 9000L
             }
-            val cards = readCards().shuffled().take(6)
+            val cards = readCards().shuffled()
+                .take(modeConfig(rule, "danmaku", "count", "count", 1).coerceIn(1, 6))
             if (cards.isEmpty()) {
                 Toast.makeText(this, "弹幕失败：资料库是空的", Toast.LENGTH_SHORT).show()
                 return false

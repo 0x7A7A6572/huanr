@@ -2082,6 +2082,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
     final int opacity = (mode.config['opacity'] as num?)?.toInt() ?? 80;
     final int fontSize = (mode.config['fontSize'] as num?)?.toInt() ?? 18;
     final int speed = (mode.config['speed'] as num?)?.toInt() ?? 2;
+    final int count = (mode.config['count'] as num?)?.toInt() ?? 1;
     final String position = '${mode.config['position'] ?? 'bottom'}';
     Widget label(String text) => Padding(
           padding: const EdgeInsets.only(top: 12, bottom: 2),
@@ -2092,6 +2093,17 @@ class _RuleFormPageState extends State<RuleFormPage> {
       children: <Widget>[
         _buildNotificationConfig(TriggerType.danmaku, mode),
         const Divider(height: 26, color: Color(0xFFE8ECF1)),
+        label('一次显示条数 $count 条'),
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+          for (final int option in <int>[1, 2, 3, 5, 6])
+            ChoiceChip(
+              label: Text('$option 条'),
+              selected: count == option,
+              onSelected: (_) => _updateMode(
+                  TriggerType.danmaku, <String, Object?>{'count': option}),
+              visualDensity: VisualDensity.compact,
+            ),
+        ]),
         label('不透明度 $opacity%'),
         Slider(
           value: opacity.toDouble(),

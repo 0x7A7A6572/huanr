@@ -97,6 +97,7 @@ extension TriggerTypeMeta on TriggerType {
             'delayMaxSeconds': 120,
             'intervalMinutes': 10,
             'dailyLimit': 12,
+            'count': 1,
             'opacity': 80,
             'fontSize': 18,
             'speed': 2,
