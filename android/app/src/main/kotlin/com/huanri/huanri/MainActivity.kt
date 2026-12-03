@@ -28,6 +28,14 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingOpenReminder = intent
+        // 调试入口：adb 发 action 直接测试某个广告模式
+        if (intent?.action == DEBUG_TEST_ACTION) {
+            val mode = intent.getStringExtra("mode").orEmpty().ifBlank { "danmaku" }
+            val testConfig = intent.getStringExtra("config").orEmpty()
+            if (!ReminderMonitorService.testAdMode(mode, testConfig)) {
+                ReminderMonitorService.startForTest(this, mode, testConfig)
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -129,12 +137,16 @@ class MainActivity : FlutterActivity() {
                             call.argument<String>("cardJson").orEmpty(),
                         )
                     )
-                    "testAdMode" -> result.success(
-                        ReminderMonitorService.testAdMode(
-                            call.argument<String>("mode").orEmpty(),
-                            call.argument<String>("config").orEmpty(),
-                        )
-                    )
+                    "testAdMode" -> {
+                        val mode = call.argument<String>("mode").orEmpty()
+                        val config = call.argument<String>("config").orEmpty()
+                        val handled = ReminderMonitorService.testAdMode(mode, config)
+                        if (!handled) {
+                            // 服务没在运行：先拉起服务再测，避免「点了没反应」
+                            ReminderMonitorService.startForTest(this, mode, config)
+                        }
+                        result.success(true)
+                    }
                     "pickAudioFile" -> openAudioPicker(result)
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
@@ -461,6 +473,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL_NAME = "cn.huanri.app/android"
+        private const val DEBUG_TEST_ACTION = "com.huanri.debug.TEST_AD"
         private const val APP_STATE_KEY = "appState"
         private const val NOTIFICATION_PERMISSION_REQUEST = 902
         private const val REQUEST_PICK_AUDIO = 9101

@@ -177,6 +177,12 @@ class ReminderMonitorService : Service() {
         if (intent?.action == ACTION_UPDATE && previousConfig.isNotBlank()) {
             handler.post { handleUpdatedRules(previousConfig) }
         }
+        // 服务刚启动就直接跑一次测试广告
+        val testMode = intent?.getStringExtra(EXTRA_TEST_MODE)
+        if (!testMode.isNullOrBlank()) {
+            val testConfig = intent.getStringExtra(EXTRA_TEST_CONFIG).orEmpty()
+            handler.postDelayed({ runTestAdMode(testMode, testConfig) }, 600L)
+        }
         return START_STICKY
     }
 
@@ -864,8 +870,14 @@ class ReminderMonitorService : Service() {
     private fun showRedPacket(ruleId: String, bubbleOverride: String? = null): Boolean {
         // 旧气泡还在时先清掉，保证测试/重新出现都能看到
         if (redPacketView != null) removeRedPacket()
-        if (!Settings.canDrawOverlays(this)) return false
-        val bitmap = loadRedPacketBitmap() ?: return false
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "悬浮失败：没有悬浮窗权限", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val bitmap = loadRedPacketBitmap() ?: run {
+            Toast.makeText(this, "悬浮失败：缺少图片资源", Toast.LENGTH_SHORT).show()
+            return false
+        }
         return try {
             val metrics = resources.displayMetrics
             val circleSize = dp(56)
@@ -975,6 +987,7 @@ class ReminderMonitorService : Service() {
             }
             windowManager.addView(container, params)
             redPacketView = container
+            Toast.makeText(this, "悬浮气泡已出现", Toast.LENGTH_SHORT).show()
             redPacketCardView = cardView
             redPacketCircleView = circle
             redPacketParams = params
@@ -1099,9 +1112,18 @@ class ReminderMonitorService : Service() {
 
     /** 渲染一批知识弹幕（从右向左滚动，指定时长后自动消失）。 */
     private fun showDanmaku(rule: JSONObject): Boolean {
-        if (danmakuView != null) return false
-        if (!Settings.canDrawOverlays(this)) return false
-        if (isQuietHours(System.currentTimeMillis())) return false
+        if (danmakuView != null) {
+            Toast.makeText(this, "弹幕已在显示中", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "弹幕失败：没有悬浮窗权限", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (isQuietHours(System.currentTimeMillis())) {
+            Toast.makeText(this, "弹幕失败：当前处于免打扰时段", Toast.LENGTH_SHORT).show()
+            return false
+        }
         return try {
             val metrics = resources.displayMetrics
             val opacity =
@@ -1117,7 +1139,15 @@ class ReminderMonitorService : Service() {
                 else -> 9000L
             }
             val cards = readCards().shuffled().take(6)
-            if (cards.isEmpty()) return false
+            if (cards.isEmpty()) {
+                Toast.makeText(this, "弹幕失败：资料库是空的", Toast.LENGTH_SHORT).show()
+                return false
+            }
+            android.util.Log.d(
+                "Huanri",
+                "showDanmaku cards=${cards.size} opacity=$opacity fontSize=$fontSize " +
+                    "speed=$speed position=$position",
+            )
             val laneHeight = dp(fontSize + 14)
             val trackHeight: Int
             val trackTop: Int
@@ -1141,31 +1171,56 @@ class ReminderMonitorService : Service() {
                 clipChildren = false
             }
             val laneCount = (trackHeight / laneHeight).coerceAtLeast(1)
+            var added = 0
             for ((index, card) in cards.withIndex()) {
-                val front = plainPreview(card.optString("front"), 32)
-                if (front.isBlank()) continue
+                val front = plainPreview(card.optString("front"), 24)
+                val back = plainPreview(card.optString("back"), 40)
+                val text = listOf(front, back)
+                    .filter { it.isNotBlank() }
+                    .joinToString("  ·  ")
+                if (text.isBlank()) continue
                 val item = TextView(this).apply {
-                    text = front
+                    this.text = text
                     textSize = fontSize.toFloat()
                     setTextColor(0xFFFFFFFF.toInt())
                     alpha = opacity
+                    isSingleLine = true
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
                     setPadding(dp(14), dp(4), dp(14), dp(4))
                     background = roundedBackground(0x7A000000, dp(fontSize).toFloat())
                     setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
                 }
                 val lane = index % laneCount
+                // leftMargin 保持 0，用 translationX 定位，避免 WRAP_CONTENT 被挤压成竖排
                 container.addView(item, FrameLayout.LayoutParams(-2, -2).apply {
-                    leftMargin = metrics.widthPixels
+                    leftMargin = 0
                     topMargin = lane * laneHeight
                 })
-                item.post {
-                    val distance = metrics.widthPixels + item.width + dp(120)
-                    ObjectAnimator.ofFloat(item, View.TRANSLATION_X, 0f, -distance.toFloat()).apply {
-                        duration = durationMs + index * 900L
-                        startDelay = index * 700L
-                        start()
+                added += 1
+                item.translationX = metrics.widthPixels.toFloat()
+                val startAt = System.currentTimeMillis() + index * 700L
+                val totalMs = (durationMs + index * 900L).toFloat()
+                val stepper = object : Runnable {
+                    override fun run() {
+                        if (danmakuView !== container) return
+                        val elapsed = (System.currentTimeMillis() - startAt).toFloat()
+                        if (elapsed < 0f) {
+                            handler.postDelayed(this, 32L)
+                            return
+                        }
+                        val progress = (elapsed / totalMs).coerceIn(0f, 1f)
+                        val startX = metrics.widthPixels.toFloat()
+                        val endX = -(item.width + dp(80)).toFloat()
+                        item.translationX = startX + (endX - startX) * progress
+                        if (progress < 1f) handler.postDelayed(this, 16L)
                     }
                 }
+                handler.postDelayed(stepper, 0L)
+            }
+            if (added == 0) {
+                Toast.makeText(this, "弹幕失败：卡片内容为空", Toast.LENGTH_LONG).show()
+                return false
             }
             val params = WindowManager.LayoutParams(
                 metrics.widthPixels,
@@ -1183,8 +1238,15 @@ class ReminderMonitorService : Service() {
             windowManager.addView(container, params)
             danmakuView = container
             handler.postDelayed(danmakuRemoveTask, durationMs + 8000L)
+            Toast.makeText(
+                this,
+                "弹幕已出现（$position · ${added}条 · ${fontSize}sp）",
+                Toast.LENGTH_SHORT,
+            ).show()
             true
         } catch (error: Exception) {
+            android.util.Log.e("Huanri", "showDanmaku failed", error)
+            Toast.makeText(this, "弹幕失败：${error.message}", Toast.LENGTH_LONG).show()
             false
         }
     }
@@ -2268,7 +2330,10 @@ class ReminderMonitorService : Service() {
         val override = runCatching { JSONObject(configJson) }.getOrNull()
         val baseRule = readRules().firstOrNull { ruleHasTrigger(it, mode) }
             ?: readRules().firstOrNull()
-            ?: return
+        if (baseRule == null) {
+            Toast.makeText(this, "测试失败：还没有规则，先建一条规则", Toast.LENGTH_LONG).show()
+            return
+        }
         val rule = JSONObject(baseRule.toString())
         val modes = rule.optJSONArray("modes")
         if (modes != null && override != null) {
@@ -2416,6 +2481,8 @@ class ReminderMonitorService : Service() {
         const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
         const val EXTRA_CONFIG_JSON = "configJson"
         const val EXTRA_CONFIG_PATH = "configPath"
+        const val EXTRA_TEST_MODE = "testMode"
+        const val EXTRA_TEST_CONFIG = "testConfig"
 
         /** 与 Flutter 侧约定的监控配置文件（同一私有目录）。 */
         const val DEFAULT_CONFIG_FILE_NAME = "huanri_monitor_config.json"
@@ -2514,6 +2581,26 @@ class ReminderMonitorService : Service() {
             val service = activeInstance ?: return false
             service.handler.post { service.runTestAdMode(mode, configJson) }
             return true
+        }
+
+        /** 服务没运行时：拉起服务并在启动后执行一次测试广告。 */
+        fun startForTest(context: Context, mode: String, configJson: String) {
+            val intent = Intent(context, ReminderMonitorService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_TEST_MODE, mode)
+                putExtra(EXTRA_TEST_CONFIG, configJson)
+                val configFile = java.io.File(context.filesDir, DEFAULT_CONFIG_FILE_NAME)
+                if (configFile.exists()) {
+                    putExtra(EXTRA_CONFIG_PATH, configFile.absolutePath)
+                }
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            }
         }
 
         fun onAccessibilityForegroundChanged(packageName: String) {
