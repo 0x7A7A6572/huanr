@@ -98,6 +98,18 @@ class AndroidBridge {
   Future<String?> pickAudioFile() =>
       _channel.invokeMethod<String>('pickAudioFile');
 
+  /// 开机自动启动监控（原生侧持久化，由 BootReceiver 读取）。
+  Future<void> setBootAutoStart(bool enabled) async {
+    await _channel.invokeMethod<bool>('setBootAutoStart', <String, Object?>{
+      'enabled': enabled,
+    });
+  }
+
+  Future<bool> isBootAutoStart() async {
+    final bool? value = await _channel.invokeMethod<bool>('isBootAutoStart');
+    return value ?? false;
+  }
+
   /// 用原生悬浮卡组件预览一张卡片（与真实提醒完全同一套渲染，不计统计）。
   Future<bool> previewReminderCard(String cardJson) async {
     final bool? ok = await _channel.invokeMethod<bool>(

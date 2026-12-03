@@ -1477,6 +1477,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   bool overlayAccess = false;
   bool notificationAccess = false;
   bool batteryExemption = false;
+  bool bootAutoStart = false;
 
   @override
   void initState() {
@@ -1503,6 +1504,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       bridge.hasOverlayPermission(),
       bridge.hasNotificationPermission(),
       bridge.isIgnoringBatteryOptimizations(),
+      bridge.isBootAutoStart(),
     ]);
     if (!mounted) return;
     setState(() {
@@ -1511,6 +1513,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       overlayAccess = values[2];
       notificationAccess = values[3];
       batteryExemption = values[4];
+      bootAutoStart = values[5];
     });
   }
 
@@ -1649,6 +1652,25 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                       : null,
                 ),
               ]),
+            ),
+            const SizedBox(height: 24),
+            const SectionTitle('启动'),
+            const SizedBox(height: 10),
+            Card(
+              child: SwitchListTile(
+                value: bootAutoStart,
+                onChanged: (bool value) async {
+                  await bridge.setBootAutoStart(value);
+                  if (mounted) setState(() => bootAutoStart = value);
+                },
+                title: const Text('开机自动启动',
+                    style: TextStyle(fontSize: 14, color: ink)),
+                subtitle: const Text('重启手机后自动恢复监控服务，无需再手动开启',
+                    style: TextStyle(fontSize: 12, color: muted)),
+                activeThumbColor: primary,
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+              ),
             ),
             const SizedBox(height: 24),
             const SectionTitle('权限状态'),
