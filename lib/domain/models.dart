@@ -1,13 +1,101 @@
 import 'package:material_ui/material_ui.dart';
 
-enum StudyCardType { flip, knowledge, task }
+/// 答案区围栏语法：`::: answer` 开头、`:::` 结尾，可在一张卡里出现多次。
+const String answerFenceOpen = '::: answer';
+const String answerFenceClose = ':::';
+
+final RegExp _answerOpenPattern = RegExp(r'^\s*:::\s*answer\b', caseSensitive: false);
+
+/// 正文里是否包含答案区。
+bool hasAnswerBlocks(String source) => source
+    .split(RegExp(r'\r?\n'))
+    .any((String line) => _answerOpenPattern.hasMatch(line));
+
+/// 把一段答案内容包成标准答案区块。
+String buildAnswerBlock(String content) {
+  final String body = content.trim();
+  return body.isEmpty
+      ? '$answerFenceOpen\n$answerFenceClose'
+      : '$answerFenceOpen\n$body\n$answerFenceClose';
+}
+
+/// 新卡片格式的组装入口：正文保持原样，答案写进 `::: answer ... :::` 围栏。
+/// 已经带答案区的正文不会重复追加。
+String composeAnswerContent(String front, {String answer = ''}) {
+  final String body = answer.trim();
+  if (body.isEmpty) return front;
+  if (hasAnswerBlocks(front)) return front;
+  final String block = buildAnswerBlock(body);
+  final String main = front.trimRight();
+  if (main.trim().isEmpty) return block;
+  return '$main\n\n$block';
+}
+
+/// 仅用于兼容旧数据：把旧版 `back` 字段迁移进答案区。
+/// 新代码写答案请用 [composeAnswerContent] 或直接写 `::: answer` 围栏，不要再用 `back`。
+String composeCardContent(String front, {String back = ''}) =>
+    composeAnswerContent(front, answer: back);
+
+/// 卡片去重键：去掉 `::: answer ... :::` 答案区后的正文（忽略大小写与首尾空白）。
+/// 资料库里的正文可能带答案区，导入去重时统一按这个键比较。
+String cardDedupeKey(String source) =>
+    stripAnswerBlocks(source).trim().toLowerCase();
+
+/// 去掉正文里的答案区（用于列表摘要、分享题目、原生弹幕/通知预览等）。
+String stripAnswerBlocks(String source) {
+  final List<String> lines = source.replaceAll('\r\n', '\n').split('\n');
+  final List<String> out = <String>[];
+  bool inAnswer = false;
+  for (final String line in lines) {
+    final String trimmed = line.trim();
+    if (!inAnswer && _answerOpenPattern.hasMatch(trimmed)) {
+      inAnswer = true;
+      continue;
+    }
+    if (inAnswer && trimmed == answerFenceClose) {
+      inAnswer = false;
+      continue;
+    }
+    if (!inAnswer) out.add(line);
+  }
+  return out.join('\n').trim();
+}
+
+/// 提取正文里所有答案区的内容（用于分享答案）。
+String extractAnswerBlocksText(String source) {
+  final List<String> lines = source.replaceAll('\r\n', '\n').split('\n');
+  final List<String> blocks = <String>[];
+  final List<String> current = <String>[];
+  bool inAnswer = false;
+  for (final String line in lines) {
+    final String trimmed = line.trim();
+    if (!inAnswer && _answerOpenPattern.hasMatch(trimmed)) {
+      inAnswer = true;
+      current.clear();
+      continue;
+    }
+    if (inAnswer && trimmed == answerFenceClose) {
+      inAnswer = false;
+      final String text = current.join('\n').trim();
+      if (text.isNotEmpty) blocks.add(text);
+      current.clear();
+      continue;
+    }
+    if (inAnswer) current.add(line);
+  }
+  if (inAnswer) {
+    final String text = current.join('\n').trim();
+    if (text.isNotEmpty) blocks.add(text);
+  }
+  return blocks.join('\n\n');
+}
 
 /// 触发模式：每一种都是「吸引注意力 + 弹学习卡」的一种形式。
 enum TriggerType {
   /// 开屏广告：打开目标 App 时立刻弹出悬浮卡
   onOpen,
 
-  /// 中场广告：累计使用达到时长后插播一条
+  /// 插屏广告：累计使用达到时长后插播一条
   afterMinutes,
 
   /// 通知栏广告：投放一条诱饵通知，点击打开资料
@@ -16,7 +104,7 @@ enum TriggerType {
   /// 悬浮广告（占位）：目标 App 内随机飘出悬浮红包，点击打开资料
   floating,
 
-  /// 看广告复活（占位）：用太久就锁定，学够一定的量才能继续用
+  /// 全屏广告（占位）：用太久就锁定，学够一定的量才能继续用
   revive,
 
   /// 弹幕广告：目标 App 内飘过一条条知识弹幕
@@ -26,10 +114,10 @@ enum TriggerType {
 extension TriggerTypeMeta on TriggerType {
   String get label => switch (this) {
         TriggerType.onOpen => '开屏广告',
-        TriggerType.afterMinutes => '中场广告',
+        TriggerType.afterMinutes => '插屏广告',
         TriggerType.notification => '通知栏广告',
         TriggerType.floating => '悬浮广告',
-        TriggerType.revive => '看广告复活',
+        TriggerType.revive => '全屏广告',
         TriggerType.danmaku => '弹幕广告',
       };
 
@@ -62,17 +150,33 @@ extension TriggerTypeMeta on TriggerType {
           true,
       };
 
+  /// 该模式是否提供「关闭方式」配置。
+  ///
+  /// 弹幕没有关闭交互；悬浮红包是常驻气泡（可收起/拖拽），都不属于「广告展示页关闭」。
+  bool get supportsCloseMethod => switch (this) {
+        TriggerType.onOpen ||
+        TriggerType.afterMinutes ||
+        TriggerType.notification ||
+        TriggerType.revive =>
+          true,
+        TriggerType.floating || TriggerType.danmaku => false,
+      };
+
   /// 该模式默认配置。
+  ///
+  /// 关闭方式（closeMethod / closeSeconds）只在 [supportsCloseMethod] 的模式上
+  /// 按需写入 mode.config，不放进默认值，方便识别旧数据并做迁移。
   Map<String, Object?> get defaultConfig =>
       switch (this) {
         TriggerType.onOpen => <String, Object?>{
             'cooldownSeconds': 60,
-            'skipSeconds': 5,
+            'restoreAnswerArea': false,
           },
         TriggerType.afterMinutes => <String, Object?>{
             'minutes': 30,
             'cooldownSeconds': 1800,
             'usageStyle': 'cumulative',
+            'restoreAnswerArea': false,
           },
         TriggerType.notification => <String, Object?>{
             'delayMinSeconds': 60,
@@ -88,9 +192,9 @@ extension TriggerTypeMeta on TriggerType {
           },
         TriggerType.revive => <String, Object?>{
             'minutes': 60,
-            'lockSeconds': 15,
             'cooldownSeconds': 1800,
             'usageStyle': 'continuous',
+            'restoreAnswerArea': false,
           },
         TriggerType.danmaku => <String, Object?>{
             'delayMinSeconds': 30,
@@ -108,7 +212,31 @@ extension TriggerTypeMeta on TriggerType {
 
 enum ContentSource { random, collection, fixed }
 
-enum CloseType { manual, automatic }
+/// 广告展示层的关闭方式（按模式配置，不是全局开关）。
+enum CloseMethod {
+  /// 手动关闭：关闭按钮立即可用。
+  manual,
+
+  /// 倒计时结束自动关闭。
+  automatic,
+
+  /// 倒计时结束手动关闭：倒计时结束前关闭按钮不可用，结束后可手动关。
+  countdownManual,
+}
+
+extension CloseMethodMeta on CloseMethod {
+  String get label => switch (this) {
+        CloseMethod.manual => '手动关闭',
+        CloseMethod.automatic => '倒计时结束自动关闭',
+        CloseMethod.countdownManual => '倒计时结束手动关闭',
+      };
+
+  String get shortLabel => switch (this) {
+        CloseMethod.manual => '手动关闭',
+        CloseMethod.automatic => '自动关闭',
+        CloseMethod.countdownManual => '倒计时后手动关闭',
+      };
+}
 
 /// 一个触发模式 + 它自己的配置（配置跟着模式走，不是全局）。
 class RuleMode {
@@ -129,6 +257,50 @@ class RuleMode {
   int get cooldownSeconds => intOf('cooldownSeconds', 60);
   int get minutes => intOf('minutes', 30);
 
+  /// 是否把答案区还原为普通正文直接展示（仅开屏/插屏/全屏模式提供）。
+  bool get restoreAnswerArea => config['restoreAnswerArea'] == true;
+
+  /// 该模式的关闭方式；旧数据由 [StudyRule.fromJson] 迁移补齐。
+  CloseMethod get closeMethod {
+    if (!type.supportsCloseMethod) return CloseMethod.manual;
+    final Object? raw = config['closeMethod'];
+    if (raw is String) {
+      for (final CloseMethod value in CloseMethod.values) {
+        if (value.name == raw) return value;
+      }
+    }
+    return switch (type) {
+      TriggerType.onOpen || TriggerType.revive => CloseMethod.countdownManual,
+      _ => CloseMethod.manual,
+    };
+  }
+
+  /// 关闭倒计时秒数；旧数据回退到 skipSeconds / lockSeconds。
+  int get closeSeconds {
+    final Object? raw = config['closeSeconds'];
+    if (raw is int && raw > 0) return raw;
+    final int fallback = switch (type) {
+      TriggerType.onOpen => (config['skipSeconds'] as int?) ?? 5,
+      TriggerType.revive => (config['lockSeconds'] as int?) ?? 15,
+      _ => 15,
+    };
+    return fallback > 0 ? fallback : 15;
+  }
+
+  /// 模式卡片上的一行关闭摘要，例如「倒计时 5 秒后可手动关闭」。
+  String get closeSummary => switch (closeMethod) {
+        CloseMethod.manual => '手动关闭',
+        CloseMethod.automatic => '倒计时 $closeSeconds 秒后自动关闭',
+        CloseMethod.countdownManual => '倒计时 $closeSeconds 秒后可手动关闭',
+      };
+
+  /// 规则列表 pill 用的短标签。
+  String get closeShortLabel => switch (closeMethod) {
+        CloseMethod.manual => '手动关闭',
+        CloseMethod.automatic => '自动 $closeSeconds 秒',
+        CloseMethod.countdownManual => '倒计时 $closeSeconds 秒',
+      };
+
   RuleMode withConfig(Map<String, Object?> next) =>
       RuleMode(type: type, config: next);
 
@@ -139,10 +311,20 @@ class RuleMode {
     return RuleMode(type: type, config: next);
   }
 
-  Map<String, Object?> toJson() => <String, Object?>{
-        'type': type.name,
-        'config': config,
-      };
+  Map<String, Object?> toJson() {
+    final Map<String, Object?> out = <String, Object?>{...config};
+    if (type.supportsCloseMethod) {
+      // 落盘时把关闭方式写成该模式自己的配置，兼容旧版全局字段迁移。
+      out['closeMethod'] = closeMethod.name;
+      out['closeSeconds'] = closeSeconds;
+      out.remove('skipSeconds');
+      out.remove('lockSeconds');
+    }
+    return <String, Object?>{
+      'type': type.name,
+      'config': out,
+    };
+  }
 
   factory RuleMode.fromJson(Map<String, Object?> json) {
     final Object? rawType = json['type'];
@@ -161,20 +343,20 @@ class RuleMode {
   }
 }
 
+/// 一张学习资料：正文是 Markdown 源文（可包含多个 `::: answer ... :::` 答案区），
+/// 没有「知识类型」区分；旧 JSON 里的 type / back 字段在读取时兼容迁移。
 class StudyCard {
   StudyCard({
     required this.id,
-    required this.type,
     required this.front,
-    this.back = '',
     this.tag = '',
     this.hits = 0,
   });
 
   final int id;
-  final StudyCardType type;
+
+  /// 正文 Markdown 源文（答案区用 `::: answer ... :::` 围栏表示）。
   final String front;
-  final String back;
   final String tag;
 
   /// 「砍一刀」进度：累计记住次数，达到掌握所需次数即视为已掌握。
@@ -185,40 +367,46 @@ class StudyCard {
 
   bool get mastered => hits >= masteryHits;
 
+  bool get hasAnswers => hasAnswerBlocks(front);
+
   Map<String, Object?> toJson() => <String, Object?>{
         'id': id,
-        'type': type.name,
         'front': front,
-        'back': back,
         'tag': tag,
         'hits': hits,
       };
 
+  /// 兼容旧数据：带 type 字段的读取时忽略；旧 flip 卡的 back 包进答案区，
+  /// 正文 front 保留为正文，不丢用户内容。
   factory StudyCard.fromJson(Map<String, Object?> json) {
+    final Object? rawId = json['id'];
+    final int id = rawId is num
+        ? rawId.toInt()
+        : int.tryParse('${rawId ?? ''}') ?? 0;
+    final Object? rawFront = json['front'];
+    final Object? rawBack = json['back'];
+    final Object? rawTag = json['tag'];
+    final Object? rawHits = json['hits'];
+    String front = rawFront is String ? rawFront : '';
+    // 兼容旧数据：旧 type 字段不读取；旧 flip 卡的 back 迁入答案区。
+    final String back = rawBack is String ? rawBack.trim() : '';
+    if (back.isNotEmpty && !hasAnswerBlocks(front)) {
+      front = composeCardContent(front, back: back);
+    }
     return StudyCard(
-      id: json['id'] as int,
-      type: StudyCardType.values.byName(json['type'] as String),
-      front: json['front'] as String,
-      back: json['back'] as String,
-      tag: json['tag'] as String,
-      hits: (json['hits'] as int?) ?? 0,
+      id: id,
+      front: front,
+      tag: rawTag is String ? rawTag : '',
+      hits: rawHits is num ? rawHits.toInt() : 0,
     );
   }
 
   StudyCard copyWith({int? hits}) => StudyCard(
         id: id,
-        type: type,
         front: front,
-        back: back,
         tag: tag,
         hits: hits ?? this.hits,
       );
-
-  String get typeLabel => switch (type) {
-        StudyCardType.flip => '回忆卡',
-        StudyCardType.knowledge => '知识点',
-        StudyCardType.task => '轻任务',
-      };
 }
 
 /// 短视频式刷题里的「评论」= 本地笔记：只存本机，跟着卡片走。
@@ -262,8 +450,6 @@ class StudyRule {
     required this.packageName,
     required List<RuleMode> modes,
     required this.source,
-    required this.closeType,
-    required this.seconds,
     required this.collectionName,
     this.fixedCardId,
     this.packageNames = const <String>[],
@@ -281,12 +467,10 @@ class StudyRule {
   final List<String> packageNames;
   final List<String> appNames;
 
-  /// 全部触发模式，每个模式自带配置。
+  /// 全部触发模式，每个模式自带配置（含各自关闭方式）。
   final List<RuleMode> modes;
 
   final ContentSource source;
-  final CloseType closeType;
-  final int seconds;
 
   /// 主卡片集（=collectionNames 首个，兼容旧数据）。
   final String collectionName;
@@ -346,8 +530,6 @@ class StudyRule {
         'packageName': packageName,
         'modes': modes.map((RuleMode mode) => mode.toJson()).toList(),
         'source': source.name,
-        'closeType': closeType.name,
-        'seconds': seconds,
         'collectionName': collectionName,
         'fixedCardId': fixedCardId,
         'packageNames': effectivePackages,
@@ -409,14 +591,68 @@ class StudyRule {
       }
     }
 
+    // 旧版全局关闭方式（closeType / seconds）迁入各模式的配置。
+    final String legacyClose =
+        json['closeType'] is String ? json['closeType'] as String : 'manual';
+    final int legacySecondsRaw =
+        json['seconds'] is int ? json['seconds'] as int : 15;
+    final int legacySeconds = legacySecondsRaw > 0 ? legacySecondsRaw : 15;
+    final List<RuleMode> migratedModes = modes.map<RuleMode>((RuleMode mode) {
+      if (!mode.type.supportsCloseMethod ||
+          mode.config.containsKey('closeMethod')) {
+        return mode;
+      }
+      String method;
+      int secs;
+      switch (mode.type) {
+        case TriggerType.onOpen:
+          final Object? skip = mode.config['skipSeconds'];
+          final int skipSeconds = skip is int ? skip : 5;
+          if (legacyClose == 'automatic') {
+            method = CloseMethod.automatic.name;
+            secs = legacySeconds;
+          } else if (skipSeconds <= 0) {
+            method = CloseMethod.manual.name;
+            secs = legacySeconds;
+          } else {
+            method = CloseMethod.countdownManual.name;
+            secs = skipSeconds;
+          }
+        case TriggerType.revive:
+          final Object? lock = mode.config['lockSeconds'];
+          final int lockSeconds = lock is int ? lock : 15;
+          if (legacyClose == 'automatic') {
+            method = CloseMethod.automatic.name;
+            secs = legacySeconds;
+          } else if (lockSeconds <= 0) {
+            method = CloseMethod.manual.name;
+            secs = legacySeconds;
+          } else {
+            method = CloseMethod.countdownManual.name;
+            secs = lockSeconds;
+          }
+        case TriggerType.afterMinutes ||
+              TriggerType.notification ||
+              TriggerType.floating ||
+              TriggerType.danmaku:
+          method = legacyClose == 'automatic'
+              ? CloseMethod.automatic.name
+              : CloseMethod.manual.name;
+          secs = legacySeconds;
+      }
+      return mode.withConfig(<String, Object?>{
+        ...mode.config,
+        'closeMethod': method,
+        'closeSeconds': secs,
+      });
+    }).toList(growable: false);
+
     return StudyRule(
       id: json['id'] as int,
       appName: json['appName'] as String,
       packageName: json['packageName'] as String,
-      modes: modes,
+      modes: migratedModes,
       source: ContentSource.values.byName(json['source'] as String),
-      closeType: CloseType.values.byName(json['closeType'] as String),
-      seconds: json['seconds'] as int,
       collectionName: json['collectionName'] as String,
       fixedCardId: json['fixedCardId'] as int?,
       packageNames: readList('packageNames', 'packageName'),
@@ -440,8 +676,6 @@ class StudyRule {
       appNames: appNames,
       modes: modes,
       source: source ?? this.source,
-      closeType: closeType,
-      seconds: seconds,
       collectionName: collectionName ?? this.collectionName,
       collectionNames: collectionNames ?? this.collectionNames,
       fixedCardId: clearFixedCardId ? null : fixedCardId ?? this.fixedCardId,
@@ -462,6 +696,16 @@ class StudyRule {
         ContentSource.collection => effectiveCollections.join('、'),
         ContentSource.fixed => '固定一张卡片',
       };
-  String get closeLabel =>
-      closeType == CloseType.manual ? '手动关闭' : '自动 $seconds 秒';
+  /// 各适用模式关闭方式的汇总标签。
+  String get closeLabel {
+    final List<String> labels = <String>[];
+    for (final RuleMode mode in modes) {
+      if (!mode.type.supportsCloseMethod) continue;
+      final String label = mode.closeShortLabel;
+      if (!labels.contains(label)) labels.add(label);
+    }
+    if (labels.isEmpty) return '手动关闭';
+    if (labels.length > 2) return '按模式关闭';
+    return labels.join(' / ');
+  }
 }

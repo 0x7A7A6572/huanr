@@ -1,14 +1,17 @@
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:video_player/video_player.dart';
 
 import '../app_theme.dart';
+import '../domain/models.dart';
 import '../services/media_store.dart';
 import '../services/url_opener.dart';
 
-/// 统一的卡片内容渲染：支持 Markdown（标题/加粗/列表/代码/表格/链接/图片）。
+/// 统一的卡片内容渲染：支持 Markdown（标题/加粗/列表/代码/表格/链接/图片）、
+/// 内嵌媒体，以及用 `::: answer ... :::` 围栏写出的答案区（默认模糊遮住，点击切换显隐）。
 ///
 /// 悬停提醒卡是原生 Android 视图，无法渲染 Markdown，因此在原生侧会退化为
 /// 纯文本；App 内的资料库、刷题、预览统一走这里。
@@ -20,6 +23,8 @@ class MarkdownView extends StatelessWidget {
     this.maxLines,
     this.alignment = WrapAlignment.start,
     this.bold = false,
+    this.dark = false,
+    this.enableAnswerBlocks = true,
     super.key,
   });
 
@@ -32,57 +37,133 @@ class MarkdownView extends StatelessWidget {
   /// 整段加粗（回忆卡题目用，和答案区分开）。
   final bool bold;
 
+  /// 深色沉浸场景（刷题/视频流）下答案区的配色。
+  final bool dark;
+
+  /// 是否解析 `::: answer` 围栏块（助手聊天等普通 Markdown 可关闭）。
+  final bool enableAnswerBlocks;
+
   /// 媒体占位语法：`@[video](url)` / `@[audio](url)`。
   static final RegExp _mediaPattern =
       RegExp(r'@\[(video|audio)\]\(([^)\s]+)\)');
 
+  /// 答案区开围栏。
+  static final RegExp _answerOpenPattern =
+      RegExp(r'^\s*:::\s*answer\b', caseSensitive: false);
+
   @override
   Widget build(BuildContext context) {
-    final List<_MdSegment> segments = _splitMedia(data);
-    if (segments.length == 1 && segments.first.text != null) {
-      return _buildMarkdown(context, segments.first.text!);
+    final List<_MdPiece> pieces = _parsePieces(data);
+    if (pieces.length == 1 && pieces.first.text != null) {
+      return _buildMarkdown(context, pieces.first.text!);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        for (final _MdSegment segment in segments)
-          if (segment.text != null)
-            _buildMarkdown(context, segment.text!)
-          else
+        for (final _MdPiece piece in pieces)
+          if (piece.text != null)
+            _buildMarkdown(context, piece.text!)
+          else if (piece.kind != null)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: _MarkdownMedia(
-                uri: segment.url!,
-                kind: segment.kind!,
+                uri: piece.url!,
+                kind: piece.kind!,
                 fontSize: fontSize,
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: _AnswerBlockView(
+                content: piece.answer ?? '',
+                fontSize: fontSize,
+                color: color,
+                alignment: alignment,
+                dark: dark,
               ),
             ),
       ],
     );
   }
 
-  List<_MdSegment> _splitMedia(String source) {
-    final List<_MdSegment> segments = <_MdSegment>[];
+  /// 先按 `::: answer ... :::` 拆答案区，再在普通文本里拆媒体占位。
+  List<_MdPiece> _parsePieces(String source) {
+    if (!enableAnswerBlocks) return _splitMedia(source);
+    final List<_MdPiece> pieces = <_MdPiece>[];
+    final List<String> lines = source.replaceAll('\r\n', '\n').split('\n');
+    final StringBuffer outside = StringBuffer();
+    final List<String> answerLines = <String>[];
+    bool inAnswer = false;
+
+    void flushOutside() {
+      final String text = outside.toString();
+      outside.clear();
+      if (text.trim().isNotEmpty) pieces.addAll(_splitMedia(text));
+    }
+
+    void flushAnswer() {
+      pieces.add(_MdPiece.answer(answerLines.join('\n').trim()));
+      answerLines.clear();
+    }
+
+    for (final String line in lines) {
+      final String trimmed = line.trim();
+      if (!inAnswer && _answerOpenPattern.hasMatch(trimmed)) {
+        flushOutside();
+        inAnswer = true;
+        answerLines.clear();
+        continue;
+      }
+      if (inAnswer && trimmed == ':::') {
+        flushAnswer();
+        inAnswer = false;
+        continue;
+      }
+      if (inAnswer) {
+        answerLines.add(line);
+      } else {
+        outside.writeln(line);
+      }
+    }
+    if (inAnswer) flushAnswer();
+    flushOutside();
+    return pieces;
+  }
+
+  List<_MdPiece> _splitMedia(String source) {
+    final List<_MdPiece> pieces = <_MdPiece>[];
     int last = 0;
     for (final Match match in _mediaPattern.allMatches(source)) {
       if (match.start > last) {
-        segments.add(_MdSegment(text: source.substring(last, match.start)));
+        pieces.add(_MdPiece.text(source.substring(last, match.start)));
       }
-      segments.add(_MdSegment(kind: match.group(1), url: match.group(2)));
+      pieces.add(_MdPiece.media(match.group(1), match.group(2)));
       last = match.end;
     }
     if (last < source.length) {
-      segments.add(_MdSegment(text: source.substring(last)));
+      pieces.add(_MdPiece.text(source.substring(last)));
     }
-    return segments
-        .where((_MdSegment segment) =>
-            (segment.text?.trim().isNotEmpty ?? false) || segment.kind != null)
+    return pieces
+        .where((_MdPiece piece) =>
+            (piece.text?.trim().isNotEmpty ?? false) || piece.kind != null)
         .toList();
+  }
+
+  /// Markdown 里没有原生待办清单语法，把 `- [ ]` / `- [x]` 换成显眼方框。
+  static String _prepareTaskList(String source) {
+    return source.replaceAllMapped(
+      RegExp(r'^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$', multiLine: true),
+      (Match match) {
+        final bool checked = match.group(2)!.toLowerCase() == 'x';
+        return '${match.group(1)}- ${checked ? '☑' : '☐'} ${match.group(3)}';
+      },
+    );
   }
 
   Widget _buildMarkdown(BuildContext context, String source) {
     final Widget body = MarkdownBody(
-      data: source,
+      data: _prepareTaskList(source),
       selectable: false,
       fitContent: true,
       onTapLink: (String text, String? href, String title) {
@@ -133,45 +214,142 @@ class MarkdownView extends StatelessWidget {
             fontSize: fontSize,
             color: color,
             fontWeight: bold ? FontWeight.w700 : FontWeight.w400),
-        blockquote: TextStyle(fontSize: fontSize, color: muted),
-        blockquoteDecoration: const BoxDecoration(
-          color: softTeal,
-          borderRadius: BorderRadius.all(Radius.circular(8)),
+        blockquote: TextStyle(fontSize: fontSize, color: dark ? color : muted),
+        blockquoteDecoration: BoxDecoration(
+          color: dark ? Colors.white.withValues(alpha: 0.08) : orcaSecondary,
+          borderRadius: const BorderRadius.all(Radius.circular(8)),
         ),
         code: TextStyle(
             fontSize: fontSize - 1,
-            color: brand,
-            backgroundColor: softTeal,
+            color: dark ? color : ink,
+            backgroundColor:
+                dark ? Colors.white.withValues(alpha: 0.08) : orcaSecondary,
             fontFamily: 'monospace'),
         codeblockDecoration: BoxDecoration(
-          color: const Color(0xFFF5F7FA),
+          color: dark ? Colors.white.withValues(alpha: 0.08) : orcaSecondary,
           borderRadius: BorderRadius.circular(10),
         ),
         codeblockPadding: const EdgeInsets.all(10),
-        a: const TextStyle(color: brand, decoration: TextDecoration.underline),
+        a: TextStyle(
+            color: dark ? color : brand,
+            decoration: TextDecoration.underline),
         strong: TextStyle(fontWeight: FontWeight.w700, color: color),
         em: TextStyle(fontStyle: FontStyle.italic, color: color),
         tableHead: TextStyle(
             fontWeight: FontWeight.w700, fontSize: fontSize - 1, color: color),
         tableBody: TextStyle(fontSize: fontSize - 1, color: color),
-        tableBorder: TableBorder.all(color: const Color(0xFFE3E8F0)),
-        horizontalRuleDecoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: Color(0xFFE3E8F0))),
+        tableBorder: TableBorder.all(
+            color:
+                dark ? Colors.white.withValues(alpha: 0.18) : orcaBorder),
+        horizontalRuleDecoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+                color:
+                    dark ? Colors.white.withValues(alpha: 0.18) : orcaBorder),
+          ),
         ),
       ),
     );
 
     if (maxLines == null) return body;
-    // 列表中做摘要：限制高度，避免长 Markdown 撑爆卡片
-    return ClipRRect(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: fontSize * 1.55 * maxLines!),
+    // 列表中做摘要：限制高度，避免长 Markdown 撑爆卡片；超出部分直接裁掉，
+    // 底部加一层渐隐遮罩，看起来就是「还有更多」的省略效果。
+    final double maxHeight = fontSize * 1.55 * maxLines!;
+    return SizedBox(
+      height: maxHeight,
+      child: ClipRect(
         child: OverflowBox(
           alignment: Alignment.topLeft,
           maxHeight: double.infinity,
-          child: body,
+          child: _ClipLinesPass(child: body),
         ),
       ),
+    );
+  }
+}
+
+/// 列表摘要裁剪用：限制了 maxLines 时，答案区不再用 Stack + 模糊（会撑出 / 截断异常），
+/// 直接按普通正文显示内容，整体高度由外层 ClipRect 裁掉。
+class _ClipLinesScope extends InheritedWidget {
+  const _ClipLinesScope({required super.child});
+
+  static bool isClipped(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ClipLinesScope>() != null;
+
+  @override
+  bool updateShouldNotify(covariant _ClipLinesScope oldWidget) => false;
+}
+
+class _ClipLinesPass extends StatelessWidget {
+  const _ClipLinesPass({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      _ClipLinesScope(child: child);
+}
+
+/// 答案块：默认模糊遮住，点击切换显示 / 隐藏，一张卡可放多个，不显示任何提示文字。
+class _AnswerBlockView extends StatefulWidget {
+  const _AnswerBlockView({
+    required this.content,
+    required this.fontSize,
+    required this.color,
+    required this.alignment,
+    required this.dark,
+  });
+
+  final String content;
+  final double fontSize;
+  final Color color;
+  final WrapAlignment alignment;
+  final bool dark;
+
+  @override
+  State<_AnswerBlockView> createState() => _AnswerBlockViewState();
+}
+
+class _AnswerBlockViewState extends State<_AnswerBlockView> {
+  bool revealed = false;
+
+  void _toggle() => setState(() => revealed = !revealed);
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.content.trim().isEmpty) return const SizedBox.shrink();
+    // 答案内容按普通正文显示：容器无边框/圆角/背景/内边距，只保留模糊遮罩与点击切换。
+    // 列表摘要（maxLines 裁剪）场景下不画模糊遮罩，直接显示内容，由外层统一裁剪。
+    final Widget content = MarkdownView(
+      widget.content,
+      fontSize: widget.fontSize,
+      color: widget.color,
+      alignment: widget.alignment,
+      dark: widget.dark,
+      enableAnswerBlocks: false,
+    );
+    if (_ClipLinesScope.isClipped(context)) return content;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _toggle,
+      child: revealed
+          ? content
+          : Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                ImageFiltered(
+                  imageFilter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+                  child: IgnorePointer(child: content),
+                ),
+                Positioned.fill(
+                  child: Container(
+                    color: widget.dark
+                        ? Colors.black.withValues(alpha: 0.28)
+                        : Colors.white.withValues(alpha: 0.32),
+                  ),
+                ),
+              ],
+            ),
     );
   }
 }
@@ -222,313 +400,10 @@ class _LocalMarkdownImage extends StatelessWidget {
   }
 }
 
-/// 带工具栏与实时预览的 Markdown 输入框。
-class MarkdownField extends StatefulWidget {
-  const MarkdownField({
-    required this.controller,
-    this.hintText = '',
-    this.required = false,
-    this.requiredMessage = '请填写内容',
-    this.minLines = 3,
-    super.key,
-  });
-
-  final TextEditingController controller;
-  final String hintText;
-  final bool required;
-  final String requiredMessage;
-  final int minLines;
-
-  @override
-  State<MarkdownField> createState() => _MarkdownFieldState();
-}
-
-class _MarkdownFieldState extends State<MarkdownField> {
-  bool previewing = false;
-  final FocusNode focusNode = FocusNode();
-
-  String get text => widget.controller.text;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_onTextChanged);
-  }
-
-  @override
-  void dispose() {
-    widget.controller.removeListener(_onTextChanged);
-    focusNode.dispose();
-    super.dispose();
-  }
-
-  void _onTextChanged() {
-    if (mounted) setState(() {});
-  }
-
-  /// 在光标位置包裹/插入 Markdown 语法。
-  void _wrap(String before, String after, [String placeholder = '']) {
-    final TextSelection selection = widget.controller.selection;
-    final String value = widget.controller.text;
-    final int start = selection.start < 0 ? value.length : selection.start;
-    final int end = selection.end < 0 ? value.length : selection.end;
-    final String selected =
-        value.substring(start, end).isEmpty ? placeholder : value.substring(start, end);
-    final String updated = value.replaceRange(start, end, '$before$selected$after');
-    widget.controller.value = TextEditingValue(
-      text: updated,
-      selection: TextSelection.collapsed(
-          offset: start + before.length + selected.length),
-    );
-    setState(() {});
-  }
-
-  void _insertLine(String prefix) {
-    final TextSelection selection = widget.controller.selection;
-    final String value = widget.controller.text;
-    final int start = selection.start < 0 ? value.length : selection.start;
-    final int lineStart = value.lastIndexOf('\n', start > 0 ? start - 1 : 0);
-    final int insertAt = lineStart < 0 ? 0 : lineStart + 1;
-    final String updated = value.replaceRange(insertAt, insertAt, prefix);
-    widget.controller.value = TextEditingValue(
-      text: updated,
-      selection: TextSelection.collapsed(offset: insertAt + prefix.length),
-    );
-    setState(() {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        // 工具栏用 Wrap 自动换行，保证所有按钮始终可见（不再横向滚出屏幕）
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            TextButton.icon(
-              onPressed: () => setState(() => previewing = !previewing),
-              icon: Icon(
-                  previewing ? Icons.edit_outlined : Icons.visibility_outlined,
-                  size: 16),
-              label: Text(previewing ? '编辑' : '预览'),
-              style: TextButton.styleFrom(
-                  foregroundColor: brand,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: const Size(0, 32),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(fontSize: 12)),
-            ),
-            _toolButton(Icons.format_bold_rounded,
-                () => _wrap('**', '**', '加粗')),
-            _toolButton(Icons.format_italic_rounded,
-                () => _wrap('*', '*', '斜体')),
-            _toolButton(Icons.title_rounded, () => _insertLine('## ')),
-            _toolButton(Icons.format_list_bulleted_rounded,
-                () => _insertLine('- ')),
-            _toolButton(Icons.code_rounded, () => _wrap('`', '`', '代码')),
-            _toolButton(Icons.link_rounded,
-                () => _wrap('[', '](https://)', '链接文字')),
-            _toolButton(Icons.image_outlined, _insertImage),
-            _toolButton(Icons.videocam_outlined, _insertVideo),
-            _toolButton(Icons.audiotrack_rounded, _insertAudio),
-          ],
-        ),
-        const SizedBox(height: 2),
-        if (previewing)
-          Container(
-            width: double.infinity,
-            constraints: const BoxConstraints(minHeight: 96),
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: text.trim().isEmpty
-                ? Text(widget.hintText,
-                    style: const TextStyle(fontSize: 14, color: muted))
-                : MarkdownView(text, fontSize: 14),
-          )
-        else
-          Container(
-            height: 168,
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFFF7F8FA),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFE3E8F0)),
-            ),
-            // 用 EditableText（无任何 Material 装饰），彻底避免主题的
-            // InputDecorator 边框/填充混进来；hint 自己画在底层。
-            child: SingleChildScrollView(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => focusNode.requestFocus(),
-                child: Stack(
-                  children: <Widget>[
-                    if (text.isEmpty)
-                      Text(
-                        widget.hintText,
-                        style: const TextStyle(
-                            fontSize: 13, height: 1.5, color: muted),
-                      ),
-                    EditableText(
-                      controller: widget.controller,
-                      focusNode: focusNode,
-                      style:
-                          const TextStyle(fontSize: 14, height: 1.5, color: ink),
-                      cursorColor: primary,
-                      backgroundCursorColor: const Color(0xFFB9C9C6),
-                      selectionColor: softTeal,
-                      maxLines: null,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
-                      rendererIgnoresPointer: false,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
-  /// 图片按钮：可选网络链接或从相册插入本地图片。
-  Future<void> _insertImage() async {
-    final String? choice = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.white,
-      builder: (BuildContext sheetContext) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          ListTile(
-            leading: const Icon(Icons.link_rounded, color: brand),
-            title: const Text('网络图片链接'),
-            subtitle: const Text('插入 https:// 开头的图片地址'),
-            onTap: () => Navigator.pop(sheetContext, 'link'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.photo_library_outlined, color: brand),
-            title: const Text('从相册选择'),
-            subtitle: const Text('图片会复制到 App 内，离线也能看'),
-            onTap: () => Navigator.pop(sheetContext, 'album'),
-          ),
-        ]),
-      ),
-    );
-    if (choice == 'link') {
-      _wrap('![', '](https://)', '图片描述');
-      return;
-    }
-    if (choice != 'album') return;
-    final String? uri = await MediaStore.pickImage();
-    if (uri == null) return;
-    final TextSelection selection = widget.controller.selection;
-    final String value = widget.controller.text;
-    final int start = selection.start < 0 ? value.length : selection.start;
-    final int end = selection.end < 0 ? value.length : selection.end;
-    final String insertion = '\n![]($uri)\n';
-    widget.controller.value = TextEditingValue(
-      text: value.replaceRange(start, end, insertion),
-      selection: TextSelection.collapsed(offset: start + insertion.length),
-    );
-    setState(() {});
-  }
-
-  /// 视频按钮：可从相册选视频或插入网络视频地址。
-  Future<void> _insertVideo() async {
-    final String? choice = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.white,
-      builder: (BuildContext sheetContext) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          ListTile(
-            leading: const Icon(Icons.video_library_outlined, color: brand),
-            title: const Text('从相册选择视频'),
-            subtitle: const Text('最长 3 分钟，会复制到 App 内'),
-            onTap: () => Navigator.pop(sheetContext, 'album'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.link_rounded, color: brand),
-            title: const Text('视频链接'),
-            subtitle: const Text('插入 https:// 开头的视频地址'),
-            onTap: () => Navigator.pop(sheetContext, 'link'),
-          ),
-        ]),
-      ),
-    );
-    if (choice == 'link') {
-      _wrap('@[video](', ')', 'https://');
-      return;
-    }
-    if (choice != 'album') return;
-    final String? uri = await MediaStore.pickVideo();
-    if (uri == null) return;
-    _insertRaw('\n@[video]($uri)\n');
-  }
-
-  /// 音频按钮：可从文件选择器插入本地音频，或填网络音频链接。
-  Future<void> _insertAudio() async {
-    final String? choice = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.white,
-      builder: (BuildContext sheetContext) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
-          ListTile(
-            leading: const Icon(Icons.audiotrack_rounded, color: brand),
-            title: const Text('从本地选择音频'),
-            subtitle: const Text('mp3 / m4a / wav 等，会复制到 App 内'),
-            onTap: () => Navigator.pop(sheetContext, 'local'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.link_rounded, color: brand),
-            title: const Text('音频链接'),
-            subtitle: const Text('插入 https:// 开头的音频地址'),
-            onTap: () => Navigator.pop(sheetContext, 'link'),
-          ),
-        ]),
-      ),
-    );
-    if (choice == 'link') {
-      _wrap('@[audio](', ')', 'https://');
-      return;
-    }
-    if (choice != 'local') return;
-    final String? uri = await MediaStore.pickAudio();
-    if (uri == null) return;
-    _insertRaw('\n@[audio]($uri)\n');
-  }
-
-  void _insertRaw(String insertion) {
-    final TextSelection selection = widget.controller.selection;
-    final String value = widget.controller.text;
-    final int start = selection.start < 0 ? value.length : selection.start;
-    final int end = selection.end < 0 ? value.length : selection.end;
-    widget.controller.value = TextEditingValue(
-      text: value.replaceRange(start, end, insertion),
-      selection: TextSelection.collapsed(offset: start + insertion.length),
-    );
-    setState(() {});
-  }
-
-  Widget _toolButton(IconData icon, VoidCallback onTap) {
-    return IconButton(
-      onPressed: onTap,
-      icon: Icon(icon, size: 18),
-      color: muted,
-      splashRadius: 18,
-      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-      padding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      tooltip: null,
-    );
-  }
-}
-
 /// 纯文本版的 Markdown 输出（用于悬停卡片预览、系统分享等无法渲染的场合）。
 String stripMarkdown(String source) {
-  String result = source;
+  // 纯文本预览不展示答案区内容，避免剧透。
+  String result = stripAnswerBlocks(source);
   // 图片与链接：[text](url) / ![alt](url)
   result = result.replaceAllMapped(
       RegExp(r'!\[([^\]]*)\]\(([^)]*)\)'), (Match match) => match.group(1) ?? '');
@@ -552,16 +427,31 @@ String stripMarkdown(String source) {
   // 分隔线
   result = result.replaceAllMapped(
       RegExp(r'^\s{0,3}([-*_]\s*){3,}$', multiLine: true), (Match _) => '');
+  // 待办清单方框
+  result = result.replaceAllMapped(
+      RegExp(r'^\s*[-*+]\s+\[([ xX])\]\s+', multiLine: true),
+      (Match match) => '${match.group(1)!.toLowerCase() == 'x' ? '☑' : '☐'} ');
   return result.trim();
 }
 
-/// Markdown 内的一段内容：纯文本或媒体占位。
-class _MdSegment {
-  _MdSegment({this.text, this.kind, this.url});
+/// Markdown 内的一段内容：纯文本、媒体占位或答案区。
+class _MdPiece {
+  const _MdPiece.text(this.text)
+      : kind = null,
+        url = null,
+        answer = null;
+  const _MdPiece.media(this.kind, this.url)
+      : text = null,
+        answer = null;
+  const _MdPiece.answer(this.answer)
+      : text = null,
+        kind = null,
+        url = null;
 
   final String? text;
   final String? kind;
   final String? url;
+  final String? answer;
 }
 
 /// Markdown 内嵌视频/音频播放器（支持本地 huanri-media:// 与网络地址）。

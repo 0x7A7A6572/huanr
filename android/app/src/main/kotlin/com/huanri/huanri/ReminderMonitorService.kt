@@ -1,5 +1,7 @@
 package com.huanri.huanri
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Notification
@@ -11,7 +13,10 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -20,23 +25,76 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.TextPaint
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Random
+
+/**
+ * 艾宾浩斯遗忘曲线（简化版）间隔表：第 n 次「已记住」后，下次再出现的间隔。
+ * 索引 0 对应第 1 次（20 分钟），依次递增；第 10 次及以上统一取最后一项（60 天）。
+ * 如需调整复习节奏，只改这张表即可。
+ */
+private val EBBINGHAUS_INTERVAL_MS: LongArray = longArrayOf(
+    20 * 60_000L,           // 1 次：20 分钟
+    60 * 60_000L,           // 2 次：1 小时
+    9 * 60 * 60_000L,       // 3 次：9 小时
+    24 * 60 * 60_000L,      // 4 次：1 天
+    2 * 24 * 60 * 60_000L,  // 5 次：2 天
+    4 * 24 * 60 * 60_000L,  // 6 次：4 天
+    7 * 24 * 60 * 60_000L,  // 7 次：7 天
+    15 * 24 * 60 * 60_000L, // 8 次：15 天
+    30 * 24 * 60 * 60_000L, // 9 次：30 天
+    60 * 24 * 60 * 60_000L, // 10 次及以上：60 天
+)
+
+/** 艾宾浩斯间隔随机抖动幅度：±10%~15%，避免一批卡片同时到期。 */
+private const val EBBINGHAUS_JITTER_MIN = 0.10
+private const val EBBINGHAUS_JITTER_MAX = 0.15
+
+/** 第 [reviewCount] 次「已记住」后的基础间隔（毫秒，未加抖动）。 */
+private fun ebbinghausBaseIntervalMs(reviewCount: Int): Long {
+    val index = (reviewCount - 1).coerceIn(0, EBBINGHAUS_INTERVAL_MS.lastIndex)
+    return EBBINGHAUS_INTERVAL_MS[index]
+}
+
+/** 第 [reviewCount] 次「已记住」后的实际间隔（毫秒，基础间隔 ±10%~15% 随机抖动）。 */
+private fun ebbinghausIntervalMs(reviewCount: Int, random: Random = Random()): Long {
+    val base = ebbinghausBaseIntervalMs(reviewCount)
+    val magnitude = EBBINGHAUS_JITTER_MIN +
+        random.nextDouble() * (EBBINGHAUS_JITTER_MAX - EBBINGHAUS_JITTER_MIN)
+    val factor = if (random.nextBoolean()) 1.0 + magnitude else 1.0 - magnitude
+    return (base * factor).toLong()
+}
+
+/** 单张卡片的「已记住」复习记录；旧格式只存时间戳，读取时会迁移为 reviewCount=1。 */
+private data class CardReviewRecord(
+    val reviewCount: Int,
+    val lastRememberedAt: Long,
+    val intervalMs: Long,
+    val nextVisibleAt: Long,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("reviewCount", reviewCount)
+        .put("lastRememberedAt", lastRememberedAt)
+        .put("intervalMs", intervalMs)
+        .put("nextVisibleAt", nextVisibleAt)
+}
 
 class ReminderMonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
@@ -53,8 +111,6 @@ class ReminderMonitorService : Service() {
     private val firedDurationRules = mutableSetOf<String>()
     private val firedReviveRules = mutableSetOf<String>()
     private val lastContinuousFiredAt = mutableMapOf<String, Long>()
-    private var reviveCountdownTimer: CountDownTimer? = null
-    private var splashCountdownTimer: CountDownTimer? = null
     private var lockRewardLabel: TextView? = null
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
     private val lastAdNotificationAt = mutableMapOf<String, Long>()
@@ -75,9 +131,9 @@ class ReminderMonitorService : Service() {
     private var redPacketExpanded = false
     private var redPacketTuckTask: Runnable? = null
     private var redPacketWebView: WebView? = null
-    private var badge99Bitmap: android.graphics.Bitmap? = null
     // 弹幕广告状态
     private var danmakuView: View? = null
+    private var danmakuAnimator: ValueAnimator? = null
     private var danmakuSessionPackage = ""
     private val danmakuCount = mutableMapOf<String, Int>()
     private val lastDanmakuAt = mutableMapOf<String, Long>()
@@ -101,11 +157,59 @@ class ReminderMonitorService : Service() {
     private var reminderShowingBack = false
     private var reminderAccent = 0xFF3D7778.toInt()
     private var cardTemplateHtml: String? = null
-    private var midrollTemplateHtml: String? = null
-    private var previewMode = false
-    private var previewOnlyService = false
     private var reminderRule: JSONObject? = null
     private var closeTimer: CountDownTimer? = null
+    private var activeClosePolicy = ClosePolicy(CLOSE_MANUAL, 15)
+    /** 插屏知识卡（afterMinutes）弹出/收起用 scale+alpha 动画，标记当前层为插屏。 */
+    private var reminderPopAnimated = false
+    /** 插屏关闭动画进行中，避免重复触发。 */
+    private var reminderClosing = false
+    /** 插屏小弹窗的面板 View（收起的缩放/淡出作用在它上面，遮罩单独淡出）。 */
+    private var reminderPopupPanel: View? = null
+
+    /** 某个广告展示层的关闭策略：手动 / 倒计时后自动 / 倒计时后可手动。 */
+    private data class ClosePolicy(val method: String, val seconds: Int)
+
+    /**
+     * 「已记住」后卡片再次出现的冷却规则（可替换）。
+     * 默认实现为艾宾浩斯遗忘曲线简化版；选卡与展示逻辑只依赖本接口。
+     */
+    private interface CardCooldownRule {
+        /** 返回卡片在 rememberedAt 被第 reviewCount 次「已记住」后，最早可再次被选中的时间戳（毫秒）。 */
+        fun nextVisibleAt(card: JSONObject, rememberedAt: Long, reviewCount: Int): Long
+    }
+
+    /**
+     * 固定冷却规则（可选实现）：记住后固定 [cooldownMs] 内不再选中该卡。
+     * 默认已切换为 [EbbinghausCooldownRule]，如需旧行为可把 [cardCooldownRule] 换回本实现。
+     */
+    private class FixedCardCooldownRule(private val cooldownMs: Long) : CardCooldownRule {
+        override fun nextVisibleAt(card: JSONObject, rememberedAt: Long, reviewCount: Int): Long =
+            rememberedAt + cooldownMs
+    }
+
+    /**
+     * 艾宾浩斯遗忘曲线（简化版）冷却规则：按累计记住次数从 [EBBINGHAUS_INTERVAL_MS]
+     * 取下次出现间隔，并加 ±10%~15% 随机抖动，避免一批卡片同时到期。
+     */
+    private class EbbinghausCooldownRule : CardCooldownRule {
+        override fun nextVisibleAt(card: JSONObject, rememberedAt: Long, reviewCount: Int): Long =
+            rememberedAt + ebbinghausIntervalMs(reviewCount)
+    }
+
+    /** 可替换的卡片冷却规则：默认使用艾宾浩斯遗忘曲线。 */
+    private val cardCooldownRule: CardCooldownRule = EbbinghausCooldownRule()
+
+    /** 一条弹幕的绘制数据，由单个 Canvas 视图统一绘制。 */
+    private data class DanmakuItem(
+        val text: String,
+        val lane: Int,
+        /** 相对整段动画开始的延迟（毫秒），与动画进度同一条时间轴。 */
+        val startDelayMs: Long,
+        val durationMs: Long,
+        val textWidth: Float,
+        val textHeight: Float,
+    )
 
     private val monitorTask = object : Runnable {
         override fun run() {
@@ -126,16 +230,6 @@ class ReminderMonitorService : Service() {
         createNotificationChannel()
         startAsForegroundService()
         val previousConfig = configJson
-        // 预览请求：只展示指定卡片，不进入监控循环
-        if (intent?.action == ACTION_PREVIEW) {
-            val cardJson = intent.getStringExtra(EXTRA_CARD_JSON).orEmpty()
-            if (cardJson.isNotBlank()) {
-                previewOnlyService = !getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                    .getBoolean(ENABLED_KEY, false)
-                showPreviewCard(cardJson)
-            }
-            return START_NOT_STICKY
-        }
         val requestedConfigPath = intent?.getStringExtra(EXTRA_CONFIG_PATH)
         val requestedConfig = intent?.getStringExtra(EXTRA_CONFIG_JSON)
         if (!requestedConfigPath.isNullOrBlank()) {
@@ -357,218 +451,245 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    /** 中场广告：淘宝优惠券式居中弹窗（半透明遮罩 + 红包大礼包 + 底部关闭）。 */
+    /**
+     * 插屏广告（使用时长 afterMinutes）。
+     * 「直接显示资料」关闭（showContent=false）：只展示虚拟营销图（新人红包图，点击进统一详情页 showAdCard）。
+     * 「直接显示资料」开启（showContent=true）：直接复用知识卡弹窗（buildReminderCard，与开屏共用同一套渲染），
+     * 关闭方式 / 还原答案区等配置照常生效。
+     */
     private fun showMidroll(rule: JSONObject): Boolean {
         if (reminderView != null) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         if (!Settings.canDrawOverlays(this)) return false
-        return try {
-            val ruleId = rule.optInt("id")
-            val showContent = modeConfigBool(rule, "afterMinutes", "showContent", false)
-            val contentCard = if (showContent) chooseCard(rule) else null
-            val metrics = resources.displayMetrics
-            val overlay = FrameLayout(this).apply {
-                setBackgroundColor(0xA6000000.toInt())
-                // 礼盒要顶出面板，不能被 overlay 裁剪
-                clipChildren = false
+        val showContent = modeConfigBool(rule, "afterMinutes", "showContent", false)
+        val restoreAnswerArea =
+            modeConfigBool(rule, "afterMinutes", "restoreAnswerArea", false)
+        return if (showContent) showMidrollKnowledge(rule, restoreAnswerArea) else showMidrollPromo(rule, restoreAnswerArea)
+    }
+
+    /**
+     * 插屏「直接显示资料」开启：小尺寸居中弹窗（带遮罩，宽约屏宽 86%、高最多 70% 屏高、超出可滚动），
+     * 内容仍复用共享的知识卡渲染组件（createCardWebView / reminder_card.html，答案区与还原答案区逻辑不变），
+     * 不再用开屏那套全屏知识卡；关闭方式沿用 afterMinutes 的 closePolicy。
+     */
+    private fun showMidrollKnowledge(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
+        if (reminderView != null) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        val card = chooseCard(rule) ?: return false
+        val policy = closePolicyFor(rule, "afterMinutes")
+        activeClosePolicy = policy
+        val metrics = resources.displayMetrics
+        val accent = 0xFF3D7778.toInt()
+        val popupWidth = (metrics.widthPixels * 0.86f).toInt()
+        // 整体面板高度不超过 70% 屏高：WebView 高度上限 = 70% 屏高 − 底部按钮区/分隔线/内边距预留
+        val panelReserve = dp(48 + 24 + 2 + 4 + 12)
+        val maxWebHeight = ((metrics.heightPixels * 0.70f).toInt() - panelReserve)
+            .coerceAtLeast(dp(120))
+        val overlay = FrameLayout(this).apply { setBackgroundColor(0x99000000.toInt()) }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBackground(0xFFFFFFFF.toInt(), dp(24).toFloat())
+            clipChildren = false
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        // 共享知识卡 WebView：答案区模糊/点击揭示、还原答案区都走既有逻辑
+        var measured = false
+        // 内容按 WebView 实际渲染高度包紧（最小 120dp），超过 70% 屏高时固定高度改为内部滚动
+        val heightClient = object : android.webkit.WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                // #wrap 有 min-height:100% 会撑到当前 WebView 高度，不能用来量内容高度；
+                // 改量 #content 的 scrollHeight，再加上 #wrap 的上下 padding(22px*2)。
+                view.evaluateJavascript(
+                    "(function(){var c=document.getElementById('content');" +
+                        "if(!c) return 0;" +
+                        "return c.scrollHeight + 44;})()"
+                ) { value ->
+                    if (measured) return@evaluateJavascript
+                    val cssHeight = value?.trim()?.trim('"')?.toFloatOrNull()
+                        ?: return@evaluateJavascript
+                    if (cssHeight <= 0f) return@evaluateJavascript
+                    measured = true
+                    val density = resources.displayMetrics.density
+                    val contentHeightPx = (cssHeight * density).toInt() + 1
+                    val target = contentHeightPx.coerceIn(dp(120), maxWebHeight)
+                    view.layoutParams = view.layoutParams.apply { height = target }
+                    view.requestLayout()
+                }
             }
-            val panelWidth = (minOf(metrics.widthPixels, metrics.heightPixels) *
-                (if (metrics.widthPixels > metrics.heightPixels) 0.62f else 0.86f)).toInt()
-            // 容器（不裁剪）：礼盒与角标画在容器里，背板从 overhang 位置开始，
-            // 这样礼盒上半截露在背板之外
-            val overhang = (panelWidth * 0.22f).toInt()
-            val container = FrameLayout(this).apply { clipChildren = false }
-            // 自定义背板（红色渐变圆角）
-            val panel = FrameLayout(this).apply {
-                clipChildren = false
-                background = roundedGradientBackground(
-                    0xFFFF5A4E.toInt(),
-                    0xFFC81E12.toInt(),
-                    dp(22).toFloat(),
+        }
+        val cardWeb = createCardWebView(
+            card, showAll = false, restoreAnswerArea = restoreAnswerArea,
+            webViewClient = heightClient,
+        )
+        reminderWebView = cardWeb
+        panel.addView(cardWeb, LinearLayout.LayoutParams(-1, dp(120)))
+        val separator = View(this).apply {
+            setBackgroundColor(accent)
+            layoutParams = LinearLayout.LayoutParams(-1, dp(2)).apply {
+                topMargin = dp(4)
+                marginStart = dp(18)
+                marginEnd = dp(18)
+            }
+        }
+        panel.addView(separator)
+        if (policy.method != CLOSE_MANUAL) {
+            separator.post {
+                separator.pivotX = separator.width.toFloat()
+                ObjectAnimator.ofFloat(separator, View.SCALE_X, 1f, 0f).apply {
+                    duration = policy.seconds * 1000L
+                    start()
+                }
+            }
+        }
+        val actionArea = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+        val primaryButton = actionButton("已记住", filled = true, accent = accent)
+        actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        primaryButton.setOnClickListener { completeReview(rememberCard = true) }
+        val closeButton = actionButton("关闭", filled = false, accent = accent)
+        actionArea.addView(
+            closeButton,
+            LinearLayout.LayoutParams(dp(92), dp(48)).apply { leftMargin = dp(10) },
+        )
+        closeButton.setOnClickListener { closeReminder() }
+        panel.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
+        reminderActionArea = actionArea
+        reminderAccent = accent
+        when (policy.method) {
+            CLOSE_AUTO -> startCloseCountdown(
+                policy.seconds,
+                onTick = {},
+                onFinish = { closeReminder() },
+            )
+            CLOSE_COUNTDOWN -> {
+                primaryButton.isEnabled = false
+                primaryButton.alpha = 0.55f
+                startCloseCountdown(
+                    policy.seconds,
+                    onTick = {},
+                    onFinish = {
+                        primaryButton.isEnabled = true
+                        primaryButton.alpha = 1f
+                    },
                 )
             }
-            val column = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
-            // 背板内顶部给礼盒下半截留位置
-            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.34f).toInt()))
-
-            // 中间内容区：随内容拉长，最高 50vh，超出可滚动；最少约 4 行高度
-            val contentMinHeight = dp(104)
-            val contentArea = FrameLayout(this).apply {
-                minimumHeight = contentMinHeight
-            }
-            // 内容最高高度：同时受屏高一半与「面板其他部分占位后剩余空间」限制，
-            // 横屏时面板变窄、剩余空间更小，避免整体超出屏幕
-            val reservedHeight = (panelWidth * 0.86f).toInt() + dp(60)
-            val maxContentHeight = (metrics.heightPixels - reservedHeight)
-                .coerceIn(contentMinHeight, (metrics.heightPixels * 0.5).toInt())
-            if (contentCard == null) {
-                val scroll = ScrollView(this).apply {
-                    isVerticalScrollBarEnabled = false
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                }
-                val contentBox = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    setPadding(dp(24), dp(4), dp(24), dp(10))
-                }
-                contentBox.addView(TextView(this).apply {
-                    text = "恭喜获得学习大礼包"
-                    textSize = 19f
-                    setTextColor(0xFFFFD54F.toInt())
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(10), 0, dp(6))
-                    setTypeface(typeface, android.graphics.Typeface.BOLD)
-                }, LinearLayout.LayoutParams(-1, -2))
-                contentBox.addView(TextView(this).apply {
-                    text = "点击立即领取，拆开你的专属礼包"
-                    textSize = 13f
-                    setTextColor(0xFFFFE9C4.toInt())
-                    gravity = Gravity.CENTER
-                    setLineSpacing(dp(3).toFloat(), 1f)
-                }, LinearLayout.LayoutParams(-1, -2))
-                scroll.addView(contentBox, FrameLayout.LayoutParams(-1, -2))
-                contentArea.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-            } else {
-                // 「直接显示资料」：用 WebView 渲染 Markdown（红底浅金配色）
-                val contentWeb = WebView(this).apply {
-                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = false
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.loadWithOverviewMode = true
-                    settings.useWideViewPort = true
-                    isVerticalScrollBarEnabled = false
-                    isHorizontalScrollBarEnabled = false
-                    overScrollMode = View.OVER_SCROLL_NEVER
-                }
-                // 翻转卡把答案和题目一起展示，避免内容显得太短（不加「答案」标题，避免噪音）
-                val frontText = contentCard.optString("front")
-                val backText = contentCard.optString("back")
-                val markdown = if (contentCard.optString("type") == "flip" &&
-                    backText.isNotBlank()
-                ) {
-                    "$frontText\n\n---\n\n$backText"
-                } else {
-                    frontText
-                }
-                val html = loadMidrollTemplate()
-                    .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(markdown)))
-                contentWeb.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-                contentWeb.webViewClient = object : android.webkit.WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String) {
-                        view.evaluateJavascript("document.body.scrollHeight") { value ->
-                            val raw = value?.replace("\"", "")?.toFloatOrNull() ?: return@evaluateJavascript
-                            if (raw <= 0f) return@evaluateJavascript
-                            // 至少 4 行高度，最多 50% 屏高
-                            val target = maxContentHeight
-                                .coerceAtMost(raw.toInt() + dp(12))
-                                .coerceAtLeast(contentMinHeight)
-                            view.layoutParams =
-                                view.layoutParams.apply { height = target }
-                            view.requestLayout()
-                        }
-                    }
-                }
-                contentArea.addView(contentWeb, FrameLayout.LayoutParams(-1, -2))
-            }
-            column.addView(contentArea, LinearLayout.LayoutParams(-1, -2))
-
-            // 底部给「立即领取」按钮留出的位置
-            column.addView(View(this), LinearLayout.LayoutParams(-1, (panelWidth * 0.30f).toInt()))
-            panel.addView(column, FrameLayout.LayoutParams(-1, -2))
-
-            // 背板先入容器（下移到 overhang），礼盒与角标叠在背板之上
-            container.addView(panel, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = overhang
-            })
-            container.addView(View(this), FrameLayout.LayoutParams(-1, (panelWidth * 0.06f).toInt()).apply {
-                gravity = Gravity.BOTTOM
-            })
-
-            // 礼盒：骑在背板上沿，上半截露在背板之外
-            loadAssetBitmap("element_gift.png")?.let { bitmap ->
-                val giftWidth = (panelWidth * 0.56f).toInt()
-                val giftHeight = (giftWidth.toFloat() * bitmap.height / bitmap.width).toInt()
-                val gift = ImageView(this).apply {
-                    setImageBitmap(bitmap)
-                    scaleType = ImageView.ScaleType.FIT_XY
-                }
-                container.addView(gift, FrameLayout.LayoutParams(giftWidth, giftHeight).apply {
-                    gravity = Gravity.TOP or Gravity.START
-                    leftMargin = -(panelWidth * 0.03f).toInt()
-                    topMargin = 0
-                })
-            }
-            // 限时活动角标：与背板上沿齐平、贴住右上角
-            loadAssetBitmap("element_badge.png")?.let { bitmap ->
-                val badgeWidth = (panelWidth * 0.26f).toInt()
-                val badgeHeight = (badgeWidth.toFloat() * bitmap.height / bitmap.width).toInt()
-                val badge = ImageView(this).apply {
-                    setImageBitmap(bitmap)
-                    scaleType = ImageView.ScaleType.FIT_XY
-                }
-                container.addView(badge, FrameLayout.LayoutParams(badgeWidth, badgeHeight).apply {
-                    gravity = Gravity.TOP or Gravity.END
-                    rightMargin = 0
-                    topMargin = overhang
-                })
-            }
-            // 立即领取按钮：底部居中（回到背板内部）
-            loadAssetBitmap("element_button.png")?.let { bitmap ->
-                val buttonWidth = (panelWidth * 0.82f).toInt()
-                val buttonHeight = (buttonWidth.toFloat() * bitmap.height / bitmap.width).toInt()
-                val button = ImageView(this).apply {
-                    setImageBitmap(bitmap)
-                    scaleType = ImageView.ScaleType.FIT_XY
-                    setOnClickListener {
-                        closeReminder()
-                        showAdCard(ruleId)
-                    }
-                }
-                panel.addView(button, FrameLayout.LayoutParams(buttonWidth, buttonHeight).apply {
-                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                    bottomMargin = (panelWidth * 0.05f).toInt()
-                })
-            }
-
-            overlay.addView(container, FrameLayout.LayoutParams(panelWidth, FrameLayout.LayoutParams.WRAP_CONTENT)
-                .apply { gravity = Gravity.CENTER })
-
-            val closeButton = TextView(this).apply {
-                text = "关闭"
-                textSize = 14f
-                gravity = Gravity.CENTER
-                setTextColor(0xCCFFFFFF.toInt())
-                setPadding(dp(28), dp(10), dp(28), dp(10))
-                background = roundedBackground(0x33FFFFFF, dp(20).toFloat())
-                setOnClickListener { closeReminder() }
-            }
-            // 竖屏放在面板下方居中；横屏面板几乎占满高度，改放右侧靠边，避免与卡片重叠
-            val landscape = metrics.widthPixels > metrics.heightPixels
-            overlay.addView(closeButton, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-            ).apply {
-                if (landscape) {
-                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                    rightMargin = dp(20)
-                } else {
-                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                    bottomMargin = dp(56)
-                }
-            })
-            windowManager.addView(overlay, overlayParams(touchable = true))
-            reminderView = overlay
-            reminderCard = contentCard
-            reminderRule = rule
-            true
-        } catch (error: Exception) {
-            false
         }
+        overlay.addView(panel, FrameLayout.LayoutParams(popupWidth, -2).apply {
+            gravity = Gravity.CENTER
+        })
+        windowManager.addView(overlay, overlayParams(touchable = true))
+        reminderView = overlay
+        reminderCard = card
+        reminderRule = rule
+        reminderPopAnimated = true
+        reminderPopupPanel = panel
+        overlay.alpha = 0f
+        overlay.post {
+            overlay.animate().alpha(1f).setDuration(160).start()
+            panel.scaleX = 0.85f
+            panel.scaleY = 0.85f
+            panel.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(200)
+                .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
+                .start()
+        }
+        return true
+    }
+
+    /** 插屏「直接显示资料」关闭：展示虚拟营销图，点击进入统一详情页 showAdCard。 */
+    private fun showMidrollPromo(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
+        val ruleId = rule.optInt("id")
+        val metrics = resources.displayMetrics
+        val density = resources.displayMetrics.density
+        val overlay = FrameLayout(this).apply { setBackgroundColor(0x99000000.toInt()) }
+        val posterWidth = (minOf(metrics.widthPixels, metrics.heightPixels) *
+            (if (metrics.widthPixels > metrics.heightPixels) 0.60f else 0.86f)).toInt()
+        val poster = ImageView(this).apply {
+            setImageResource(R.drawable.midroll_red_packet)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            setOnClickListener {
+                // 与通知栏点击 / 开屏详情统一：都走 showAdCard 同一套详情展示
+                closeReminder()
+                showAdCard(ruleId, restoreAnswerArea = restoreAnswerArea)
+            }
+        }
+        overlay.addView(poster, FrameLayout.LayoutParams(posterWidth, -2).apply {
+            gravity = Gravity.CENTER
+        })
+        val closePolicy = closePolicyFor(rule, "afterMinutes")
+        val closeButton = TextView(this).apply {
+            text = when (closePolicy.method) {
+                CLOSE_MANUAL -> "关闭"
+                CLOSE_AUTO -> "${closePolicy.seconds} 秒后自动关闭"
+                else -> "${closePolicy.seconds} 秒后可关闭"
+            }
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(0xCCFFFFFF.toInt())
+            setPadding(dp(28), dp(10), dp(28), dp(10))
+            background = roundedBackground(0x33FFFFFF, dp(20).toFloat())
+            isEnabled = closePolicy.method == CLOSE_MANUAL
+            setOnClickListener { closeReminder() }
+        }
+        if (closePolicy.method != CLOSE_MANUAL) {
+            startCloseCountdown(
+                closePolicy.seconds,
+                onTick = { remaining ->
+                    closeButton.text = if (closePolicy.method == CLOSE_AUTO) {
+                        "$remaining 秒后自动关闭"
+                    } else {
+                        "$remaining 秒后可关闭"
+                    }
+                },
+                onFinish = {
+                    if (closePolicy.method == CLOSE_AUTO) {
+                        closeReminder()
+                    } else {
+                        closeButton.text = "关闭"
+                        closeButton.isEnabled = true
+                        closeButton.background =
+                            roundedBackground(0x66FFFFFF.toInt(), dp(20).toFloat())
+                    }
+                },
+            )
+        }
+        val landscape = metrics.widthPixels > metrics.heightPixels
+        overlay.addView(closeButton, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            if (landscape) {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                rightMargin = dp(20)
+            } else {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(56)
+            }
+        })
+        windowManager.addView(overlay, overlayParams(touchable = true))
+        reminderView = overlay
+        reminderCard = null
+        reminderRule = rule
+        // 由小放大弹出
+        overlay.alpha = 0f
+        overlay.post {
+            overlay.animate().alpha(1f).setDuration(160).start()
+            poster.scaleX = 0.85f
+            poster.scaleY = 0.85f
+            poster.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(200)
+                .setInterpolator(android.view.animation.OvershootInterpolator(1.2f))
+                .start()
+        }
+        return true
     }
 
     /** 使用时长统计方式：cumulative=今日累计；continuous=本次连续。 */
@@ -691,12 +812,14 @@ class ReminderMonitorService : Service() {
 
     private fun postAdNotification(rule: JSONObject): Boolean {
         if (isQuietHours(System.currentTimeMillis())) return false
+        // 通知展现时就是知识本身：标题取正面，正文取答案摘要
+        val contentCard = chooseCard(rule)
+        // 规则里还有卡片但都在「已记住」冷却期：这次不推送，避免点开没有可展示的卡
+        if (contentCard == null && readCards().isNotEmpty()) return false
         return try {
             ensureAdChannel()
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ruleId = rule.optInt("id")
-            // 通知展现时就是知识本身：标题取正面，正文取答案摘要
-            val contentCard = chooseCard(rule)
             val cardId = contentCard?.optInt("id") ?: -1
             val intent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -711,33 +834,47 @@ class ReminderMonitorService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val title = contentCard?.let {
-                plainPreview(it.optString("front"), 26)
-            }?.takeIf { it.isNotBlank() } ?: AD_NOTIFICATION_TITLES.random()
-            val answerText = contentCard
-                ?.let { plainPreview(it.optString("back"), 40) }
-                .orEmpty()
-            val body = answerText.takeIf { it.isNotBlank() } ?: "点击查看详情"
-            val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val cardContent = contentCard?.optString("front").orEmpty()
+            // 纯文本展示：标题取第一行（正面），「知识剩下的内容」同时写进 subText 与 contentText
+            // （折叠态 / 展开态 / BigText 都能看到），答案区也保留，不再只剩标题一行。
+            // 不再出现「点击查看答案/点击查看详情」这类提示，正文为空时只保留标题。
+            val plainLines = plainTextLines(cardContent, includeAnswers = true)
+            val title: String
+            val body: String
+            if (plainLines.isEmpty()) {
+                title = AD_NOTIFICATION_TITLES.random()
+                body = ""
+            } else {
+                val firstLine = plainLines.first()
+                title = firstLine.take(32).trim()
+                val rest = ArrayList<String>()
+                if (firstLine.length > 32) rest.add(firstLine.substring(32).trim())
+                rest.addAll(plainLines.drop(1))
+                body = rest.filter { it.isNotBlank() }.joinToString(" ")
+            }
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, AD_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_menu_info_details)
-                    .setLargeIcon(targetAppIcon(rule))
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setAutoCancel(true)
-                    .setContentIntent(pending)
-                    .build()
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(this)
-                    .setSmallIcon(android.R.drawable.ic_menu_info_details)
-                    .setLargeIcon(targetAppIcon(rule))
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setAutoCancel(true)
-                    .setContentIntent(pending)
-                    .build()
             }
+            builder
+                .setSmallIcon(android.R.drawable.ic_menu_info_details)
+                .setContentTitle(title)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+            if (body.isNotEmpty()) {
+                // 小米 / HyperOS 折叠态显示的是 title + subText：剩余内容优先放到 subText，
+                // 同时保留 contentText 与 BigTextStyle，展开后也是同一段完整内容。
+                builder.setSubText(body)
+                builder.setContentText(body)
+                builder.setStyle(Notification.BigTextStyle().bigText(body))
+            }
+            val notification = builder.build()
+            android.util.Log.d(
+                "Huanri",
+                "notify title=${title.length} sub=${body.length} body=$body",
+            )
             // 每条通知用独立 id，这样才能像真实 App 一样堆叠，而不是互相覆盖
             adNotificationId += 1
             val notifyId = adNotificationId
@@ -746,22 +883,6 @@ class ReminderMonitorService : Service() {
         } catch (error: Exception) {
             false
         }
-    }
-
-    /** 通知大图标换成规则目标 App 的图标：看起来就像那个 App 推的通知。 */
-    private fun targetAppIcon(rule: JSONObject): android.graphics.Bitmap? {
-        val pkg = rulePackages(rule).firstOrNull() ?: return null
-        return runCatching {
-            val drawable = packageManager.getApplicationIcon(pkg)
-            val size = dp(64).coerceAtLeast(48)
-            val bitmap = android.graphics.Bitmap.createBitmap(
-                size, size, android.graphics.Bitmap.Config.ARGB_8888,
-            )
-            val canvas = android.graphics.Canvas(bitmap)
-            drawable.setBounds(0, 0, size, size)
-            drawable.draw(canvas)
-            bitmap
-        }.getOrNull()
     }
 
     private fun ensureAdChannel() {        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -791,18 +912,102 @@ class ReminderMonitorService : Service() {
         return if (config.has(key)) config.optBoolean(key, fallback) else fallback
     }
 
-    /** 去掉 Markdown 标记，取前若干字作为通知/气泡文案。 */
-    private fun plainPreview(source: String, maxLength: Int): String {
-        var text = source
-            .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), "")
-            .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
-            .replace(Regex("[#*_>`~]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (text.length > maxLength) {
-            text = text.take(maxLength) + "…"
+    /** 答案区开围栏：`::: answer`。 */
+    private val answerOpenRegex = Regex("^\\s*:::\\s*answer\\b", RegexOption.IGNORE_CASE)
+
+    /** 答案区围栏行（开围栏 `::: answer` 与合围栏 `:::` 都算）。 */
+    private val answerFenceRegex = Regex("^:::\\s*(answer)?\\s*$", RegexOption.IGNORE_CASE)
+
+    /** 正文是否包含答案区。 */
+    private fun hasAnswerBlocks(source: String): Boolean =
+        source.lineSequence().any { answerOpenRegex.containsMatchIn(it) }
+
+    /** 去掉正文里的答案区（通知/弹幕/气泡等纯文本预览用，避免剧透）。 */
+    private fun stripAnswerBlocks(source: String): String {
+        val out = StringBuilder()
+        var inAnswer = false
+        for (line in source.replace("\r\n", "\n").split('\n')) {
+            val trimmed = line.trim()
+            if (!inAnswer && answerOpenRegex.containsMatchIn(trimmed)) {
+                inAnswer = true
+                continue
+            }
+            if (inAnswer && trimmed == ":::") {
+                inAnswer = false
+                continue
+            }
+            if (!inAnswer) out.append(line).append('\n')
         }
-        return text.ifBlank { "点击查看详情" }
+        return out.toString().trim()
+    }
+
+    /**
+     * 把 Markdown 正文转成纯文本行：标题/列表/代码块围栏/引用/图片等标记去掉，
+     * 保留完整文字；[includeAnswers] 为 true 时答案区（`::: answer ... :::`）也按普通正文保留，
+     * 不会出现「只剩标题一行」的情况（弹幕/通知/气泡等纯文本展示共用）。
+     */
+    private fun plainTextLines(source: String, includeAnswers: Boolean = false): List<String> {
+        val stripped = if (includeAnswers) {
+            source.replace("\r\n", "\n")
+                .replace('\r', '\n')
+                .replace("\u2028", "\n")
+                .replace("\u2029", "\n")
+        } else {
+            stripAnswerBlocks(source)
+        }
+        if (stripped.isBlank()) return emptyList()
+        val result = ArrayList<String>()
+        var inCode = false
+        val normalized = stripped
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace('\u2028', '\n')
+            .replace('\u2029', '\n')
+        for (rawLine in normalized.split('\n')) {
+            val trimmed = rawLine.trim()
+            // 答案区围栏行本身不是正文：开/合围栏都跳过，围栏里的内容照常当正文
+            if (answerFenceRegex.matches(trimmed)) continue
+            if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+                inCode = !inCode
+                continue
+            }
+            if (!inCode && Regex("^([-*_]\\s*){3,}$").matches(trimmed)) continue
+            if (!inCode && trimmed.isNotEmpty() && trimmed.all { it in "|-: " }) continue
+            var line = trimmed
+            if (!inCode) {
+                line = line
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace(Regex("^>\\s?"), "")
+                    .replace(Regex("^[-*+]\\s+\\[[ xX]]\\s+"), "")
+                    .replace(Regex("^[-*+]\\s+"), "")
+                    .replace(Regex("^\\d+[.)]\\s+"), "")
+            }
+            line = line
+                .replace(Regex("@\\[(video|audio)]\\([^)]*\\)"), " ")
+                .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), " ")
+                .replace(Regex("\\[([^\\]]*)]\\([^)]*\\)"), "$1")
+            if (!inCode) {
+                line = line.replace(Regex("[`*_~]+"), "").replace("|", " ")
+            }
+            line = line
+                .replace(Regex("[\\s\\u00A0\\u2028\\u2029]+"), " ")
+                .trim()
+            if (line.isNotEmpty()) result.add(line)
+        }
+        return result
+    }
+
+    /**
+     * 把 Markdown 正文压成一行完整纯文本（不截断、不带提示语）。
+     * [includeAnswers] 为 true 时答案区也保留为普通正文（弹幕要显示整条内容，不再只剩标题）。
+     */
+    private fun plainText(source: String, includeAnswers: Boolean = false): String =
+        plainTextLines(source, includeAnswers).joinToString(" ")
+
+    /** 取前若干字作为悬浮气泡文案；内容为空返回空串，不硬塞提示语。 */
+    private fun plainPreview(source: String, maxLength: Int): String {
+        val text = plainText(source)
+        return if (text.length > maxLength) text.take(maxLength) + "…" else text
     }
 
     private fun resetDailyNotificationCountIfNeeded(timestamp: Long) {
@@ -856,7 +1061,9 @@ class ReminderMonitorService : Service() {
             // 「直接显示资料」：气泡文案换成真实卡片内容
             val showContent = modeConfigBool(rule, "floating", "showContent", false)
             val bubbleText = if (showContent) {
-                chooseCard(rule)?.let { plainPreview(it.optString("front"), 16) }
+                chooseCard(rule)
+                    ?.let { plainPreview(it.optString("front"), 16) }
+                    ?.takeIf { it.isNotBlank() }
             } else {
                 null
             }
@@ -885,18 +1092,17 @@ class ReminderMonitorService : Service() {
             val metrics = resources.displayMetrics
             val circleSize = dp(56)
             val packetSize = dp(42)
-            // 收起态：半透明白色圆底 + 图片（红包图或消息 99+ 图，随机）
+            // 收起态：无白色背景，直接展示图标（红包图或微信 logo，随机）
             val useBadge = kotlin.random.Random.nextBoolean()
-            val face = if (useBadge) {
-                loadBadge99Bitmap() ?: bitmap
-            } else {
-                bitmap
-            }
             val circle = FrameLayout(this).apply {
-                background = roundedBackground(0xD9FFFFFF.toInt(), circleSize / 2f)
+                background = null
                 addView(
                     ImageView(this@ReminderMonitorService).apply {
-                        setImageBitmap(face)
+                        if (useBadge) {
+                            setImageResource(R.drawable.ic_wechat_logo)
+                        } else {
+                            setImageBitmap(bitmap)
+                        }
                         scaleType = ImageView.ScaleType.FIT_CENTER
                     },
                     FrameLayout.LayoutParams(packetSize, packetSize, Gravity.CENTER),
@@ -1066,7 +1272,7 @@ class ReminderMonitorService : Service() {
     }
 
     /** 松手后吸附到最近的左右边缘（防越界，带平移动画）。 */
-    /** 弹幕广告：目标 App 内按配置飘过几条知识弹幕。 */
+    /** 弹幕广告：目标 App 内按配置飘过几条知识弹幕（真实触发入口）。 */
     private fun handleDanmakuRules(packageName: String, now: Long) {
         if (packageName.isBlank()) return
         if (!Settings.canDrawOverlays(this)) return
@@ -1080,11 +1286,29 @@ class ReminderMonitorService : Service() {
             rulePackages(it).contains(packageName) && ruleHasTrigger(it, "danmaku")
         }
         for (rule in rules) {
-            val ruleId = rule.optInt("id").toString()
+            if (triggerDanmakuRule(rule, now, bypassGates = false)) return
+        }
+    }
+
+    /**
+     * 触发一条规则的弹幕：真实触发与「立即测试」共用同一入口。
+     * [bypassGates] 仅供手动测试：把免打扰、每日条数、随机延迟/间隔等门槛开关为绕过，
+     * 其余流程（按规则数据源抽卡并遵守「已记住」冷却、渲染、计数/冷却状态记录）与真实触发完全一致。
+     */
+    private fun triggerDanmakuRule(
+        rule: JSONObject,
+        now: Long = System.currentTimeMillis(),
+        bypassGates: Boolean = false,
+    ): Boolean {
+        if (danmakuView != null) return false
+        if (!Settings.canDrawOverlays(this)) return false
+        val ruleId = rule.optInt("id").toString()
+        if (!bypassGates) {
+            if (isQuietHours(now)) return false
             val dailyLimit = modeConfig(rule, "danmaku", "dailyLimit", "dailyLimit", 12)
             val sent = danmakuCount[ruleId] ?: 0
             // dailyLimit <= 0 表示不限条数
-            if (dailyLimit > 0 && sent >= dailyLimit) continue
+            if (dailyLimit > 0 && sent >= dailyLimit) return false
             val sessionStart = danmakuSessionStart.getOrPut(ruleId) { now }
             val delayMs = danmakuSessionDelay.getOrPut(ruleId) {
                 val minSeconds =
@@ -1103,20 +1327,19 @@ class ReminderMonitorService : Service() {
                 (0.7 + Random().nextDouble() * 0.6)).toLong()
             val last = lastDanmakuAt[ruleId] ?: 0L
             val dueAt = if (last == 0L) firstDueAt else maxOf(firstDueAt, last + intervalMs)
-            if (now < dueAt) continue
-            if (showDanmaku(rule)) {
-                lastDanmakuAt[ruleId] = now
-                danmakuCount[ruleId] = sent + 1
-            }
-            return
+            if (now < dueAt) return false
         }
+        if (!showDanmaku(rule, bypassGates)) return false
+        lastDanmakuAt[ruleId] = now
+        danmakuCount[ruleId] = (danmakuCount[ruleId] ?: 0) + 1
+        return true
     }
 
-    /** 渲染一批知识弹幕（从右向左滚动，指定时长后自动消失）。 */
-    private fun showDanmaku(rule: JSONObject): Boolean {
+    /** 渲染一批知识弹幕：单个自定义 View 用 Canvas 每帧统一绘制，避免多 TextView 重建/测量卡顿。 */
+    private fun showDanmaku(rule: JSONObject, bypassGates: Boolean = false): Boolean {
         if (danmakuView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
-        if (isQuietHours(System.currentTimeMillis())) return false
+        if (!bypassGates && isQuietHours(System.currentTimeMillis())) return false
         return try {
             val metrics = resources.displayMetrics
             val opacity =
@@ -1126,89 +1349,93 @@ class ReminderMonitorService : Service() {
             val speed = modeConfig(rule, "danmaku", "speed", "speed", 2)
             val position =
                 modeConfigString(rule, "danmaku", "position", "position", "bottom")
-            val durationMs = when (speed) {
-                1 -> 14000L
-                3 -> 6000L
-                else -> 9000L
-            }
-            val cards = readCards().shuffled()
-                .take(modeConfig(rule, "danmaku", "count", "count", 1).coerceIn(1, 6))
+            val count = modeConfig(rule, "danmaku", "count", "count", 1).coerceIn(1, 6)
+            // 复用 chooseCard 的多张入口，遵守规则数据源与「已记住」冷却，不再直接读全量卡片
+            val cards = chooseCards(rule, count)
             if (cards.isEmpty()) return false
-            android.util.Log.d(
-                "Huanri",
-                "showDanmaku cards=${cards.size} opacity=$opacity fontSize=$fontSize " +
-                    "speed=$speed position=$position",
+            val fontPx = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat(), metrics,
             )
-            val laneHeight = dp(fontSize + 14)
+            // 测量与绘制共用 DanmakuLayer 里的同一个 TextPaint（同字体、同字号），
+            // 避免宽度不一致导致文字被提前裁掉或只显示一部分。
+            val layer = DanmakuLayer(this).apply {
+                this.opacity = opacity
+                this.textSizePx = fontPx
+            }
+            val textHeight = layer.textHeightPx()
+            val laneHeight = (textHeight + dp(10)).toInt().coerceAtLeast(dp(24))
+            layer.laneHeight = laneHeight
+            val desiredLanes = maxOf(3, minOf(cards.size, MAX_DANMAKU_LANES))
             val trackHeight: Int
             val trackTop: Int
             when (position) {
                 "top" -> {
-                    trackHeight = laneHeight * 3
+                    trackHeight = laneHeight * desiredLanes
                     trackTop = dp(64)
                 }
                 "full" -> {
-                    trackTop = dp(80)
-                    trackHeight = (metrics.heightPixels - dp(280)).coerceAtLeast(laneHeight * 6)
+                    // 全屏：轨道区从状态栏下方一直铺到接近屏幕底部，不再只占屏幕上半部分
+                    trackTop = dp(64)
+                    trackHeight = (metrics.heightPixels - dp(64) - dp(80))
+                        .coerceAtLeast(laneHeight * 6)
                 }
                 else -> {
-                    trackHeight = laneHeight * 3
+                    trackHeight = laneHeight * desiredLanes
                     trackTop = (metrics.heightPixels - trackHeight - dp(170))
                         .coerceAtLeast(dp(80))
                 }
             }
-            val container = FrameLayout(this).apply {
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                clipChildren = false
+            val laneCount = minOf(trackHeight / laneHeight, MAX_DANMAKU_LANES).coerceAtLeast(1)
+            // 轨道随机分配：先从候选轨道里随机不放回地抽取（同一屏内不撞同一条轨道），
+            // 轨道数不够时（比如 top/bottom 只有 3 条轨道却要显示 5 条）剩余的再随机追加
+            val laneCandidates = (0 until laneCount).toMutableList()
+            laneCandidates.shuffle()
+            val lanes = ArrayList<Int>(cards.size)
+            for (index in 0 until minOf(laneCandidates.size, cards.size)) {
+                lanes.add(laneCandidates[index])
             }
-            val laneCount = (trackHeight / laneHeight).coerceAtLeast(1)
-            var added = 0
+            while (lanes.size < cards.size) {
+                lanes.add(laneCandidates[Random().nextInt(laneCandidates.size)])
+            }
+            // 速度按像素/秒换算：长文本会持续更久，保证整条内容完整滑过屏幕
+            val pxPerSecond = when (speed) {
+                1 -> dp(80).toFloat()
+                3 -> dp(170).toFloat()
+                else -> dp(120).toFloat()
+            }.coerceAtLeast(dp(30).toFloat())
+            val items = ArrayList<DanmakuItem>(cards.size)
+            var maxDuration = 0L
             for ((index, card) in cards.withIndex()) {
-                val front = plainPreview(card.optString("front"), 80)
-                val back = plainPreview(card.optString("back"), 120)
-                val text = listOf(front, back)
-                    .filter { it.isNotBlank() }
-                    .joinToString("  ·  ")
+                val text = danmakuText(card)
+                android.util.Log.d(
+                    "Huanri",
+                    "danmaku card=${card.optInt("id")} len=${text.length} text=$text",
+                )
                 if (text.isBlank()) continue
-                val item = TextView(this).apply {
-                    this.text = text
-                    textSize = fontSize.toFloat()
-                    setTextColor(0xFFFFFFFF.toInt())
-                    alpha = opacity
-                    isSingleLine = true
-                    maxLines = 1
-                    setPadding(dp(14), dp(4), dp(14), dp(4))
-                    background = roundedBackground(0x7A000000, dp(fontSize).toFloat())
-                    setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
-                }
-                val lane = index % laneCount
-                // leftMargin 保持 0，用 translationX 定位，避免 WRAP_CONTENT 被挤压成竖排
-                container.addView(item, FrameLayout.LayoutParams(-2, -2).apply {
-                    leftMargin = 0
-                    topMargin = lane * laneHeight
-                })
-                added += 1
-                item.translationX = metrics.widthPixels.toFloat()
-                val startAt = System.currentTimeMillis() + index * 700L
-                val totalMs = (durationMs + index * 900L).toFloat()
-                val stepper = object : Runnable {
-                    override fun run() {
-                        if (danmakuView !== container) return
-                        val elapsed = (System.currentTimeMillis() - startAt).toFloat()
-                        if (elapsed < 0f) {
-                            handler.postDelayed(this, 32L)
-                            return
-                        }
-                        val progress = (elapsed / totalMs).coerceIn(0f, 1f)
-                        val startX = metrics.widthPixels.toFloat()
-                        val endX = -(item.width + dp(80)).toFloat()
-                        item.translationX = startX + (endX - startX) * progress
-                        if (progress < 1f) handler.postDelayed(this, 16L)
-                    }
-                }
-                handler.postDelayed(stepper, 0L)
+                val measured = layer.measureTextWidth(text)
+                val distance = metrics.widthPixels + measured + dp(32)
+                val duration = ((distance / pxPerSecond) * 1000f).toLong().coerceAtLeast(2500L)
+                // 错峰启动：每条弹幕相对动画起点延迟 200ms + 600ms * index
+                val startDelay = 200L + index * 600L
+                items.add(
+                    DanmakuItem(
+                        text = text,
+                        lane = lanes[index],
+                        startDelayMs = startDelay,
+                        durationMs = duration,
+                        textWidth = measured,
+                        textHeight = textHeight,
+                    ),
+                )
+                maxDuration = maxOf(maxDuration, startDelay + duration)
             }
-            if (added == 0) return false
+            android.util.Log.d(
+                "Huanri",
+                "showDanmaku lanes=$laneCount laneHeight=$laneHeight trackTop=$trackTop " +
+                    "trackHeight=$trackHeight fontPx=$fontPx items=${items.size}",
+            )
+            if (items.isEmpty()) return false
+            layer.items = items
             val params = WindowManager.LayoutParams(
                 metrics.widthPixels,
                 trackHeight,
@@ -1222,9 +1449,29 @@ class ReminderMonitorService : Service() {
                 x = 0
                 y = trackTop
             }
-            windowManager.addView(container, params)
-            danmakuView = container
-            handler.postDelayed(danmakuRemoveTask, durationMs + 8000L)
+            windowManager.addView(layer, params)
+            danmakuView = layer
+            // 单一动画驱动整层重绘，避免每帧重建/测量多个 TextView。
+            // 进度用 animator.animatedValue（0..1）换算成已过毫秒数，onDraw 只用这份时间轴，
+            // 不再自己每帧读 uptime，避免和动画计时重复导致滑行到一半跳一下。
+            val totalDuration = (maxDuration + 120L).coerceAtLeast(1L)
+            val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = totalDuration
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    layer.elapsedMs = (anim.animatedValue as Float) * totalDuration
+                    layer.invalidate()
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (danmakuView === layer) removeDanmaku()
+                    }
+                })
+            }
+            danmakuAnimator?.cancel()
+            danmakuAnimator = animator
+            animator.start()
+            handler.postDelayed(danmakuRemoveTask, totalDuration + 1500L)
             true
         } catch (error: Exception) {
             android.util.Log.e("Huanri", "showDanmaku failed", error)
@@ -1232,12 +1479,96 @@ class ReminderMonitorService : Service() {
         }
     }
 
+    /**
+     * 弹幕展示整条纯文本：标题 + 正文 + 答案区（不再 strip 答案区），
+     * 否则「标题 + ::: answer ... :::」的资料会被剥得只剩标题一行。
+     */
+    private fun danmakuText(card: JSONObject): String =
+        plainText(card.optString("front"), includeAnswers = true)
+
     private fun removeDanmaku() {
         handler.removeCallbacks(danmakuRemoveTask)
-        val view = danmakuView ?: return
+        val view = danmakuView
         danmakuView = null
-        if (view.isAttachedToWindow) {
+        val animator = danmakuAnimator
+        danmakuAnimator = null
+        if (animator != null && animator.isRunning) {
+            runCatching { animator.cancel() }
+        }
+        if (view != null && view.isAttachedToWindow) {
             runCatching { windowManager.removeView(view) }
+        }
+    }
+
+    /** 弹幕绘制层：所有弹幕共用一次 onDraw，按动画进度（同一时间轴）计算 x 坐标。 */
+    private inner class DanmakuLayer(context: Context) : View(context) {
+        var items: List<DanmakuItem> = emptyList()
+        var opacity: Float = 0.8f
+        var textSizePx: Float = 40f
+        var laneHeight: Int = 0
+        /** 已过毫秒数，由外部 ValueAnimator 的 animatedValue 驱动（0..totalDuration）。 */
+        var elapsedMs: Float = 0f
+
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            typeface = Typeface.DEFAULT
+            setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
+        }
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x7A000000
+        }
+        private val rect = RectF()
+
+        /** 用绘制时的同一支 TextPaint 测量文本高度。 */
+        fun textHeightPx(): Float {
+            textPaint.textSize = textSizePx
+            val fm = textPaint.fontMetrics
+            return (fm.descent - fm.ascent).coerceAtLeast(1f)
+        }
+
+        /** 用绘制时的同一支 TextPaint（同字体、同字号）测量整条文本宽度。 */
+        fun measureTextWidth(text: String): Float {
+            textPaint.textSize = textSizePx
+            return textPaint.measureText(text).coerceAtLeast(1f)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val viewWidth = width.toFloat()
+            if (viewWidth <= 0f || items.isEmpty()) return
+            textPaint.textSize = textSizePx
+            textPaint.alpha = (opacity * 255f).toInt().coerceIn(0, 255)
+            bgPaint.alpha = (opacity * 0x7A).toInt().coerceIn(0, 255)
+            val padH = dp(12).toFloat()
+            val padV = dp(3).toFloat()
+            val radius = dp(14).toFloat()
+            val endPadding = dp(16).toFloat()
+            val fm = textPaint.fontMetrics
+            // 文本实际高度用字体 metrics 算（与 textHeightPx 同一套公式）
+            val fmHeight = (fm.descent - fm.ascent).coerceAtLeast(1f)
+            for (item in items) {
+                // 动画进度统一来自 animator，错峰启动靠 item.startDelayMs 表达
+                val elapsed = elapsedMs - item.startDelayMs
+                if (elapsed < 0f) continue
+                val progress = (elapsed / item.durationMs).coerceIn(0f, 1f)
+                if (progress >= 1f) continue
+                val startX = viewWidth
+                val endX = -item.textWidth - endPadding
+                val x = startX + (endX - startX) * progress
+                // 同一套 lane 坐标：文字垂直居中在 lane 内，背景 rect 与 baseline 都由它推出，
+                // 保证背景圆角矩形和文字严格同步（不再引用 View.top 造成错位）。
+                val laneTop = item.lane * laneHeight.toFloat()
+                val textTop = laneTop + (laneHeight.toFloat() - fmHeight) / 2f
+                val baseline = textTop - fm.ascent
+                rect.set(
+                    x - padH,
+                    textTop - padV,
+                    x + item.textWidth + padH,
+                    textTop + fmHeight + padV,
+                )
+                canvas.drawRoundRect(rect, radius, radius, bgPaint)
+                canvas.drawText(item.text, x, baseline, textPaint)
+            }
         }
     }
 
@@ -1263,18 +1594,18 @@ class ReminderMonitorService : Service() {
         view.animate().alpha(0.72f).setDuration(180).start()
     }
 
-    /** 悬浮知识卡展示的正文：记忆卡 = 正面 + 分隔 + 答案。 */
-    private fun redPacketCardContent(card: JSONObject): String {
-        val front = card.optString("front")
-        val back = card.optString("back").trim()
-        return if (card.optString("type") == "flip" && back.isNotEmpty()) {
-            "$front\n\n---\n\n$back"
-        } else {
-            front
-        }
-    }
+    /** 悬浮知识卡展示的正文：完整 Markdown（答案区由模板默认遮住）。 */
+    private fun redPacketCardContent(card: JSONObject): String =
+        card.optString("front")
 
-    /** 悬浮知识卡的 HTML（浅色卡片模板）。 */
+    /**
+     * 悬浮知识卡的 HTML（浅色卡片模板）。
+     *
+     * 悬浮卡不走「还原答案区」：悬浮模式没有这个开关（只给开屏/插屏/全屏），
+     * 固定走「答案区模糊 + 点击切换」，所以 __RESTORE_ANSWER__ 一律烘死为 false。
+     * 模板里所有占位符都必须在这里替换干净，漏一个（比如这次漏掉的 __RESTORE_ANSWER__）
+     * 就会在页面里留下裸标识符，脚本 ReferenceError，知识卡直接空白。
+     */
     private fun redPacketCardHtml(content: String): String = loadCardTemplate()
         .replace("__FONT_SIZE__", "15")
         .replace("__ALIGN_CLASS__", "start")
@@ -1282,6 +1613,7 @@ class ReminderMonitorService : Service() {
         .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(content)))
         .replace("__ANSWER__", JSONObject.quote(""))
         .replace("__HINT__", JSONObject.quote(""))
+        .replace("__RESTORE_ANSWER__", "false")
 
     /** 「随机一条」：换一张资料重新渲染知识卡。 */
     private fun refreshRedPacketCard() {
@@ -1379,13 +1711,6 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    /** 读取打包在 assets 里的图片。 */
-    private fun loadAssetBitmap(name: String): android.graphics.Bitmap? {
-        return runCatching {
-            assets.open(name).use { android.graphics.BitmapFactory.decodeStream(it) }
-        }.getOrNull()
-    }
-
     private fun loadRedPacketBitmap(): android.graphics.Bitmap? {
         redPacketBitmap?.let { return it }
         val bitmap = runCatching {
@@ -1394,18 +1719,6 @@ class ReminderMonitorService : Service() {
             }
         }.getOrNull() ?: return null
         redPacketBitmap = bitmap
-        return bitmap
-    }
-
-    /** 悬浮载体的另一种外观：消息 99+ 图片（随机展示，不可配置）。 */
-    private fun loadBadge99Bitmap(): android.graphics.Bitmap? {
-        badge99Bitmap?.let { return it }
-        val bitmap = runCatching {
-            assets.open("badge_99.png").use {
-                android.graphics.BitmapFactory.decodeStream(it)
-            }
-        }.getOrNull() ?: return null
-        badge99Bitmap = bitmap
         return bitmap
     }
 
@@ -1595,17 +1908,90 @@ class ReminderMonitorService : Service() {
         return List(source.length()) { index -> source.getJSONObject(index) }
     }
 
-    private fun chooseCard(rule: JSONObject): JSONObject? {
-        val cards = readCards()
-        if (cards.isEmpty()) return null
-        return when (rule.optString("source")) {
-            "fixed" -> cards.firstOrNull { it.optInt("id") == rule.optInt("fixedCardId", -1) }
+    /**
+     * 读取各卡片的「已记住」复习记录：
+     * JSON: cardId -> {reviewCount, lastRememberedAt, intervalMs, nextVisibleAt}。
+     * 兼容旧格式（cardId -> 时间戳）：自动迁移为 reviewCount=1 并写回，不丢数据。
+     */
+    private fun readRememberedCards(): JSONObject {
+        val raw = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .getString(PREF_REMEMBERED_CARDS, "") ?: ""
+        if (raw.isBlank()) return JSONObject()
+        val (normalized, changed) = normalizeRememberedJson(raw, cardCooldownRule)
+        if (changed) saveRememberedCards(normalized)
+        return normalized
+    }
+
+    private fun saveRememberedCards(remembered: JSONObject) {
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(PREF_REMEMBERED_CARDS, remembered.toString())
+            .apply()
+    }
+
+    /**
+     * 把卡片标记为「已记住」：累计 reviewCount，并按 [cardCooldownRule]（默认艾宾浩斯）
+     * 算出新的 intervalMs / nextVisibleAt 后写回。
+     */
+    private fun markCardRemembered(cardId: Int, now: Long = System.currentTimeMillis()) {
+        if (cardId < 0) return
+        val remembered = readRememberedCards()
+        val key = cardId.toString()
+        val previous = parseRememberedEntry(remembered.opt(key), cardCooldownRule)
+        val reviewCount = (previous?.reviewCount ?: 0) + 1
+        val nextVisibleAt = cardCooldownRule.nextVisibleAt(JSONObject(), now, reviewCount)
+        val record = CardReviewRecord(
+            reviewCount = reviewCount,
+            lastRememberedAt = now,
+            intervalMs = (nextVisibleAt - now).coerceAtLeast(1L),
+            nextVisibleAt = nextVisibleAt,
+        )
+        remembered.put(key, record.toJson())
+        saveRememberedCards(remembered)
+    }
+
+    /**
+     * 卡片当前是否允许再次出现：没有「已记住」记录，或已到 [CardReviewRecord.nextVisibleAt]
+     * （记住时由 [cardCooldownRule] 算出；旧格式记录按 reviewCount=1 迁移）。
+     */
+    private fun isCardVisible(card: JSONObject, remembered: JSONObject, now: Long): Boolean {
+        val cardId = card.optInt("id", -1)
+        if (cardId < 0) return true
+        val entry = remembered.opt(cardId.toString()) ?: return true
+        val record = parseRememberedEntry(entry, cardCooldownRule, card) ?: return true
+        return now >= record.nextVisibleAt
+    }
+
+    private fun chooseCard(
+        rule: JSONObject,
+        remembered: JSONObject = readRememberedCards(),
+        now: Long = System.currentTimeMillis(),
+    ): JSONObject? = chooseCards(rule, 1, remembered, now).firstOrNull()
+
+    /**
+     * 按规则数据源抽最多 [limit] 张卡片（不重复），统一遵守「已记住」冷却规则。
+     * 单张抽取走 [chooseCard]，弹幕一次多张也复用同一入口，避免再绕过冷却。
+     */
+    private fun chooseCards(
+        rule: JSONObject,
+        limit: Int,
+        remembered: JSONObject = readRememberedCards(),
+        now: Long = System.currentTimeMillis(),
+    ): List<JSONObject> {
+        if (limit <= 0) return emptyList()
+        val allCards = readCards()
+        if (allCards.isEmpty()) return emptyList()
+        // 「已记住」的卡片在冷却时间内不再参与抽取；全部冷却中时本轮不展示卡片
+        val cards = allCards.filter { isCardVisible(it, remembered, now) }
+        if (cards.isEmpty()) return emptyList()
+        val candidates = when (rule.optString("source")) {
+            "fixed" -> cards.filter { it.optInt("id") == rule.optInt("fixedCardId", -1) }
             "collection" -> {
                 val collections = ruleCollections(rule)
                 if (collections.any { it == "全部卡片" }) {
-                    cards.randomOrNull()
+                    cards
                 } else {
-                    val matching = cards.filter { card ->
+                    cards.filter { card ->
                         val tag = card.optString("tag")
                         collections.any { collection ->
                             when {
@@ -1616,11 +2002,11 @@ class ReminderMonitorService : Service() {
                             }
                         }
                     }
-                    matching.randomOrNull()
                 }
             }
-            else -> cards.randomOrNull()
+            else -> cards
         }
+        return candidates.shuffled().take(limit)
     }
 
     /** 全局免打扰：config 里 quietHours 生效时，所有模式都静默。 */
@@ -1635,85 +2021,117 @@ class ReminderMonitorService : Service() {
         return if (start < end) hour in start until end else hour >= start || hour < end
     }
 
+    /** 解析某个模式自己的关闭方式（兼容旧数据的全局 closeType / seconds）。 */
+    private fun closePolicyFor(rule: JSONObject?, mode: String): ClosePolicy {
+        if (rule == null || mode.isBlank() || rule.optInt("id", -1) < 0) {
+            return ClosePolicy(CLOSE_MANUAL, 15)
+        }
+        val config = ruleModes(rule)
+            .firstOrNull { it.optString("type") == mode }
+            ?.optJSONObject("config")
+        val rawMethod = config?.optString("closeMethod").orEmpty()
+        if (rawMethod == CLOSE_MANUAL || rawMethod == CLOSE_AUTO || rawMethod == CLOSE_COUNTDOWN) {
+            val seconds =
+                if (config?.has("closeSeconds") == true) {
+                    config.optInt("closeSeconds", 15)
+                } else {
+                    15
+                }
+            return ClosePolicy(rawMethod, seconds.coerceIn(1, 600))
+        }
+        // 旧规则兜底：rule.closeType / seconds + 各模式旧的 skipSeconds / lockSeconds
+        val legacyType = rule.optString("closeType", CLOSE_MANUAL)
+        val legacySeconds = rule.optInt("seconds", 15).coerceIn(1, 600)
+        if (mode == "onOpen") {
+            val skip = modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
+            return when {
+                legacyType == "automatic" -> ClosePolicy(CLOSE_AUTO, legacySeconds)
+                skip > 0 -> ClosePolicy(CLOSE_COUNTDOWN, skip.coerceIn(1, 600))
+                else -> ClosePolicy(CLOSE_MANUAL, legacySeconds)
+            }
+        }
+        if (mode == "revive") {
+            val lock = modeConfig(rule, "revive", "lockSeconds", "lockSeconds", 15)
+            return when {
+                legacyType == "automatic" -> ClosePolicy(CLOSE_AUTO, legacySeconds)
+                lock > 0 -> ClosePolicy(CLOSE_COUNTDOWN, lock.coerceIn(1, 600))
+                else -> ClosePolicy(CLOSE_MANUAL, legacySeconds)
+            }
+        }
+        return ClosePolicy(
+            if (legacyType == "automatic") CLOSE_AUTO else CLOSE_MANUAL,
+            legacySeconds,
+        )
+    }
+
     private fun showReminder(rule: JSONObject): Boolean {
         if (reminderView != null) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         val card = chooseCard(rule) ?: return false
-        // 开屏广告：右上角「跳过 | N」倒计时，倒计时结束才能跳过
-        val skipSeconds = if (ruleHasTrigger(rule, "onOpen")) {
-            modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
-        } else {
-            -1
-        }
-        return displayCard(
-            card, rule,
-            preview = false,
-            adStyle = if (skipSeconds >= 0) "splash" else "",
-            skipSeconds = skipSeconds,
-        )
+        return displayCard(card, rule, mode = "onOpen", adStyle = "splash")
     }
 
-    /** 预览：直接展示指定卡片，手动关闭、不计入复习统计。 */
-    fun showPreviewCard(cardJson: String) {
-        val card = runCatching { JSONObject(cardJson) }.getOrNull() ?: return
-        val rule = JSONObject().apply {
-            put("id", -1)
-            put("closeType", "manual")
-            put("source", "fixed")
-            put("fixedCardId", card.optInt("id", -1))
-        }
-        displayCard(card, rule, preview = true)
-    }
-
-    /** 通知栏广告被点击：用同一套原生卡片展示资料（按规则数据源抽卡）。 */
-    fun showAdCard(ruleId: Int, cardId: Int = -1) {
+    /**
+     * 详情页统一入口（通知栏点击 / 插屏广告「立即领取」共用）：
+     * 用原生知识卡展示该规则资料，按记录下的卡片 id 优先显示通知里那一张，否则按规则数据源抽一张。
+     * 统一使用 mode="notification"，关闭策略与 closeReminder 的重置逻辑与通知入口保持一致。
+     */
+    fun showAdCard(ruleId: Int, cardId: Int = -1, restoreAnswerArea: Boolean? = null) {
         val rules = readRules()
-        val rule = if (ruleId >= 0) {
-            rules.firstOrNull { it.optInt("id") == ruleId }
-        } else {
-            null
-        }
-        // 通知点进来时按记录下的卡片 id 打开同一张，避免又随机抽到别的
+        val rule = if (ruleId >= 0) rules.firstOrNull { it.optInt("id") == ruleId } else null
+        val remembered = readRememberedCards()
+        val now = System.currentTimeMillis()
         val pinned = if (cardId >= 0) {
             readCards().firstOrNull { it.optInt("id") == cardId }
         } else {
             null
         }
-        val card = pinned ?: if (rule != null) chooseCard(rule) else readCards().randomOrNull()
+        // 通知里记录的那张卡若正处于「已记住」冷却期，则不再展示这张卡（不另抽一张顶替）
+        val card = when {
+            pinned != null -> pinned.takeIf { isCardVisible(it, remembered, now) }
+            rule != null -> chooseCard(rule, remembered, now)
+            else -> readCards().filter { isCardVisible(it, remembered, now) }.randomOrNull()
+        }
         if (card == null) return
         val displayRule = rule ?: JSONObject().apply {
             put("id", -1)
-            put("closeType", "manual")
             put("source", "random")
         }
-        displayCard(card, displayRule, preview = false, showTopBar = false)
+        displayCard(
+            card, displayRule,
+            mode = if (rule != null) "notification" else "",
+            showTopBar = false,
+            restoreAnswerArea = restoreAnswerArea,
+        )
     }
 
     private fun displayCard(
         card: JSONObject,
         rule: JSONObject,
-        preview: Boolean,
-        lockSeconds: Int = 0,
+        mode: String = "",
         adStyle: String = "",
         showTopBar: Boolean = true,
-        skipSeconds: Int = -1,
         directContent: Boolean = false,
+        restoreAnswerArea: Boolean? = null,
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
-        previewMode = preview
         reminderRule = rule
+        val policy = closePolicyFor(rule, mode)
+        activeClosePolicy = policy
+        // 各模式自己的「还原答案区」开关；未显式传入时按当前 mode 的配置读取
+        val restoreAnswer = restoreAnswerArea
+            ?: modeConfigBool(rule, mode, "restoreAnswerArea", false)
         val root = buildReminderCard(
-            card, rule, lockSeconds, adStyle, showTopBar, skipSeconds, directContent,
+            card, rule, policy, adStyle, showTopBar, directContent, restoreAnswer,
         )
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
         windowManager.addView(root, overlayParams(touchable = true))
         scrimView = scrim
         reminderView = root
-        if (rule.optString("closeType") == "automatic") {
-            startAutoClose(rule.optInt("seconds", 15).coerceAtLeast(1))
-        }
+        // 插屏知识卡已改为独立的小尺寸居中弹窗（showMidrollKnowledge），这里不再有 afterMinutes 的全屏弹卡
+        reminderPopAnimated = false
         return true
     }
 
@@ -1829,31 +2247,19 @@ class ReminderMonitorService : Service() {
     private fun buildReminderCard(
         card: JSONObject,
         rule: JSONObject,
-        lockSeconds: Int = 0,
+        closePolicy: ClosePolicy,
         adStyle: String = "",
         showTopBar: Boolean = true,
-        skipSeconds: Int = -1,
         directContent: Boolean = false,
+        restoreAnswerArea: Boolean = false,
     ): View {
-        val type = card.optString("type")
-        val typeLabel = when (type) {
-            "knowledge" -> "知识点卡"
-            "task" -> "轻任务卡"
-            else -> "翻转卡"
-        }
-        val accent = when (type) {
-            "knowledge" -> 0xFF4F8A8B.toInt()
-            "task" -> 0xFFB8794D.toInt()
-            else -> 0xFF3D7778.toInt()
-        }
-        val panelColor = when (type) {
-            "knowledge" -> 0xFFEFF6F5.toInt()
-            "task" -> 0xFFFFF5EC.toInt()
-            else -> 0xFFFFFFFF.toInt()
-        }
+        // 卡片不再区分知识类型，统一按「学习资料」展示。
+        val typeLabel = "学习资料"
+        val accent = 0xFF3D7778.toInt()
+        val panelColor = 0xFFFFFFFF.toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // 马卡龙渐变背板：开屏（淡紫→淡粉）、复活（淡蓝→淡紫）
+            // 马卡龙渐变背板：开屏（淡紫→淡粉）、全屏（淡蓝→淡紫）
             background = when (adStyle) {
                 "splash" -> roundedGradientBackground(
                     0xFFEAD9FF.toInt(), 0xFFFFD9EC.toInt(), 0f,
@@ -1889,19 +2295,35 @@ class ReminderMonitorService : Service() {
         }
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         if (adStyle == "splash") {
-            // 开屏广告头部：右上角「跳过 | N」胶囊（倒计时结束才可点）
+            // 开屏广告头部：右上角「跳过/关闭」胶囊。点它始终立即关闭（按老板要求修到点了就关）：
+            // 任何关闭方式下都绑定点击、不靠 isEnabled=false 拦截；倒计时仅作剩余时间提示，
+            // automatic 到点也会自动关，countdownManual 到点后文字由倒计时变回「跳过」。
+            val manualClose = closePolicy.method == CLOSE_MANUAL
             val skipButton = TextView(this).apply {
-                text = if (skipSeconds > 0) "跳过 | $skipSeconds" else "跳过"
+                text = if (manualClose) "跳过" else "跳过 | ${closePolicy.seconds}"
                 textSize = 12f
                 setTextColor(0xFFFFFFFF.toInt())
                 gravity = Gravity.CENTER
                 setPadding(dp(14), dp(7), dp(14), dp(7))
                 background = roundedBackground(0x66000000, dp(18).toFloat())
-                isEnabled = skipSeconds <= 0
                 setOnClickListener { closeReminder() }
             }
             topBar.addView(skipButton)
-            if (skipSeconds > 0) startSplashCountdown(skipButton, skipSeconds)
+            if (!manualClose) {
+                startCloseCountdown(
+                    closePolicy.seconds,
+                    onTick = { remaining -> skipButton.text = "跳过 | $remaining" },
+                    onFinish = {
+                        if (closePolicy.method == CLOSE_AUTO) {
+                            closeReminder()
+                        } else {
+                            skipButton.text = "跳过"
+                            skipButton.background =
+                                roundedBackground(0x99000000.toInt(), dp(18).toFloat())
+                        }
+                    },
+                )
+            }
         } else {
             topBar.addView(TextView(this).apply {
                 text = typeLabel
@@ -1913,7 +2335,7 @@ class ReminderMonitorService : Service() {
             })
         }
         if (adStyle == "rewarded") {
-            // 激励广告头部：广告 ▾ + 「N 秒后可获得奖励」 + 关闭
+            // 全屏广告头部：广告 ▾ + 倒计时/状态提示（关闭行为完全由关闭方式决定）
             topBar.removeAllViews()
             topBar.setPadding(dp(18), dp(14), dp(18), dp(6))
             topBar.addView(TextView(this).apply {
@@ -1924,20 +2346,17 @@ class ReminderMonitorService : Service() {
                 background = roundedBackground(0x14000000, dp(12).toFloat())
             })
             val rewardLabel = TextView(this).apply {
-                text = "${lockSeconds.coerceAtLeast(15)} 秒后可获得奖励"
+                text = when (closePolicy.method) {
+                    CLOSE_MANUAL -> "已可继续使用"
+                    CLOSE_AUTO -> "${closePolicy.seconds} 秒后自动关闭"
+                    else -> "${closePolicy.seconds} 秒后可获得奖励"
+                }
                 textSize = 11f
                 setTextColor(0xFF8E8E8E.toInt())
                 setPadding(dp(10), 0, 0, 0)
             }
             topBar.addView(rewardLabel)
             topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-            topBar.addView(TextView(this).apply {
-                text = "✕ 关闭"
-                textSize = 13f
-                setTextColor(0xFF7A7A7A.toInt())
-                setPadding(dp(10), dp(4), 0, dp(4))
-                setOnClickListener { closeReminder() }
-            })
             lockRewardLabel = rewardLabel
         }
         if (showTopBar) container.addView(topBar)
@@ -1949,46 +2368,30 @@ class ReminderMonitorService : Service() {
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = if (type == "knowledge") Gravity.CENTER_VERTICAL else Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, 0)
             background = roundedBackground(panelColor, dp(24).toFloat())
         }
-        if (type == "task") {
-            val check = TextView(this).apply {
-                text = "○"
-                textSize = 44f
-                gravity = Gravity.CENTER
-                setTextColor(accent)
-                setPadding(0, dp(18), 0, 0)
-                setOnClickListener {
-                    text = if (text == "○") "✓" else "○"
-                }
-            }
-            panel.addView(check, LinearLayout.LayoutParams(-2, -2))
-        }
-        // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片），原生 TextView 无法渲染富文本
-        // 直显模式：内容与答案一次性全部展示，不再需要「查看答案」
-        val cardWeb = createCardWebView(card, showAll = directContent)
+        // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片/答案区），原生 TextView 无法渲染富文本
+        // 直显模式：内容与答案一次性全部展示；普通模式仍由答案区模糊遮挡、点击查看答案区；
+        // 开启「还原答案区」后答案区也按普通正文直接展示
+        val cardWeb = createCardWebView(
+            card, showAll = directContent, restoreAnswerArea = restoreAnswerArea,
+        )
         panel.addView(cardWeb, LinearLayout.LayoutParams(-1, 0, 1f))
         reminderWebView = cardWeb
         content.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
         container.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        if (rule.optString("closeType") == "automatic") {
+        if (closePolicy.method != CLOSE_MANUAL) {
             val progress = View(this).apply {
                 setBackgroundColor(accent)
             }
             container.addView(progress, LinearLayout.LayoutParams(-1, dp(2)))
             progress.post {
                 progress.pivotX = progress.width.toFloat()
-                val duration = rule.optInt("seconds", 15).coerceAtLeast(1) * 1000L
                 ObjectAnimator.ofFloat(progress, View.SCALE_X, 1f, 0f).apply {
-                    this.duration = duration
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) {
-                            closeReminder()
-                        }
-                    })
+                    duration = closePolicy.seconds * 1000L
                     start()
                 }
             }
@@ -2001,54 +2404,97 @@ class ReminderMonitorService : Service() {
         }
         val primaryButton = actionButton(
             when {
-                directContent -> "关闭"
-                type == "task" -> "完成了"
-                type == "knowledge" -> "已掌握"
-                else -> "揭晓答案"
+                adStyle == "rewarded" -> when (closePolicy.method) {
+                    CLOSE_MANUAL -> "继续使用 App"
+                    CLOSE_AUTO -> "${closePolicy.seconds} 秒后自动继续"
+                    else -> "还需 ${closePolicy.seconds} 秒"
+                }
+                // 详情页（通知栏 / 插屏「立即领取」统一入口）底部主按钮统一为「已记住」
+                else -> "已记住"
             },
             filled = true,
             accent = accent,
         )
-        // 开屏广告底部不放按钮：跳过在右上角，内容本身即可揭晓
-        if (adStyle != "splash") {
+        if (adStyle == "rewarded") {
+            // 「全屏广告」只有一个主按钮：按该模式的关闭方式决定解除锁定/自动关闭/手动解锁
             actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(52), 1f))
-            val skip = actionButton("跳过", filled = false)
-            skip.setOnClickListener { closeReminder() }
-            val skipParams =
-                LinearLayout.LayoutParams(-2, dp(52)).apply { leftMargin = dp(10) }
-            // 「看广告复活」锁定模式不给跳过；直显模式只保留一个关闭按钮
-            if (lockSeconds <= 0 && !directContent) {
-                actionArea.addView(skip, skipParams)
+            container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
+            when (closePolicy.method) {
+                CLOSE_MANUAL -> primaryButton.setOnClickListener { completeReview() }
+                CLOSE_AUTO -> {
+                    primaryButton.isEnabled = false
+                    primaryButton.alpha = 0.55f
+                    startCloseCountdown(
+                        closePolicy.seconds,
+                        onTick = { remaining ->
+                            primaryButton.text = "${remaining} 秒后自动继续"
+                            lockRewardLabel?.text = "${remaining} 秒后自动关闭"
+                        },
+                        onFinish = { completeReview() },
+                    )
+                }
+                else -> {
+                    primaryButton.isEnabled = false
+                    primaryButton.alpha = 0.55f
+                    startCloseCountdown(
+                        closePolicy.seconds,
+                        onTick = { remaining ->
+                            primaryButton.text = "还需 $remaining 秒"
+                            lockRewardLabel?.text = "$remaining 秒后可获得奖励"
+                        },
+                        onFinish = {
+                            primaryButton.isEnabled = true
+                            primaryButton.alpha = 1f
+                            primaryButton.text = "继续使用 App"
+                            lockRewardLabel?.text = "已看完，奖励已到账"
+                            primaryButton.setOnClickListener { completeReview() }
+                        },
+                    )
+                }
+            }
+        } else if (adStyle == "splash") {
+            // 开屏广告底部不放按钮：关闭/跳过胶囊在右上角，保留关闭语义
+        } else {
+            // 普通详情页（通知栏点击 / 插屏「立即领取」统一入口）：
+            // 「已记住」（走记住逻辑：hits+1 + 冷却）与「关闭」（直接关掉，不记 hits、不写冷却）并排，
+            // 关闭不再只能靠「已记住」，也不再提供旧的揭晓/跳过文案。
+            actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(52), 1f))
+            primaryButton.setOnClickListener { completeReview(rememberCard = true) }
+            val closeButton = actionButton("关闭", filled = false, accent = accent)
+            actionArea.addView(
+                closeButton,
+                LinearLayout.LayoutParams(dp(96), dp(52)).apply { leftMargin = dp(10) },
+            )
+            // 直接关掉：不走 completeReview 广播（不记 hits），不写「已记住」冷却记录
+            closeButton.setOnClickListener { closeReminder() }
+            when (closePolicy.method) {
+                CLOSE_AUTO -> {
+                    // 自动关闭：到点自动收起（未点「已记住」不计入记住）
+                    startCloseCountdown(
+                        closePolicy.seconds,
+                        onTick = {},
+                        onFinish = { closeReminder() },
+                    )
+                }
+                CLOSE_COUNTDOWN -> {
+                    // 倒计时后可手动关闭：倒计时期间锁定「已记住」，结束后才可点；「关闭」始终可用
+                    primaryButton.isEnabled = false
+                    primaryButton.alpha = 0.55f
+                    startCloseCountdown(
+                        closePolicy.seconds,
+                        onTick = {},
+                        onFinish = {
+                            primaryButton.isEnabled = true
+                            primaryButton.alpha = 1f
+                        },
+                    )
+                }
             }
             container.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
         }
-
-        if (lockSeconds > 0) {
-            // 右上角不太明显的关闭按钮（应急出口）
-            topBar.addView(TextView(this).apply {
-                text = "×"
-                textSize = 17f
-                setTextColor(0x558A8A8A)
-                setPadding(dp(10), 0, 0, 0)
-                setOnClickListener { closeReminder() }
-            })
-            startLockCountdown(primaryButton, lockSeconds)
-        } else if (directContent) {
-            primaryButton.setOnClickListener { closeReminder() }
-        } else if (type == "flip") {
-            // 不再翻面：直接揭晓 WebView 里被模糊遮住的答案
-            primaryButton.setOnClickListener {
-                reminderWebView?.evaluateJavascript(
-                    "window.revealAnswer && window.revealAnswer()",
-                    null,
-                )
-            }
-        } else {
-            primaryButton.setOnClickListener { completeReview() }
-        }
         reminderActionArea = actionArea
         reminderAccent = accent
-        // 激励广告底部品牌条：图标 + 名称 + 查看详情
+        // 全屏广告底部品牌条：图标 + 名称
         if (adStyle == "rewarded") {
             val brandBar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2074,15 +2520,6 @@ class ReminderMonitorService : Service() {
                 setTextColor(0xFF8A8A8A.toInt())
             })
             brandBar.addView(nameBox, LinearLayout.LayoutParams(0, -2, 1f))
-            brandBar.addView(TextView(this).apply {
-                text = "查看详情"
-                textSize = 13f
-                gravity = Gravity.CENTER
-                setTextColor(0xFFFFFFFF.toInt())
-                setPadding(dp(16), dp(9), dp(16), dp(9))
-                background = roundedBackground(0xFF3D7778.toInt(), dp(10).toFloat())
-                setOnClickListener { closeReminder() }
-            })
             container.addView(brandBar, LinearLayout.LayoutParams(-1, -2).apply {
                 leftMargin = dp(22)
                 rightMargin = dp(22)
@@ -2090,21 +2527,6 @@ class ReminderMonitorService : Service() {
             })
         }
         reminderCard = card
-        // 开屏广告：底部轻提示「上滑关闭」，并支持上滑关闭
-        if (adStyle == "splash") {
-            container.addView(TextView(this).apply {
-                text = "↑ 上滑关闭"
-                textSize = 11f
-                gravity = Gravity.CENTER
-                setTextColor(0x99000000.toInt())
-                setPadding(0, dp(6), 0, dp(12))
-            }, LinearLayout.LayoutParams(-1, -2))
-            val wrapper = SwipeDismissLayout(this).apply {
-                onSwipeUp = { closeReminder() }
-                addView(container, FrameLayout.LayoutParams(-1, -1))
-            }
-            return wrapper
-        }
         return container
     }
 
@@ -2148,17 +2570,12 @@ class ReminderMonitorService : Service() {
         return html
     }
 
-    /** 中场弹窗内容区模板（红底 + 浅金文字的 Markdown 渲染）。 */
-    private fun loadMidrollTemplate(): String {
-        midrollTemplateHtml?.let { return it }
-        val html = runCatching {
-            assets.open("midroll_card.html").bufferedReader().use { it.readText() }
-        }.getOrDefault("")
-        midrollTemplateHtml = html
-        return html
-    }
-
-    private fun createCardWebView(card: JSONObject, showAll: Boolean = false): WebView {
+    private fun createCardWebView(
+        card: JSONObject,
+        showAll: Boolean = false,
+        restoreAnswerArea: Boolean = false,
+        webViewClient: android.webkit.WebViewClient? = null,
+    ): WebView {
         val web = WebView(this)
         web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         web.settings.apply {
@@ -2181,7 +2598,14 @@ class ReminderMonitorService : Service() {
                 }
             }
         }, "Huanri")
-        renderCardWebView(web, card, showBack = false, showAll = showAll)
+        // 先设 webViewClient 再渲染，保证首次 loadData 的 onPageFinished 能回调到
+        if (webViewClient != null) web.webViewClient = webViewClient
+        renderCardWebView(
+            web, card,
+            showBack = false,
+            showAll = showAll,
+            restoreAnswerArea = restoreAnswerArea,
+        )
         return web
     }
 
@@ -2190,100 +2614,58 @@ class ReminderMonitorService : Service() {
         card: JSONObject,
         showBack: Boolean,
         showAll: Boolean = false,
+        restoreAnswerArea: Boolean = false,
     ) {
-        val type = card.optString("type")
-        val tagText = card.optString("tag").trim()
-        var text = when {
-            showAll -> {
-                val front = card.optString("front")
-                val back = card.optString("back").trim()
-                if (back.isEmpty()) front else "$front\n\n---\n\n$back"
-            }
-            showBack -> card.optString("back")
-            else -> card.optString("front")
-        }
-        if (!showBack && !showAll && type == "knowledge" && tagText.isNotBlank()) {
-            text = "$tagText\n\n$text"
-        }
-        // 记忆卡：答案随正面一起下发，由 WebView 内默认模糊遮住，点击揭晓
-        val answer = if (!showAll && !showBack && type == "flip") {
-            card.optString("back")
-        } else {
-            ""
-        }
+        // 卡片统一为一份 Markdown 正文；答案区默认由模板解析并模糊遮住、点击切换；
+        // 开启「还原答案区」后不走答案块逻辑，答案内容按普通正文直接展示。
+        val text = card.optString("front")
+        val cardHasAnswers = hasAnswerBlocks(text) && !restoreAnswerArea
         var hint = when {
             showAll -> ""
-            !showBack && type == "flip" -> ""
-            !showBack && type == "knowledge" -> "读完后，试着回想一个重点"
-            !showBack && type == "task" -> "做完这件小事后，点下方完成"
-            else -> "回想一下，再做个自评"
+            cardHasAnswers -> ""
+            else -> "读完后，点下方「已记住」"
         }
-        val rule = reminderRule
-        if (rule != null && rule.optString("closeType") == "automatic") {
-            hint += " · ${rule.optInt("seconds", 15)} 秒后自动消失"
+        if (!showAll) {
+            when (activeClosePolicy.method) {
+                CLOSE_AUTO -> hint += " · ${activeClosePolicy.seconds} 秒后自动关闭"
+                CLOSE_COUNTDOWN -> hint += " · ${activeClosePolicy.seconds} 秒后可手动关闭"
+            }
         }
-        val fontSize = when {
-            showAll -> 21
-            type == "task" -> 24
-            type == "knowledge" -> 19
-            else -> if (showBack) 20 else 26
-        }
-        val align = if (type == "knowledge" || showAll) "start" else "center"
-        // 回忆卡：题目主题色加粗、比答案大一点（模板里靠 recall class 控制）
-        val modeClass = if (type == "flip" && !showAll && !showBack) " recall" else ""
+        val fontSize = if (showAll) 22 else 20
+        val align = "start"
         val html = loadCardTemplate()
             .replace("__FONT_SIZE__", fontSize.toString())
-            .replace("__ALIGN_CLASS__", align + modeClass)
+            .replace("__ALIGN_CLASS__", align)
             .replace("__ALIGN__", align)
             .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(text)))
-            .replace("__ANSWER__", JSONObject.quote(inlineLocalMedia(answer)))
+            .replace("__ANSWER__", JSONObject.quote(""))
             .replace("__HINT__", JSONObject.quote(hint))
+            .replace("__RESTORE_ANSWER__", restoreAnswerArea.toString())
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
 
-    /** 开屏广告：右上角「跳过 | N」倒计时，倒计时期间不可跳过。 */
-    private fun startSplashCountdown(button: TextView, skipSeconds: Int) {
-        splashCountdownTimer?.cancel()
-        var remaining = skipSeconds
-        splashCountdownTimer = object : CountDownTimer(skipSeconds * 1000L, 1000L) {
+    /** 统一的关闭倒计时：每秒回调剩余秒数，结束时按关闭方式自动关闭或解锁按钮。 */
+    private fun startCloseCountdown(
+        seconds: Int,
+        onTick: (Int) -> Unit,
+        onFinish: () -> Unit,
+    ) {
+        closeTimer?.cancel()
+        val total = seconds.coerceAtLeast(1)
+        closeTimer = object : CountDownTimer(total * 1000L, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
-                remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
-                button.text = "跳过 | $remaining"
+                val remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
+                onTick(remaining)
             }
 
             override fun onFinish() {
-                button.text = "跳过"
-                button.isEnabled = true
-                button.background = roundedBackground(0x99000000.toInt(), dp(18).toFloat())
+                closeTimer = null
+                onFinish()
             }
         }.start()
     }
 
-    /** 「看广告复活」：按钮锁定倒计时，看满才能继续用 App。 */
-    private fun startLockCountdown(button: TextView, lockSeconds: Int) {
-        reviveCountdownTimer?.cancel()
-        var remaining = lockSeconds
-        button.isEnabled = false
-        button.alpha = 0.55f
-        button.text = "还需 ${remaining} 秒"
-        reviveCountdownTimer = object : CountDownTimer(lockSeconds * 1000L, 1000L) {
-            override fun onTick(millisUntilFinished: Long) {
-                remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
-                button.text = "还需 ${remaining} 秒"
-                lockRewardLabel?.text = "$remaining 秒后可获得奖励"
-            }
-
-            override fun onFinish() {
-                button.isEnabled = true
-                button.alpha = 1f
-                button.text = "继续使用 App"
-                lockRewardLabel?.text = "已看完，奖励已到账"
-                button.setOnClickListener { completeReview() }
-            }
-        }.start()
-    }
-
-    // ---------------- 看广告复活 ----------------
+    // ---------------- 全屏广告 ----------------
 
     private fun handleReviveRules(packageName: String, now: Long) {
         if (packageName.isBlank()) return
@@ -2322,12 +2704,9 @@ class ReminderMonitorService : Service() {
         if (reminderView != null) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         val card = chooseCard(rule) ?: return false
-        val lockSeconds = modeConfig(rule, "revive", "lockSeconds", "lockSeconds", 15)
-            .coerceAtLeast(5)
         return displayCard(
             card, rule,
-            preview = false,
-            lockSeconds = lockSeconds,
+            mode = "revive",
             adStyle = "rewarded",
         )
     }
@@ -2364,7 +2743,9 @@ class ReminderMonitorService : Service() {
                 redPacketRuleId = rule.optInt("id").toString()
                 val showContent = modeConfigBool(rule, "floating", "showContent", false)
                 val bubble = if (showContent) {
-                    chooseCard(rule)?.let { plainPreview(it.optString("front"), 16) }
+                    chooseCard(rule)
+                        ?.let { plainPreview(it.optString("front"), 16) }
+                        ?.takeIf { it.isNotBlank() }
                 } else {
                     null
                 }
@@ -2374,20 +2755,18 @@ class ReminderMonitorService : Service() {
             "revive" -> showReviveCard(rule)
             "onOpen" -> {
                 val card = chooseCard(rule) ?: return
-                val skipSeconds =
-                    modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
                 val shown = displayCard(
                     card, rule,
-                    preview = false,
+                    mode = "onOpen",
                     adStyle = "splash",
-                    skipSeconds = skipSeconds,
                 )
                 android.util.Log.d("Huanri", "test onOpen shown=$shown")
             }
             "afterMinutes" -> showMidroll(rule)
             "danmaku" -> {
+                // 与真实触发走同一入口 triggerDanmakuRule，仅把门槛开关成绕过
                 removeDanmaku()
-                showDanmaku(rule)
+                triggerDanmakuRule(rule, bypassGates = true)
             }
             else -> Unit
         }
@@ -2437,87 +2816,74 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun startAutoClose(seconds: Int) {
-        closeTimer?.cancel()
-        closeTimer = object : CountDownTimer(seconds * 1000L, 1000L) {
-            override fun onTick(millisUntilFinished: Long) = Unit
-            override fun onFinish() = closeReminder()
-        }.start()
-    }
-
-    private fun completeReview() {
-        // 预览不计入复习统计
-        if (!previewMode) {
-            val cardId = reminderCard?.optInt("id", -1) ?: -1
-            sendBroadcast(
-                Intent(ACTION_REVIEWED).setPackage(packageName).putExtra("cardId", cardId)
-            )
-        }
+    /**
+     * 完成本次「已记住」：广播给 Flutter 侧记录复习（hits+1），
+     * 详情页「已记住」按钮还会写入短时冷却，让这张卡短时间内不再出现。
+     */
+    private fun completeReview(rememberCard: Boolean = false) {
+        val cardId = reminderCard?.optInt("id", -1) ?: -1
+        if (rememberCard && cardId >= 0) markCardRemembered(cardId)
+        sendBroadcast(
+            Intent(ACTION_REVIEWED).setPackage(packageName).putExtra("cardId", cardId)
+        )
         closeReminder()
     }
 
     private fun closeReminder() {
         closeTimer?.cancel()
         closeTimer = null
-        reviveCountdownTimer?.cancel()
-        reviveCountdownTimer = null
-        splashCountdownTimer?.cancel()
-        splashCountdownTimer = null
         lockRewardLabel = null
         reminderWebView = null
         reminderActionArea = null
         reminderCard = null
         reminderRule = null
         reminderShowingBack = false
-        previewMode = false
-        val previewOnly = previewOnlyService
-        previewOnlyService = false
+        activeClosePolicy = ClosePolicy(CLOSE_MANUAL, 15)
         val card = reminderView
-        reminderView = null
-        if (card != null && card.isAttachedToWindow) windowManager.removeView(card)
         val scrim = scrimView
+        val panel = reminderPopupPanel
+        val animateOut = reminderPopAnimated && card != null && card.isAttachedToWindow && !reminderClosing
+        reminderView = null
         scrimView = null
+        reminderPopAnimated = false
+        reminderPopupPanel = null
+        if (animateOut && card != null) {
+            // 插屏小弹窗收起：面板缩小淡出（与弹出 0.85→1 对应），遮罩淡出
+            reminderClosing = true
+            val finish = {
+                reminderClosing = false
+                if (card.isAttachedToWindow) runCatching { windowManager.removeView(card) }
+                if (scrim != null && scrim.isAttachedToWindow) {
+                    runCatching { windowManager.removeView(scrim) }
+                }
+            }
+            if (panel != null && panel.isAttachedToWindow) {
+                panel.animate()
+                    .scaleX(0.85f)
+                    .scaleY(0.85f)
+                    .alpha(0f)
+                    .setDuration(160)
+                    .setInterpolator(android.view.animation.AccelerateInterpolator())
+                    .withEndAction { finish() }
+                    .start()
+            } else {
+                finish()
+            }
+            card.animate().alpha(0f).setDuration(160).start()
+            if (scrim != null && scrim.isAttachedToWindow) {
+                scrim.animate().alpha(0f).setDuration(160).start()
+            }
+            return
+        }
+        if (card != null && card.isAttachedToWindow) windowManager.removeView(card)
         if (scrim != null && scrim.isAttachedToWindow) windowManager.removeView(scrim)
-        if (previewOnly) stopSelf()
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    /** 开屏广告：向上滑动可直接关闭（不阻塞内部滚动/点击，未达阈值时交给子 View）。 */
-    private inner class SwipeDismissLayout(context: Context) : FrameLayout(context) {
-        var onSwipeUp: (() -> Unit)? = null
-        private var startY = 0f
-        private var startX = 0f
-        private var dismissed = false
-
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    startY = event.rawY
-                    startX = event.rawX
-                    dismissed = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!dismissed) {
-                        val dy = event.rawY - startY
-                        val dx = event.rawX - startX
-                        if (dy < -dp(110) && kotlin.math.abs(dx) < dp(90)) {
-                            dismissed = true
-                            onSwipeUp?.invoke()
-                            return true
-                        }
-                    }
-                }
-            }
-            return super.dispatchTouchEvent(event)
-        }
-    }
-
     companion object {
         const val ACTION_START = "cn.huanri.app.action.START_MONITOR"
         const val ACTION_UPDATE = "cn.huanri.app.action.UPDATE_MONITOR"
-        const val ACTION_PREVIEW = "cn.huanri.app.action.PREVIEW_CARD"
-        const val EXTRA_CARD_JSON = "cardJson"
         const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
         const val EXTRA_CONFIG_JSON = "configJson"
         const val EXTRA_CONFIG_PATH = "configPath"
@@ -2543,6 +2909,118 @@ class ReminderMonitorService : Service() {
         private const val POLL_INTERVAL_MS = 2500L
         private const val ON_OPEN_COOLDOWN_MS = 60_000L
 
+        /**
+         * SharedPreferences 中记录卡片「已记住」复习记录的 key。
+         * 新格式：JSON cardId -> {reviewCount, lastRememberedAt, intervalMs, nextVisibleAt}；
+         * 兼容旧格式：cardId -> 时间戳（迁移为 reviewCount=1）。
+         */
+        private const val PREF_REMEMBERED_CARDS = "rememberedCards"
+
+        /**
+         * 固定冷却规则（[FixedCardCooldownRule]）的默认冷却时长：30 分钟。
+         * 默认实现已切换为 [EbbinghausCooldownRule]，此常量仅保留给可选固定冷却实现使用。
+         */
+        private const val DEFAULT_REMEMBERED_COOLDOWN_MS = 30 * 60_000L
+
+        /**
+         * 把单条「已记住」记录解析成统一格式，兼容旧格式（cardId -> 时间戳）。
+         * 旧格式迁移为 reviewCount=1，并按 [rule] 计算 intervalMs / nextVisibleAt。
+         */
+        private fun parseRememberedEntry(
+            entry: Any?,
+            rule: CardCooldownRule,
+            card: JSONObject = JSONObject(),
+        ): CardReviewRecord? {
+            return when (entry) {
+                is JSONObject -> {
+                    val last = entry.optLong("lastRememberedAt", 0L)
+                    if (last <= 0L) return null
+                    val count = entry.optInt("reviewCount", 1).coerceAtLeast(1)
+                    var interval = entry.optLong("intervalMs", 0L)
+                    var next = entry.optLong("nextVisibleAt", 0L)
+                    if (next <= 0L) {
+                        next = if (interval > 0L) {
+                            last + interval
+                        } else {
+                            rule.nextVisibleAt(card, last, count)
+                        }
+                    }
+                    if (interval <= 0L) interval = (next - last).coerceAtLeast(1L)
+                    CardReviewRecord(count, last, interval, next)
+                }
+                is Number -> {
+                    val last = entry.toLong()
+                    if (last <= 0L) return null
+                    val next = rule.nextVisibleAt(card, last, 1)
+                    CardReviewRecord(1, last, (next - last).coerceAtLeast(1L), next)
+                }
+                is String -> {
+                    val last = entry.toLongOrNull() ?: return null
+                    if (last <= 0L) return null
+                    val next = rule.nextVisibleAt(card, last, 1)
+                    CardReviewRecord(1, last, (next - last).coerceAtLeast(1L), next)
+                }
+                else -> null
+            }
+        }
+
+        /**
+         * 规范化整个 rememberedCards JSON，返回（规范化后的 JSON, 是否发生迁移/补齐）。
+         * 旧格式（cardId -> 时间戳）迁移为 reviewCount=1 且保留原时间，无法识别的条目原样保留。
+         */
+        private fun normalizeRememberedJson(
+            raw: String,
+            rule: CardCooldownRule,
+        ): Pair<JSONObject, Boolean> {
+            if (raw.isBlank()) return JSONObject() to false
+            val parsed = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+            val normalized = JSONObject()
+            var changed = false
+            val keys = parsed.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val entry = parsed.opt(key)
+                val record = parseRememberedEntry(entry, rule)
+                if (record == null) {
+                    normalized.put(key, entry)
+                } else {
+                    val recordJson = record.toJson()
+                    normalized.put(key, recordJson)
+                    if (entry !is JSONObject || entry.toString() != recordJson.toString()) {
+                        changed = true
+                    }
+                }
+            }
+            return normalized to changed
+        }
+
+        /**
+         * 读取各卡片的复习记录（含 reviewCount 与 nextVisibleAt），返回 JSON 字符串：
+         * cardId -> {reviewCount, lastRememberedAt, intervalMs, nextVisibleAt}。
+         * 供 Flutter 卡片库展示「下次约多久再出现」；旧格式会先迁移并写回。
+         */
+        fun readRememberedCardRecords(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(PREF_REMEMBERED_CARDS, "") ?: ""
+            if (raw.isBlank()) return "{}"
+            val (normalized, changed) =
+                normalizeRememberedJson(raw, EbbinghausCooldownRule())
+            if (changed) {
+                prefs.edit()
+                    .putString(PREF_REMEMBERED_CARDS, normalized.toString())
+                    .apply()
+            }
+            return normalized.toString()
+        }
+
+        /** 各模式关闭方式（与 Flutter CloseMethod.name / closeMethod 配置一致）。 */
+        private const val CLOSE_MANUAL = "manual"
+        private const val CLOSE_AUTO = "automatic"
+        private const val CLOSE_COUNTDOWN = "countdownManual"
+
+        /** 弹幕轨道数上限：行高很小时避免轨道过密。 */
+        private const val MAX_DANMAKU_LANES = 24
+
         /** 掌握一张卡需要累计记住的次数（与 Flutter 侧 StudyCard.masteryHits 一致）。 */
         private const val MASTERY_HITS = 3
 
@@ -2560,7 +3038,7 @@ class ReminderMonitorService : Service() {
         /** 通知栏广告专用文案（更像系统通知）。 */
         private val AD_NOTIFICATION_TITLES = listOf(
             "你的快递在驿站放了 3 天",
-            "1 笔退款已到账，点击查看",
+            "1 笔退款已到账",
             "你关注的商品降价了，限时 3 折",
             "有人给你留言了",
             "你的红包即将过期",
@@ -2588,27 +3066,6 @@ class ReminderMonitorService : Service() {
 
         @Volatile
         private var activeInstance: ReminderMonitorService? = null
-
-        /** 请求展示一张卡片预览（与真实提醒共用同一原生渲染组件）。 */
-        fun requestPreview(context: Context, cardJson: String): Boolean {            val service = activeInstance
-            if (service != null) {
-                service.handler.post { service.showPreviewCard(cardJson) }
-                return true
-            }
-            return try {
-                val intent = Intent(context, ReminderMonitorService::class.java)
-                    .setAction(ACTION_PREVIEW)
-                    .putExtra(EXTRA_CARD_JSON, cardJson)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-                true
-            } catch (error: Exception) {
-                false
-            }
-        }
 
         /** 通知点击：让运行中的服务用原生卡展示资料（按规则数据源抽卡）。 */
         fun showAdCardFromNotification(ruleId: Int, cardId: Int = -1): Boolean {

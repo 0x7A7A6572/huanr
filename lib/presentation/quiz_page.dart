@@ -1,26 +1,34 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../app_theme.dart';
 import '../data/huanri_store.dart';
 import '../domain/models.dart';
 import 'markdown_view.dart';
+import 'orca_input.dart';
 
 /// 短视频式刷题：竖向信息流，一屏一题。
 ///
 /// 手势与按钮都照短视频 App 的手感来：
 /// - 上滑 / 下滑切换下一题、上一题，滑到底自动续一轮（永远刷不完）；
-/// - 答案默认模糊遮住，轻点揭晓；长按等于点了个赞；
+/// - 答案区默认模糊遮住，点答案区切换显示/隐藏；长按等于点了个赞；
 /// - 右侧竖排是头像（点了收藏）、点赞（= 记住了）、评论（= 本地笔记）、分享。
+/// 作为「资料」页里的全屏入口 push 进入，带返回按钮，正常返回资料页。
 class QuizPage extends StatefulWidget {
-  const QuizPage({required this.store, this.initialTag, super.key});
+  const QuizPage({
+    required this.store,
+    this.initialTag,
+    this.showBack = false,
+    super.key,
+  });
 
   final HuanriStore store;
   final String? initialTag;
+
+  /// 从资料页 push 进来时显示返回按钮。
+  final bool showBack;
 
   @override
   State<QuizPage> createState() => _QuizPageState();
@@ -28,6 +36,8 @@ class QuizPage extends StatefulWidget {
 
 /// 短视频页面的底色：比 canvas 深得多的墨绿黑，避免整屏发灰。
 const Color _reelBlack = Color(0xFF070C0C);
+const Color _reelAccent = Color(0xFF54D3C2);
+const Color _reelBrand = Color(0xFF34877F);
 const Color _likeRed = Color(0xFFFF2D55);
 const Color _sheetBg = Color(0xFF1C2020);
 const Color _sheetInput = Color(0xFF262C2C);
@@ -51,9 +61,6 @@ class _QuizPageState extends State<QuizPage> {
   bool favoritesOnly = false;
   List<StudyCard> queue = <StudyCard>[];
   int current = 0;
-
-  /// 已翻面看答案的卡片 id（每张卡独立，切换页面不重置）。
-  final Set<int> revealed = <int>{};
 
   /// 正在播放心跳动画的卡片 id。
   final Set<int> bursting = <int>{};
@@ -97,7 +104,6 @@ class _QuizPageState extends State<QuizPage> {
     if (shuffle) pool.shuffle(random);
     queue = List<StudyCard>.of(pool);
     current = 0;
-    revealed.clear();
     if (controller.hasClients) {
       controller.jumpToPage(0);
     }
@@ -109,12 +115,6 @@ class _QuizPageState extends State<QuizPage> {
     if (pool.isEmpty) return;
     if (shuffle) pool.shuffle(random);
     queue.addAll(pool);
-  }
-
-  void _toggleFlip(StudyCard card) {
-    setState(() {
-      if (!revealed.remove(card.id)) revealed.add(card.id);
-    });
   }
 
   /// 点赞 = 记住这张卡：计入今日复习，并推进「砍一刀」进度。
@@ -179,19 +179,19 @@ class _QuizPageState extends State<QuizPage> {
       builder: (BuildContext context) => const _ShareSheet(),
     );
     if (action == null || !mounted) return;
+    final String question = stripAnswerBlocks(card.front);
+    final String answer = extractAnswerBlocksText(card.front);
     final String text = switch (action) {
-      'front' => card.front,
-      'back' => card.back.isEmpty ? '（这张卡没有背面内容）' : card.back,
-      _ => card.back.isEmpty
-          ? card.front
-          : '${card.front}\n\n——\n\n${card.back}',
+      'front' => question.isEmpty ? card.front : question,
+      'back' => answer.isEmpty ? '（这份资料没有答案）' : answer,
+      _ => card.front,
     };
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     final String what = switch (action) {
       'front' => '题目',
       'back' => '答案',
-      _ => '整张卡片',
+      _ => '整份资料',
     };
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -251,8 +251,14 @@ class _QuizPageState extends State<QuizPage> {
             children: <Widget>[
               Row(
                 children: <Widget>[
-                  _glassButton(
-                      Icons.arrow_back_ios_new_rounded, () => Navigator.pop(context)),
+                  if (widget.showBack)
+                    _glassButton(
+                      Icons.arrow_back_rounded,
+                      () => Navigator.of(context).maybePop(),
+                      tip: '返回',
+                    )
+                  else
+                    const SizedBox(width: 36),
                   const Spacer(),
                   _glassButton(Icons.tune_rounded, _pickRange, tip: '选择范围'),
                   const SizedBox(width: 8),
@@ -335,14 +341,13 @@ class _QuizPageState extends State<QuizPage> {
   // ---------------------------------------------------------------- 单页
 
   Widget _buildReel(StudyCard card, int index) {
-    final bool flipped = revealed.contains(card.id);
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
         _backdrop(card),
-        _content(card, flipped),
+        _content(card),
         _scrims(),
-        _caption(card, index, flipped),
+        _caption(card, index),
         _rail(card),
         _likeBurst(card),
       ],
@@ -389,10 +394,7 @@ class _QuizPageState extends State<QuizPage> {
     );
   }
 
-  Widget _content(StudyCard card, bool flipped) {
-    final String front = card.front;
-    final String back = card.back;
-    final bool hasBack = back.trim().isNotEmpty;
+  Widget _content(StudyCard card) {
     return Positioned(
       top: 116,
       left: 26,
@@ -400,7 +402,6 @@ class _QuizPageState extends State<QuizPage> {
       bottom: 214,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => _toggleFlip(card),
         onLongPress: () => _like(card),
         child: LayoutBuilder(
           builder: (BuildContext context, BoxConstraints constraints) {
@@ -415,37 +416,32 @@ class _QuizPageState extends State<QuizPage> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
-                          _pill(flipped ? '答案' : card.typeLabel,
-                              flipped ? _likeRed : primary),
+                          _pill(card.hasAnswers ? '含答案' : '资料',
+                              _reelAccent),
                           const SizedBox(width: 6),
                           _pill(
-                            flipped
-                                ? '#${card.tag.isEmpty ? '未分类' : card.tag}'
-                                : '第 ${current + 1} 题',
+                            '第 ${current + 1} 题',
                             Colors.white.withValues(alpha: 0.42),
                           ),
                         ],
                       ),
                       const SizedBox(height: 20),
                       MarkdownView(
-                        front,
-                        fontSize: 27,
-                        color: const Color(0xFF6FD6C8),
-                        bold: true,
+                        card.front,
+                        fontSize: 21,
+                        color: _onDark,
                         alignment: WrapAlignment.center,
+                        dark: true,
                       ),
-                      if (hasBack) ...<Widget>[
-                        const SizedBox(height: 18),
-                        _blurredAnswer(card, back, flipped),
-                      ],
                       const SizedBox(height: 16),
-                      Icon(
-                        flipped
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.visibility_off_rounded,
-                        size: 15,
-                        color: Colors.white.withValues(alpha: 0.4),
-                      ),
+                      if (card.hasAnswers)
+                        Icon(Icons.visibility_off_rounded,
+                            size: 15,
+                            color: Colors.white.withValues(alpha: 0.4))
+                      else
+                        Icon(Icons.check_circle_outline_rounded,
+                            size: 15,
+                            color: Colors.white.withValues(alpha: 0.4)),
                     ],
                   ),
                 ),
@@ -453,57 +449,6 @@ class _QuizPageState extends State<QuizPage> {
             );
           },
         ),
-      ),
-    );
-  }
-
-  /// 答案区域：直接显示内容，未揭晓时用模糊遮罩盖住，点击揭晓。
-  Widget _blurredAnswer(StudyCard card, String back, bool flipped) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Stack(
-        children: <Widget>[
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.07),
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: MarkdownView(
-              back,
-              fontSize: 19,
-              color: Colors.white,
-              alignment: WrapAlignment.center,
-            ),
-          ),
-          if (!flipped)
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: () => _toggleFlip(card),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
-                  child: Container(
-                    alignment: Alignment.center,
-                    color: Colors.black.withValues(alpha: 0.18),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(Icons.touch_app_rounded,
-                            size: 15,
-                            color: Colors.white.withValues(alpha: 0.78)),
-                        const SizedBox(width: 5),
-                        Text('点击揭晓答案',
-                            style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.white.withValues(alpha: 0.78))),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
@@ -564,7 +509,7 @@ class _QuizPageState extends State<QuizPage> {
     );
   }
 
-  Widget _caption(StudyCard card, int index, bool flipped) {
+  Widget _caption(StudyCard card, int index) {
     final String tagLabel = card.tag.isEmpty ? '未分类' : card.tag;
     return Positioned(
       left: 16,
@@ -595,7 +540,7 @@ class _QuizPageState extends State<QuizPage> {
           ),
           const SizedBox(height: 6),
           Text(
-            '#${tagLabel.replaceAll(' ', '')} #${card.typeLabel} · 第 ${index + 1} 题',
+            '#${tagLabel.replaceAll(' ', '')} · 第 ${index + 1} 题',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
@@ -616,7 +561,7 @@ class _QuizPageState extends State<QuizPage> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: const LinearGradient(
-                    colors: <Color>[primary, brand],
+                    colors: <Color>[_reelAccent, _reelBrand],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
@@ -630,7 +575,7 @@ class _QuizPageState extends State<QuizPage> {
               Expanded(
                 child: Text(
                   '今日已记 ${store.reviewedToday} 条'
-                  ' · ${flipped ? '上滑看下一题' : '轻点揭晓答案'}',
+                  ' · ${card.hasAnswers ? '轻点切换显示/隐藏' : '上滑看下一题'}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -684,7 +629,7 @@ class _QuizPageState extends State<QuizPage> {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       gradient: const LinearGradient(
-                        colors: <Color>[primary, brand],
+                        colors: <Color>[_reelAccent, _reelBrand],
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
                       ),
@@ -714,7 +659,7 @@ class _QuizPageState extends State<QuizPage> {
                       height: 20,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: favorite ? primary : _likeRed,
+                        color: favorite ? _reelAccent : _likeRed,
                         border: Border.all(color: Colors.white, width: 1.6),
                       ),
                       child: Icon(
@@ -1132,7 +1077,7 @@ class _NoteSheetState extends State<_NoteSheet> {
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
               gradient: LinearGradient(
-                colors: <Color>[primary, brand],
+                colors: <Color>[_reelAccent, _reelBrand],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
@@ -1146,27 +1091,24 @@ class _NoteSheetState extends State<_NoteSheet> {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-              decoration: BoxDecoration(
-                color: _sheetInput,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: TextField(
-                controller: input,
-                minLines: 1,
-                maxLines: 3,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => _submit(),
-                cursorColor: primary,
-                style: const TextStyle(fontSize: 14, color: _onDark),
-                decoration: InputDecoration.collapsed(
-                  hintText: '写下这道题的笔记…',
-                  hintStyle: TextStyle(
-                      fontSize: 14,
-                      color: Colors.white.withValues(alpha: 0.34)),
-                ),
-              ),
+            child: OrcaInput(
+              controller: input,
+              minLines: 1,
+              maxLines: 3,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _submit(),
+              hintText: '写下这道题的笔记…',
+              cursorColor: _reelAccent,
+              style: const TextStyle(fontSize: 14, color: _onDark),
+              hintStyle: TextStyle(
+                  fontSize: 14,
+                  color: Colors.white.withValues(alpha: 0.34)),
+              radius: 20,
+              backgroundColor: _sheetInput,
+              borderColor: const Color(0xFF2C3333),
+              focusedBorderColor: _reelAccent,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             ),
           ),
           const SizedBox(width: 8),
@@ -1246,7 +1188,7 @@ class _ShareSheet extends StatelessWidget {
             ),
             _row(context, Icons.content_copy_rounded, '复制题目', 'front'),
             _row(context, Icons.notes_rounded, '复制答案', 'back'),
-            _row(context, Icons.style_rounded, '复制整张卡片', 'all'),
+            _row(context, Icons.style_rounded, '复制整份资料', 'all'),
           ],
         ),
       ),
@@ -1260,7 +1202,7 @@ class _ShareSheet extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         child: Row(
           children: <Widget>[
-            Icon(icon, size: 20, color: primary),
+            Icon(icon, size: 20, color: _reelAccent),
             const SizedBox(width: 12),
             Text(label,
                 style: const TextStyle(fontSize: 14, color: _onDark)),
@@ -1341,12 +1283,12 @@ class _RangeSheet extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 14,
-                  color: active ? primary : _onDark,
+                  color: active ? _reelAccent : _onDark,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                 ),
               ),
             ),
-            if (active) const Icon(Icons.check_rounded, size: 18, color: primary),
+            if (active) const Icon(Icons.check_rounded, size: 18, color: _reelAccent),
           ],
         ),
       ),

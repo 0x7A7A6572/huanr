@@ -28,12 +28,15 @@ class HuanriStore extends ChangeNotifier {
   String _reviewedDate = '';
   int _nextId = 1;
 
-  /// 全局免打扰：开启后该时段内不弹任何广告（开屏/中场/通知栏都生效）。
+  /// 全局免打扰：开启后该时段内不弹任何广告（开屏/插屏/通知栏都生效）。
   bool quietHoursEnabled = true;
   int quietStartHour = 23;
   int quietEndHour = 8;
 
   static const int _starterDataVersion = 2;
+
+  /// 数据结构版本：v3 起卡片去掉知识类型，旧 front/back 迁入答案区。
+  static const int _schemaVersion = 3;
   final AndroidBridge _androidBridge = AndroidBridge();
 
   String get monitorConfigJson => jsonEncode(<String, Object?>{
@@ -115,7 +118,7 @@ class HuanriStore extends ChangeNotifier {
     if (decoded is! Map<String, Object?> ||
         decoded['schemaVersion'] is! int ||
         (decoded['schemaVersion']! as int) < 1 ||
-        (decoded['schemaVersion']! as int) > 2) {
+        (decoded['schemaVersion']! as int) > _schemaVersion) {
       throw const FormatException('本地数据版本不受支持');
     }
     final Object? rawRules = decoded['rules'];
@@ -187,198 +190,78 @@ class HuanriStore extends ChangeNotifier {
     ].fold<int>(0, (int previous, int id) => id > previous ? id : previous);
     _nextId = greatestId + 1;
     if (starterDataVersion != _starterDataVersion ||
-        decoded['schemaVersion'] != 2) {
+        decoded['schemaVersion'] != _schemaVersion) {
       await _persist();
     }
   }
 
-  List<StudyCard> _starterCards() => <StudyCard>[
-        StudyCard(
-            id: 1,
-            type: StudyCardType.flip,
-            front: 'abandon',
-            back: 'v. 放弃；抛弃',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 2,
-            type: StudyCardType.flip,
-            front: 'curious',
-            back: 'adj. 好奇的；求知欲强的',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 3,
-            type: StudyCardType.flip,
-            front: 'maintain',
-            back: 'v. 维持；保养；坚持',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 4,
-            type: StudyCardType.flip,
-            front: 'efficient',
-            back: 'adj. 有效率的；高效的',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 5,
-            type: StudyCardType.flip,
-            front: 'consequence',
-            back: 'n. 结果；后果',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 6,
-            type: StudyCardType.flip,
-            front: 'opportunity',
-            back: 'n. 机会；时机',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 7,
-            type: StudyCardType.flip,
-            front: 'accurate',
-            back: 'adj. 准确的；精确的',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 8,
-            type: StudyCardType.flip,
-            front: 'benefit',
-            back: 'n. 益处；v. 使受益',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 9,
-            type: StudyCardType.flip,
-            front: '如何记忆 “available”？',
-            back: 'adj. 可获得的；有空的',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 10,
-            type: StudyCardType.flip,
-            front: 'reduce',
-            back: 'v. 减少；降低',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 11,
-            type: StudyCardType.flip,
-            front: 'require',
-            back: 'v. 需要；要求',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 12,
-            type: StudyCardType.flip,
-            front: 'confident',
-            back: 'adj. 自信的；确信的',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 13,
-            type: StudyCardType.flip,
-            front: 'environment',
-            back: 'n. 环境；周围状况',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 14,
-            type: StudyCardType.flip,
-            front: 'improve',
-            back: 'v. 改进；改善',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 15,
-            type: StudyCardType.flip,
-            front: '选择 “important” 的近义词',
-            back: 'significant / essential',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 16,
-            type: StudyCardType.flip,
-            front: '反义词：temporary',
-            back: 'permanent（永久的）',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 17,
-            type: StudyCardType.flip,
-            front: 'decision',
-            back: 'n. 决定；抉择',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 18,
-            type: StudyCardType.flip,
-            front: '表达“取决于”',
-            back: 'depend on',
-            tag: '英语词汇'),
-        StudyCard(
-            id: 19,
-            type: StudyCardType.knowledge,
-            front: '牛顿第二定律：物体的加速度与所受合外力成正比，与质量成反比。公式：F = ma。',
-            tag: '物理'),
-        StudyCard(
-            id: 20,
-            type: StudyCardType.knowledge,
-            front:
-                '二次方程 ax² + bx + c = 0 的判别式：Δ = b² − 4ac。Δ > 0 有两个实根，Δ = 0 有一个重根，Δ < 0 无实根。',
-            tag: '数学'),
-        StudyCard(
-            id: 21,
-            type: StudyCardType.knowledge,
-            front: '光合作用：植物利用光能，将二氧化碳和水转化为有机物并释放氧气。',
-            tag: '生物'),
-        StudyCard(
-            id: 22,
-            type: StudyCardType.knowledge,
-            front: '《中华人民共和国民法典》：民事主体的人身权利、财产权利以及其他合法权益受法律保护。',
-            tag: '法律'),
-        StudyCard(
-            id: 23,
-            type: StudyCardType.knowledge,
-            front: '沉没成本是已经发生且无法收回的成本。做决策时应关注未来的增量收益和成本。',
-            tag: '经济学'),
-        StudyCard(
-            id: 24,
-            type: StudyCardType.knowledge,
-            front: '费曼学习法：尝试用简单语言讲清一个概念，发现讲不清的地方，再回去补足理解。',
-            tag: '学习方法'),
-        StudyCard(
-            id: 25,
-            type: StudyCardType.task,
-            front: '放下手机，站起来伸展肩颈 20 秒',
-            tag: '轻任务'),
-        StudyCard(
-            id: 26,
-            type: StudyCardType.task,
-            front: '喝几口水，让眼睛离开屏幕休息一下',
-            tag: '轻任务'),
-        StudyCard(
-            id: 27,
-            type: StudyCardType.task,
-            front: '回想今天刚学到的一件小事',
-            tag: '轻任务'),
-        StudyCard(
-            id: 28,
-            type: StudyCardType.task,
-            front: '深呼吸三次，再决定接下来做什么',
-            tag: '轻任务'),
-        StudyCard(
-            id: 29, type: StudyCardType.task, front: '整理桌面上一个小区域', tag: '轻任务'),
-        StudyCard(
-            id: 30,
-            type: StudyCardType.task,
-            front: '闭上眼睛休息 10 秒钟',
-            tag: '轻任务'),
-      ];
-
-  List<StudyCard> _additionalStarterCards(int firstId) {
-    int nextId = firstId;
-    StudyCard vocabulary(String front, String back) => StudyCard(
+  List<StudyCard> _starterCards() {
+    int nextId = 1;
+    StudyCard vocabulary(String front, String answer) => StudyCard(
           id: nextId++,
-          type: StudyCardType.flip,
-          front: front,
-          back: back,
+          front: composeAnswerContent(front, answer: answer),
           tag: '英语词汇',
         );
     StudyCard knowledge(String front, String tag) => StudyCard(
           id: nextId++,
-          type: StudyCardType.knowledge,
           front: front,
           tag: tag,
         );
     StudyCard task(String front) => StudyCard(
           id: nextId++,
-          type: StudyCardType.task,
+          front: front,
+          tag: '轻任务',
+        );
+    return <StudyCard>[
+      vocabulary('abandon', 'v. 放弃；抛弃'),
+      vocabulary('curious', 'adj. 好奇的；求知欲强的'),
+      vocabulary('maintain', 'v. 维持；保养；坚持'),
+      vocabulary('efficient', 'adj. 有效率的；高效的'),
+      vocabulary('consequence', 'n. 结果；后果'),
+      vocabulary('opportunity', 'n. 机会；时机'),
+      vocabulary('accurate', 'adj. 准确的；精确的'),
+      vocabulary('benefit', 'n. 益处；v. 使受益'),
+      vocabulary('如何记忆 “available”？', 'adj. 可获得的；有空的'),
+      vocabulary('reduce', 'v. 减少；降低'),
+      vocabulary('require', 'v. 需要；要求'),
+      vocabulary('confident', 'adj. 自信的；确信的'),
+      vocabulary('environment', 'n. 环境；周围状况'),
+      vocabulary('improve', 'v. 改进；改善'),
+      vocabulary('选择 “important” 的近义词', 'significant / essential'),
+      vocabulary('反义词：temporary', 'permanent（永久的）'),
+      vocabulary('decision', 'n. 决定；抉择'),
+      vocabulary('表达“取决于”', 'depend on'),
+      knowledge('牛顿第二定律：物体的加速度与所受合外力成正比，与质量成反比。公式：F = ma。', '物理'),
+      knowledge(
+          '二次方程 ax² + bx + c = 0 的判别式：Δ = b² − 4ac。Δ > 0 有两个实根，Δ = 0 有一个重根，Δ < 0 无实根。',
+          '数学'),
+      knowledge('光合作用：植物利用光能，将二氧化碳和水转化为有机物并释放氧气。', '生物'),
+      knowledge('《中华人民共和国民法典》：民事主体的人身权利、财产权利以及其他合法权益受法律保护。', '法律'),
+      knowledge('沉没成本是已经发生且无法收回的成本。做决策时应关注未来的增量收益和成本。', '经济学'),
+      knowledge('费曼学习法：尝试用简单语言讲清一个概念，发现讲不清的地方，再回去补足理解。', '学习方法'),
+      task('放下手机，站起来伸展肩颈 20 秒'),
+      task('喝几口水，让眼睛离开屏幕休息一下'),
+      task('回想今天刚学到的一件小事'),
+      task('深呼吸三次，再决定接下来做什么'),
+      task('整理桌面上一个小区域'),
+      task('闭上眼睛休息 10 秒钟'),
+    ];
+  }
+
+  List<StudyCard> _additionalStarterCards(int firstId) {
+    int nextId = firstId;
+    StudyCard vocabulary(String front, String answer) => StudyCard(
+          id: nextId++,
+          front: composeAnswerContent(front, answer: answer),
+          tag: '英语词汇',
+        );
+    StudyCard knowledge(String front, String tag) => StudyCard(
+          id: nextId++,
+          front: front,
+          tag: tag,
+        );
+    StudyCard task(String front) => StudyCard(
+          id: nextId++,
           front: front,
           tag: '轻任务',
         );
@@ -463,8 +346,9 @@ class HuanriStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _persist() async {    final Map<String, Object?> state = <String, Object?>{
-      'schemaVersion': 2,
+  Future<void> _persist() async {
+    final Map<String, Object?> state = <String, Object?>{
+      'schemaVersion': _schemaVersion,
       'starterDataVersion': _starterDataVersion,
       'rules':
           rules.map((StudyRule rule) => rule.toJson()).toList(growable: false),

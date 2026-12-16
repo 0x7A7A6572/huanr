@@ -36,6 +36,9 @@ class MainActivity : FlutterActivity() {
                 ReminderMonitorService.startForTest(this, mode, testConfig)
             }
         }
+        // 冷启动补一次派发：configureFlutterEngine 在 super.onCreate() 里执行时，
+        // pendingOpenReminder 还没赋值，通知栏点开的卡片请求会被漏掉。
+        dispatchOpenReminder()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -132,12 +135,6 @@ class MainActivity : FlutterActivity() {
                     "startMonitoringFromFile" ->
                         startMonitoringFromFile(call.argument<String>("path"), result)
                     "updateMonitoringConfigFromFile" -> updateMonitoringConfigFromFile(result)
-                    "previewReminderCard" -> result.success(
-                        ReminderMonitorService.requestPreview(
-                            this,
-                            call.argument<String>("cardJson").orEmpty(),
-                        )
-                    )
                     "testAdMode" -> {
                         val mode = call.argument<String>("mode").orEmpty()
                         val config = call.argument<String>("config").orEmpty()
@@ -169,6 +166,9 @@ class MainActivity : FlutterActivity() {
                     "openBatterySettings" -> openBatterySettings(result)
                     "getInstalledApps" -> result.success(getInstalledApps())
                     "getAppIcon" -> result.success(getAppIcon(call.argument<String>("packageName")))
+                    "getRememberedCardRecords" -> result.success(
+                        ReminderMonitorService.readRememberedCardRecords(this)
+                    )
                     "startMonitoring" -> startMonitoring(call.argument<String>("configJson"), result)
                     "updateMonitoringConfig" -> updateMonitoringConfig(call.argument<String>("configJson"), result)
                     "stopMonitoring" -> stopMonitoring(result)

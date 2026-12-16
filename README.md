@@ -20,6 +20,16 @@ flutter build apk --release
 
 APK 位于 `build/app/outputs/flutter-apk/app-release.apk`。
 
+## 下载安装包
+
+安装包在 [Releases](https://github.com/0x7A7A6572/huanr/releases) 下载（当前最新 `v0.3.0`），文件名为 `huanri-0.3.0.apk`，版本 0.3.0。
+
+首次安装需开启使用情况访问、悬浮窗和通知权限；当前 Release 使用 debug 签名，仅供体验，正式发布前需换成自己的发布签名。
+
+## 开源协议
+
+本项目以 [MIT License](LICENSE) 开源，Copyright (c) 2026 0x7A7A6572。
+
 ## 首次启用提醒
 
 在“我的”页面开启提醒服务，并按系统提示开启使用情况访问、通知和悬浮窗权限。若设备无法授予使用情况访问权限，可在“我的”页面选择“无障碍备用触发”，阅读用途说明并同意后，在 Android 无障碍设置中手动启用。备用方式读取窗口切换事件中的应用包名，不读取界面内容；你可随时在系统设置中关闭。

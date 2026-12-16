@@ -6,10 +6,10 @@
 <style>
   :root {
     --ink: #17262A;
-    --muted: #4A6572;
+    --muted: #696969;
     --brand: #3D8E86;
-    --soft: #E8EEFB;
-    --code: #F3F6F9;
+    --soft: #F5F5F5;
+    --code: #F5F5F5;
   }
   * { -webkit-tap-highlight-color: transparent; }
   html {
@@ -37,6 +37,7 @@
     text-align: __ALIGN__;
   }
   #wrap.start { text-align: left; }
+  #wrap.center { text-align: center; }
   h1 { font-size: 1.45em; margin: 0 0 0.5em; }
   h2 { font-size: 1.28em; margin: 0 0 0.5em; }
   h3 { font-size: 1.12em; margin: 0 0 0.45em; }
@@ -73,7 +74,7 @@
     color: var(--muted);
     text-align: left;
   }
-  hr { border: none; border-top: 1px solid #E3E8F0; margin: 0.7em 0; }
+  hr { border: none; border-top: 1px solid #E5E5E5; margin: 0.7em 0; }
   img {
     max-width: 100%;
     height: auto;
@@ -82,22 +83,39 @@
     margin: 8px auto;
   }
   table { border-collapse: collapse; width: 100%; margin: 0 0 0.62em; font-size: 0.95em; }
-  th, td { border: 1px solid #E3E8F0; padding: 6px 8px; text-align: left; }
+  th, td { border: 1px solid #E5E5E5; padding: 6px 8px; text-align: left; }
   th { background: var(--code); }
-  /* 回忆卡：题目用主题色 + 粗体、字号略大于答案 */
-  #wrap.recall #content {
-    font-size: 1.14em;
-    font-weight: 700;
-    color: var(--brand);
+
+  /* 答案块：正常正文样式（无边框/圆角/背景/内边距），默认模糊遮住，点击切换显示/隐藏 */
+  .answer-block {
+    margin: 0 0 0.62em;
+    text-align: left;
   }
-  #wrap.recall #answer {
-    font-size: 0.9em;
+  .answer-content {
+    position: relative;
   }
+  .answer-body {
+    transition: filter .18s ease;
+    filter: blur(6px);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .answer-mask {
+    position: absolute;
+    left: 0; right: 0; top: 0; bottom: 0;
+    background: rgba(255, 255, 255, .32);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .answer-block.revealed .answer-body { filter: none; }
+  .answer-block.revealed .answer-mask { display: none; }
+
   .hint { color: var(--muted); font-size: 13px; margin-top: 14px; text-align: center; }
-  /* 答案默认模糊遮住，点击揭晓 */
+
+  /* 兼容旧版单答案块结构（遮罩不显示文字，容器无边框/背景/内边距） */
   #answer {
     position: relative;
-    margin-top: 12px;
+    margin: 0 0 0.62em;
     display: none;
   }
   #answer .answer-body {
@@ -109,13 +127,6 @@
   #answer .answer-mask {
     position: absolute;
     left: 0; right: 0; top: 0; bottom: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex-direction: column;
-    gap: 4px;
-    color: var(--brand);
-    font-size: 13px;
     background: rgba(255, 255, 255, .18);
     border-radius: 14px;
   }
@@ -178,7 +189,7 @@
           i++;
           continue;
         }
-        // 分隔线
+        // 分割线
         if (/^([-*_]\s*){3,}$/.test(t)) { out.push('<hr>'); i++; continue; }
         // 引用
         if (/^>\s?/.test(t)) {
@@ -188,6 +199,18 @@
             i++;
           }
           out.push('<blockquote>' + q.join('<br>') + '</blockquote>');
+          continue;
+        }
+        // 待办清单
+        if (/^[-*+]\s+\[[ xX]\]\s+/.test(t)) {
+          var checks = [];
+          while (i < lines.length && /^[-*+]\s+\[[ xX]\]\s+/.test(lines[i].trim())) {
+            var item = lines[i].trim();
+            var checked = /^\s*[-*+]\s+\[[xX]\]/.test(item);
+            checks.push('<li>' + (checked ? '☑ ' : '☐ ') + inline(item.replace(/^[-*+]\s+\[[ xX]\]\s+/, '')) + '</li>');
+            i++;
+          }
+          out.push('<ul>' + checks.join('') + '</ul>');
           continue;
         }
         // 列表
@@ -214,19 +237,100 @@
       }
       return out.join('');
     }
+
+    // 解析 `::: answer ... :::` 围栏（可多个），答案区默认模糊遮住
+    function splitAnswerBlocks(text) {
+      var lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+      var segs = [];
+      var buf = [];
+      var ans = [];
+      var inAnswer = false;
+      function flushBuf() {
+        if (buf.length) {
+          segs.push({ type: 'md', text: buf.join('\n') });
+          buf = [];
+        }
+      }
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var t = line.trim();
+        if (!inAnswer && /^:::\s*answer\b/i.test(t)) {
+          flushBuf();
+          inAnswer = true;
+          ans = [];
+          continue;
+        }
+        if (inAnswer && t === ':::') {
+          segs.push({ type: 'answer', text: ans.join('\n').trim() });
+          inAnswer = false;
+          continue;
+        }
+        if (inAnswer) ans.push(line); else buf.push(line);
+      }
+      if (inAnswer) segs.push({ type: 'answer', text: ans.join('\n').trim() });
+      flushBuf();
+      return segs;
+    }
+    function renderAnswerBlock(text) {
+      var body = String(text || '').trim() ? md(text) : '';
+      return '<div class="answer-block">' +
+        '<div class="answer-content">' +
+        '<div class="answer-body">' + body + '</div>' +
+        '<div class="answer-mask"></div>' +
+        '</div></div>';
+    }
+    function renderMarkdownWithAnswers(text) {
+      var segs = splitAnswerBlocks(text);
+      return segs.map(function (seg) {
+        if (seg.type === 'answer') return renderAnswerBlock(seg.text);
+        return md(seg.text);
+      }).join('');
+    }
+    // 还原答案区：不走模糊/遮罩的答案块，直接把答案内容当普通 Markdown 正文渲染
+    function renderMarkdownPlainAnswers(text) {
+      var segs = splitAnswerBlocks(text);
+      return segs.map(function (seg) {
+        return md(seg.text);
+      }).join('');
+    }
+    function toggleAnswerBlock(block) {
+      if (!block) return;
+      block.classList.toggle('revealed');
+    }
+    function closestAnswer(target) {
+      var el = target;
+      while (el && el !== document) {
+        if (el.classList && el.classList.contains('answer-block')) return el;
+        el = el.parentNode;
+      }
+      return null;
+    }
+
     var answerRevealed = false;
-    window.renderCard = function (text, answer, hint) {
-      var html = text && String(text).trim() ? md(text) : '';
+    var restoreAnswerArea = false;
+    window.renderCard = function (text, answer, hint, restoreAnswers) {
+      restoreAnswerArea = !!restoreAnswers;
+      var html = text && String(text).trim()
+        ? (restoreAnswerArea
+            ? renderMarkdownPlainAnswers(text)
+            : renderMarkdownWithAnswers(text))
+        : '';
+      if (restoreAnswerArea && answer && String(answer).trim()) {
+        html += '<div class="plain-answer">' + md(answer) + '</div>';
+      }
       document.getElementById('content').innerHTML = html;
       var ans = document.getElementById('answer');
-      if (answer && String(answer).trim()) {
-        ans.innerHTML =
-          '<div class="answer-body">' + md(answer) + '</div>' +
-          '<div class="answer-mask">' +
-          '<span>点击揭晓答案</span>' +
-          '</div>';
-        ans.style.display = 'block';
-        answerRevealed = false;
+      if (ans) {
+        if (!restoreAnswerArea && answer && String(answer).trim()) {
+          ans.innerHTML =
+            '<div class="answer-body">' + md(answer) + '</div>' +
+            '<div class="answer-mask"></div>';
+          ans.style.display = 'block';
+          answerRevealed = false;
+        } else {
+          ans.innerHTML = '';
+          ans.style.display = 'none';
+        }
       }
       if (hint) {
         var d = document.createElement('div');
@@ -235,17 +339,31 @@
         document.getElementById('content').appendChild(d);
       }
     };
-    /** 揭晓答案：去掉模糊与遮罩。 */
+    /** 展开全部答案区（点击卡片空白处时用）；单个答案区仍可点击切换。 */
     window.revealAnswer = function () {
+      var blocks = document.querySelectorAll('.answer-block');
+      for (var i = 0; i < blocks.length; i++) {
+        blocks[i].classList.add('revealed');
+      }
       var ans = document.getElementById('answer');
-      if (!ans || answerRevealed) return;
-      ans.classList.add('revealed');
-      answerRevealed = true;
+      if (ans) {
+        ans.classList.add('revealed');
+        answerRevealed = true;
+      }
     };
-    window.renderCard(__CONTENT__, __ANSWER__, __HINT__);
-    // 点击：未揭晓时先揭晓答案，已揭晓再交给原生处理
+    // 模板占位符兜底：任何一个占位符没被替换（或替换成非法表达式）都不能让整段脚本挂掉，
+    // 否则 renderCard 不执行、知识卡直接空白。
+    var CARD_RESTORE_ANSWER_DEFAULT = false;
+    window.renderCard(
+      (typeof __CONTENT__ !== 'undefined' ? __CONTENT__ : ''),
+      (typeof __ANSWER__ !== 'undefined' ? __ANSWER__ : ''),
+      (typeof __HINT__ !== 'undefined' ? __HINT__ : ''),
+      (typeof __RESTORE_ANSWER__ !== 'undefined' ? !!__RESTORE_ANSWER__ : CARD_RESTORE_ANSWER_DEFAULT)
+    );
+
+    // 点击：答案区切换显示/隐藏；其它区域先揭晓再交给原生处理
     (function () {
-      var startX = 0, startY = 0, moved = false;
+      var startX = 0, startY = 0, moved = false, lastTouchAt = 0;
       document.addEventListener('touchstart', function (e) {
         var t = e.touches[0];
         startX = t.clientX; startY = t.clientY; moved = false;
@@ -256,17 +374,30 @@
           moved = true;
         }
       }, { passive: true });
-      document.addEventListener('touchend', function () {
+      document.addEventListener('touchend', function (e) {
+        lastTouchAt = Date.now();
         if (moved) return;
+        if (restoreAnswerArea) return;
+        var block = closestAnswer(e.target);
+        if (block) {
+          toggleAnswerBlock(block);
+          return;
+        }
         if (!answerRevealed) {
           window.revealAnswer();
           return;
         }
         if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
       }, { passive: true });
-      // 无触摸设备（测试/无障碍点击）时退回 click
       document.addEventListener('click', function (e) {
+        if (Date.now() - lastTouchAt < 600) return;
         if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
+        if (restoreAnswerArea) return;
+        var block = closestAnswer(e.target);
+        if (block) {
+          toggleAnswerBlock(block);
+          return;
+        }
         if (!answerRevealed) {
           window.revealAnswer();
           return;

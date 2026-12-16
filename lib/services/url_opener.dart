@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+/// 项目 GitHub 仓库地址（「我的」页 GitHub 入口使用）。
+const String huanriGitHubUrl = 'https://github.com/0x7A7A6572/huanr';
+
 /// 用系统能力打开外部链接（浏览器 / 对应 App）。
 Future<bool> openExternalUrl(String url) async {
   final String trimmed = url.trim();

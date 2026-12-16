@@ -1,8 +1,3 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -10,10 +5,13 @@ import '../app_theme.dart';
 import '../data/huanri_store.dart';
 import '../domain/models.dart';
 import '../services/android_bridge.dart';
+import '../services/media_store.dart';
+import '../services/url_opener.dart';
 
 import 'assistant_page.dart';
 import 'content_pack_page.dart';
 import 'markdown_view.dart';
+import 'orca_input.dart';
 import 'quiz_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -25,549 +23,87 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
-  final AndroidBridge bridge = AndroidBridge();
+class _HomePageState extends State<HomePage> {
   int selectedTab = 0;
-  bool monitoring = false;
-  int messageBadge = 99;
-  Timer? badgeTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _refreshMonitoring();
-    // 消息角标：随机时机重新冒出来，数量随机
-    badgeTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (!mounted || messageBadge > 0 || selectedTab == 2) return;
-      if (math.Random().nextDouble() > 0.4) return;
-      setState(() => messageBadge = 1 + math.Random().nextInt(120));
-    });
-  }
-
-  @override
-  void dispose() {
-    badgeTimer?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshMonitoring();
-  }
-
-  Future<void> _refreshMonitoring() async {
-    final bool value = await bridge.isMonitoring();
-    if (!mounted) return;
-    setState(() => monitoring = value);
-  }
-
-  Future<void> _toggleService() async {
-    if (monitoring) {
-      await bridge.stopMonitoring();
-    } else {
-      final bool overlay = await bridge.hasOverlayPermission();
-      if (!overlay) {
-        await bridge.openOverlaySettings();
-        return;
-      }
-      final bool notification = await bridge.hasNotificationPermission();
-      if (!notification) {
-        await bridge.requestNotificationPermission();
-        return;
-      }
-      final bool usage = await bridge.hasUsageAccess();
-      final bool accessibility = await bridge.hasAccessibilityServiceEnabled();
-      if (!usage && !accessibility) {
-        await bridge.openUsageSettings();
-        return;
-      }
-      final String? issue = widget.store.monitorReadinessIssue;
-      if (issue != null) {
-        if (mounted) showInfo(context, '还差一点准备', issue);
-        return;
-      }
-      await widget.store.startMonitoring();
-    }
-    await _refreshMonitoring();
-  }
 
   @override
   Widget build(BuildContext context) {
-    // 视频 tab 是暗色沉浸式，状态栏要求浅色图标
-    final bool dark = selectedTab == 1;
+    // 4 个 tab：规则 / 资料 / 助手 / 我的。视频刷题入口收进「资料」页，全屏 push。
     final List<Widget> pages = <Widget>[
       StudyPage(store: widget.store),
-      QuizPage(store: widget.store),
+      CardsPage(store: widget.store),
       AssistantPage(store: widget.store),
       ProfilePage(store: widget.store),
     ];
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: dark
-          ? SystemUiOverlayStyle.light.copyWith(
-              statusBarColor: Colors.transparent,
-              systemNavigationBarColor: const Color(0xFF0E1116),
-            )
-          : SystemUiOverlayStyle.dark.copyWith(
-              statusBarColor: Colors.transparent,
-              systemNavigationBarColor: Colors.white,
-            ),
-      child: Scaffold(
-        // 视频 tab 沉浸式：状态栏区域也用深色，避免白条
-        backgroundColor: dark ? const Color(0xFF0E1116) : canvas,
-        body: SafeArea(bottom: false, child: pages[selectedTab]),
-        bottomNavigationBar: _buildAdTabBar(dark: dark),
+    // 首页是根路由：系统返回不应把根路由 pop 掉（会黑屏）。
+    // 在非首页 tab 时先回到规则页；在规则页时再交给系统退出 App。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (didPop) return;
+        if (selectedTab != 0) {
+          setState(() => selectedTab = 0);
+        } else {
+          SystemNavigator.pop();
+        }
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.dark.copyWith(
+          statusBarColor: Colors.transparent,
+          systemNavigationBarColor: orcaBackground,
+        ),
+        child: Scaffold(
+          backgroundColor: orcaBackground,
+          body: SafeArea(bottom: false, child: pages[selectedTab]),
+          bottomNavigationBar: _buildOrcaTabBar(),
+        ),
       ),
     );
   }
 
-  /// 广告式底部导航：首页 / 视频 /（中间悬浮开关）/ 消息 / 我的
-  Widget _buildAdTabBar({bool dark = false}) {
-    final Color barColor = dark ? const Color(0xFF0E1116) : Colors.white;
-    final Color normalColor = dark ? const Color(0xFF8B93A1) : muted;
-    final Color activeColor = dark ? const Color(0xFF6FD6C8) : brand;
-    return Container(
-      decoration: BoxDecoration(
-        color: barColor,
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-              color: dark ? const Color(0x33000000) : const Color(0x11000000),
-              blurRadius: 12,
-              offset: const Offset(0, -2)),
-        ],
+  /// 底部导航：规则 / 资料 / 助手 / 我的（Orca 风格：白底 + 1px 顶部分隔线）。
+  Widget _buildOrcaTabBar() {
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: orcaBackground,
+        border: Border(top: BorderSide(color: orcaBorder, width: 1)),
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 64,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              Row(children: <Widget>[
-                _tabItem(0, Icons.home_rounded, '首页',
-                    normalColor: normalColor, activeColor: activeColor),
-                _tabItem(1, Icons.play_circle_outline_rounded, '视频',
-                    normalColor: normalColor, activeColor: activeColor),
-                const SizedBox(width: 72),
-                _tabItem(2, Icons.chat_bubble_outline_rounded, '消息',
-                    showBadge: true,
-                    normalColor: normalColor,
-                    activeColor: activeColor),
-                _tabItem(3, Icons.person_outline_rounded, '我的',
-                    normalColor: normalColor, activeColor: activeColor),
-              ]),
-              Positioned(
-                // 视频（暗色）时中间按钮回归普通 tab 位置与样式
-                top: dark ? 8 : -22,
-                left: 0,
-                right: 0,
-                child: Center(child: _serviceButton(dark: dark)),
-              ),
-            ],
-          ),
+          height: 58,
+          child: Row(children: <Widget>[
+            _tabItem(0, Icons.fact_check_outlined, Icons.fact_check_rounded, '规则'),
+            _tabItem(1, Icons.library_books_outlined, Icons.library_books_rounded,
+                '资料'),
+            _tabItem(2, Icons.smart_toy_outlined, Icons.smart_toy_rounded, '助手'),
+            _tabItem(3, Icons.person_outline_rounded, Icons.person_rounded, '我的'),
+          ]),
         ),
       ),
     );
   }
 
-  Widget _tabItem(int index, IconData icon, String label,
-      {bool showBadge = false,
-      required Color normalColor,
-      required Color activeColor}) {
+  Widget _tabItem(int index, IconData icon, IconData activeIcon, String label) {
     final bool active = selectedTab == index;
     return Expanded(
-      child: InkWell(
-        onTap: () => setState(() {
-          selectedTab = index;
-          // 进入消息 tab 后角标消失
-          if (index == 2) messageBadge = 0;
-        }),
+      child: InkResponse(
+        radius: 28,
+        onTap: () => setState(() => selectedTab = index),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            Stack(clipBehavior: Clip.none, children: <Widget>[
-              Icon(icon, size: 23, color: active ? activeColor : normalColor),
-              if (showBadge && messageBadge > 0)
-                Positioned(
-                  right: -18,
-                  top: -8,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFF3B30),
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Text(
-                        messageBadge > 99 ? '99+' : '$messageBadge',
-                        style: const TextStyle(
-                            fontSize: 10,
-                            height: 1.1,
-                            color: Colors.white,
-                            fontWeight: FontWeight.w600)),
-                  ),
-                ),
-            ]),
+            Icon(active ? activeIcon : icon,
+                size: 22,
+                color: active ? orcaForeground : orcaMutedForeground),
             const SizedBox(height: 3),
             Text(label,
                 style: TextStyle(
                     fontSize: 11,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    color: active ? activeColor : normalColor)),
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? orcaForeground : orcaMutedForeground)),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _serviceButton({bool dark = false}) {
-    final double size = dark ? 40 : 56;
-    return GestureDetector(
-      onTap: _toggleService,
-      child: Column(
-        children: <Widget>[
-          Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              gradient: dark
-                  ? null
-                  : const LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: <Color>[Color(0xFF6FD6C8), Color(0xFF34877F)],
-                    ),
-              color: dark ? const Color(0xFF1B2228) : null,
-              shape: BoxShape.circle,
-              boxShadow: dark
-                  ? null
-                  : const <BoxShadow>[
-                      BoxShadow(
-                          color: Color(0x5534C7B5),
-                          blurRadius: 14,
-                          offset: Offset(0, 6)),
-                    ],
-              border: Border.all(
-                  color: dark ? const Color(0xFF2A343C) : Colors.white,
-                  width: dark ? 1 : 3),
-            ),
-            child: Icon(
-                monitoring ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                color: dark ? const Color(0xFF6FD6C8) : Colors.white,
-                size: dark ? 21 : 28),
-          ),
-          const SizedBox(height: 2),
-          Text(monitoring ? '暂停' : '开始',
-              style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: dark ? FontWeight.w400 : FontWeight.w500,
-                  color: dark ? const Color(0xFF8B93A1) : brand)),
-        ],
-      ),
-    );
-  }
-}
-
-/// 首页广告位 Banner：轮播随机知识卡片，每 4 秒自动切换。
-class _KnowledgeBanner extends StatefulWidget {
-  const _KnowledgeBanner({required this.store});
-
-  final HuanriStore store;
-
-  @override
-  State<_KnowledgeBanner> createState() => _KnowledgeBannerState();
-}
-
-class _KnowledgeBannerState extends State<_KnowledgeBanner> {
-  static const int _count = 5;
-  static const List<List<Color>> _gradients = <List<Color>>[
-    <Color>[Color(0xFF7C5CFF), Color(0xFFFF6B9D)],
-    <Color>[Color(0xFF34C7B5), Color(0xFF2E7DFF)],
-    <Color>[Color(0xFFFF9A3C), Color(0xFFFF5E62)],
-    <Color>[Color(0xFF8E7CFF), Color(0xFF34C7B5)],
-    <Color>[Color(0xFFFF5E9C), Color(0xFFFFB347)],
-  ];
-
-  final PageController controller = PageController();
-  Timer? timer;
-  int index = 0;
-  List<StudyCard> cards = <StudyCard>[];
-
-  @override
-  void initState() {
-    super.initState();
-    _pickCards();
-    timer = Timer.periodic(const Duration(seconds: 4), (_) => _next());
-  }
-
-  void _pickCards() {
-    final List<StudyCard> all = widget.store.cards;
-    if (all.isEmpty) return;
-    final math.Random random = math.Random();
-    cards = List<StudyCard>.generate(
-      math.min(_count, all.length),
-      (_) => all[random.nextInt(all.length)],
-    );
-  }
-
-  void _next() {
-    if (!mounted || cards.isEmpty || !controller.hasClients) return;
-    final int next = (index + 1) % cards.length;
-    controller.animateToPage(next,
-        duration: const Duration(milliseconds: 420),
-        curve: Curves.easeOutCubic);
-  }
-
-  @override
-  void dispose() {
-    timer?.cancel();
-    controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (cards.isEmpty) {
-      return Container(
-        height: 124,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: <Color>[Color(0xFF7C5CFF), Color(0xFFFF6B9D)],
-          ),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: const Text('资料库还是空的，先导入一点知识吧',
-            style: TextStyle(fontSize: 13, color: Colors.white)),
-      );
-    }
-    return SizedBox(
-      height: 124,
-      child: Stack(children: <Widget>[
-        PageView.builder(
-          controller: controller,
-          onPageChanged: (int value) => setState(() => index = value),
-          itemCount: cards.length,
-          itemBuilder: (BuildContext context, int i) => _card(cards[i], i),
-        ),
-        Positioned(
-          bottom: 8,
-          left: 0,
-          right: 0,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              for (int i = 0; i < cards.length; i++)
-                Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                  width: i == index ? 12 : 5,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: Colors.white
-                        .withValues(alpha: i == index ? 0.9 : 0.45),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ]),
-    );
-  }
-
-  Widget _card(StudyCard card, int i) {
-    final List<Color> gradient = _gradients[i % _gradients.length];
-    final String front = stripMarkdown(card.front);
-    final String title =
-        front.length > 18 ? '${front.substring(0, 18)}…' : front;
-    final String back = stripMarkdown(card.back);
-    final String subtitle = card.type == StudyCardType.flip && back.isNotEmpty
-        ? (back.length > 22 ? '${back.substring(0, 22)}…' : back)
-        : '点击查看这张知识卡';
-    return GestureDetector(
-      onTap: () => _open(card),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 2),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: gradient,
-          ),
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Stack(children: <Widget>[
-          Positioned(
-            right: -20,
-            top: -20,
-            child: Container(
-              width: 110,
-              height: 110,
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.12),
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-          Positioned(
-            right: 18,
-            bottom: 14,
-            child: Icon(Icons.auto_awesome_rounded,
-                size: 44, color: Colors.white.withValues(alpha: 0.82)),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 14, 76, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.22),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: const Text('知识卡片',
-                      style: TextStyle(fontSize: 10, color: Colors.white)),
-                ),
-                const SizedBox(height: 7),
-                Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white)),
-                const SizedBox(height: 3),
-                Text(subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontSize: 12, color: Color(0xE6FFFFFF))),
-              ],
-            ),
-          ),
-        ]),
-      ),
-    );
-  }
-
-  void _open(StudyCard card) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (BuildContext context) => _CardViewerSheet(
-        card: card,
-        store: widget.store,
-      ),
-    );
-  }
-}
-
-/// Banner 点击后的卡片查看器：正面 + 模糊遮挡的答案（点击揭晓）。
-class _CardViewerSheet extends StatefulWidget {
-  const _CardViewerSheet({required this.card, required this.store});
-
-  final StudyCard card;
-  final HuanriStore store;
-
-  @override
-  State<_CardViewerSheet> createState() => _CardViewerSheetState();
-}
-
-class _CardViewerSheetState extends State<_CardViewerSheet> {
-  bool revealed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final StudyCard card = widget.card;
-    final String back = card.back.trim();
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.72,
-      ),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Center(
-            child: Container(
-              margin: const EdgeInsets.only(top: 10, bottom: 6),
-              width: 38,
-              height: 4,
-              decoration: BoxDecoration(
-                  color: const Color(0xFFE4E7EC),
-                  borderRadius: BorderRadius.circular(2)),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 6, 12, 0),
-            child: Row(children: <Widget>[
-              Expanded(
-                child: Text(card.typeLabel,
-                    style: const TextStyle(
-                        fontSize: 12, color: muted)),
-              ),
-              IconButton(
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.close_rounded, size: 20, color: muted),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(),
-              ),
-            ]),
-          ),
-          Flexible(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  MarkdownView(card.front,
-                      fontSize: 19, bold: true, color: brand),
-                  if (back.isNotEmpty) ...<Widget>[
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 12),
-                      child: Divider(height: 1, color: Color(0xFFF0F0F0)),
-                    ),
-                    _BlurredAnswer(
-                      back: card.back,
-                      revealed: revealed,
-                      fontSize: 17,
-                      onReveal: () => setState(() => revealed = true),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
-            child: SizedBox(
-              height: 46,
-              child: FilledButton(
-                onPressed: () {
-                  if (back.isNotEmpty && !revealed) {
-                    setState(() => revealed = true);
-                    return;
-                  }
-                  Navigator.of(context).maybePop();
-                  widget.store.markCardHit(card.id);
-                },
-                child: Text(
-                    back.isNotEmpty && !revealed ? '揭晓答案' : '记住了'),
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -645,15 +181,14 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 供首页中间悬浮按钮调用：权限不全时引导补权限。
-  Future<void> toggleMonitoringFromHome() async {
+  /// 开始 / 暂停提醒服务：权限不全时先引导补权限。
+  Future<void> _toggleMonitoring() async {
     if (monitoring) {
       await bridge.stopMonitoring();
     } else if (!overlayAccess) {
       await bridge.openOverlaySettings();
     } else if (!notificationAccess) {
       await bridge.requestNotificationPermission();
-      return;
     } else if (!usageAccess && !accessibilityFallback) {
       await bridge.openUsageSettings();
     } else {
@@ -667,287 +202,465 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
     await _refreshStatus();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.store,
-      builder: (BuildContext context, Widget? child) {
-        return Column(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const Text('首页',
-                      style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                          color: ink)),
-                  const SizedBox(height: 14),
-                  // Banner 广告位：轮播随机知识卡片
-                  _KnowledgeBanner(store: widget.store),
-                  const SizedBox(height: 12),
-                  // 服务状态由底部中间按钮体现，这里不再重复展示状态卡
-                  // 资料库入口（从底部 tab 收到首页菜单，带红点）
-                  Card(
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: () => Navigator.of(context).push<void>(
-                          MaterialPageRoute<void>(
-                              builder: (BuildContext context) => Scaffold(
-                                    backgroundColor: canvas,
-                                    body: SafeArea(
-                                      child: CardsPage(
-                                          store: widget.store,
-                                          showBack: true),
-                                    ),
-                                  ))),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 14, 16, 14),
-                        child: Row(children: <Widget>[
-                          Stack(clipBehavior: Clip.none, children: <Widget>[
-                            Container(
-                              width: 38,
-                              height: 38,
-                              decoration: const BoxDecoration(
-                                  color: softTeal, shape: BoxShape.circle),
-                              child: const Icon(Icons.library_books_rounded,
-                                  color: primary, size: 20),
-                            ),
-                            Positioned(
-                              right: -1,
-                              top: -1,
-                              child: Container(
-                                width: 9,
-                                height: 9,
-                                decoration: const BoxDecoration(
-                                    color: Color(0xFFFF3B30),
-                                    shape: BoxShape.circle),
-                              ),
-                            ),
-                          ]),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                const Text('资料库',
-                                    style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w600,
-                                        color: ink)),
-                                const SizedBox(height: 2),
-                                Text('${widget.store.cards.length} 条资料 · 搜索 / 标签 / 导入',
-                                    style: const TextStyle(
-                                        fontSize: 12, color: muted)),
-                              ],
-                            ),
-                          ),
-                          const Icon(Icons.chevron_right_rounded,
-                              color: muted),
-                        ]),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  // 刷题已移到「视频」tab，首页不再重复入口
-                  if (widget.store.cards.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 12),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Row(children: <Widget>[
-                        const Icon(Icons.local_fire_department_rounded,
-                            size: 15, color: brand),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            '已掌握 ${widget.store.masteredCount} / ${widget.store.cards.length} 条'
-                            ' · 超过 ${(widget.store.masteredCount * 100 / widget.store.cards.length).clamp(0, 99).toStringAsFixed(0)}% 的人',
-                            style: const TextStyle(
-                                fontSize: 12, color: muted),
-                          ),
-                        ),
-                      ]),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Expanded(child: RulesPage(store: widget.store)),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class RulesPage extends StatelessWidget {
-  const RulesPage({required this.store, super.key});
-
-  final HuanriStore store;
-
   Future<void> _editRule(BuildContext context, [StudyRule? rule]) async {
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
       builder: (BuildContext context) =>
-          RuleFormPage(store: store, original: rule),
+          RuleFormPage(store: widget.store, original: rule),
     ));
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: store,
+      animation: widget.store,
       builder: (BuildContext context, Widget? child) {
-        return Column(
+        final HuanriStore store = widget.store;
+        final int total = store.cards.length;
+        final int mastered = store.masteredCount;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
           children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
-              child: Row(
-                children: <Widget>[
-                  const Expanded(
-                      child: Text('规则',
-                          style: TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w700,
-                              color: ink))),
-                  IconButton.filledTonal(
-                    onPressed: () => _editRule(context),
-                    icon: const Icon(Icons.add_rounded),
-                    style: IconButton.styleFrom(
-                        backgroundColor: softTeal, foregroundColor: primary),
-                  ),
-                ],
+            const Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Expanded(
+                  child: Text('规则',
+                      style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          color: ink,
+                          letterSpacing: -0.3)),
+                ),
+                Text('广告学习法',
+                    style: TextStyle(fontSize: 12, color: muted)),
+              ],
+            ),
+            const SizedBox(height: 16),
+            // 提醒服务状态卡：开始 / 暂停放在这里
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: monitoring ? orcaPrimary : orcaSecondary,
+                            borderRadius: BorderRadius.circular(orcaRadiusSm),
+                          ),
+                          child: Icon(
+                            monitoring
+                                ? Icons.notifications_active_rounded
+                                : Icons.notifications_off_outlined,
+                            size: 19,
+                            color: monitoring ? Colors.white : muted,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(monitoring ? '提醒服务运行中' : '提醒服务未开启',
+                                  style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: ink)),
+                              const SizedBox(height: 2),
+                              Text(
+                                  monitoring
+                                      ? '打开目标 App 或达到时长时会弹出学习卡片'
+                                      : '开启后，会在后台按你设置的规则弹出学习卡片',
+                                  style: const TextStyle(
+                                      fontSize: 12, height: 1.4, color: muted)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: monitoring
+                                ? const Color(0xFFEDF7EF)
+                                : orcaSecondary,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color:
+                                      monitoring ? orcaSuccess : orcaRing,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(monitoring ? '运行中' : '未开启',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: monitoring
+                                          ? const Color(0xFF15803D)
+                                          : muted)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 44,
+                      child: FilledButton.icon(
+                        onPressed: loaded ? _toggleMonitoring : null,
+                        icon: Icon(
+                            monitoring
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            size: 18),
+                        label: Text(monitoring ? '暂停学习' : '开始学习'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            Expanded(
-              child: store.rules.isEmpty
-                  ? EmptyState(
-                      icon: Icons.notifications_none_rounded,
-                      title: '还没有规则',
-                      subtitle: '给常用 App 加一条轻提醒吧',
-                      actionLabel: '新建规则',
-                      onPressed: () => _editRule(context),
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                      itemCount: store.rules.length + 1,
-                      separatorBuilder: (BuildContext context, int index) =>
-                          const SizedBox(height: 12),
-                      itemBuilder: (BuildContext context, int index) {
-                        if (index == 0) {
-                          return const Padding(
-                            padding: EdgeInsets.only(bottom: 2),
-                            child: Text('让打开 App 的瞬间，多一次轻松回忆。',
-                                style: TextStyle(color: muted, fontSize: 13)),
-                          );
-                        }
-                        final StudyRule rule = store.rules[index - 1];
-                        return Dismissible(
-                          key: ValueKey<int>(rule.id),
-                          direction: DismissDirection.endToStart,
-                          background: Container(
-                            alignment: Alignment.centerRight,
-                            padding: const EdgeInsets.only(right: 22),
-                            decoration: BoxDecoration(
-                                color: const Color(0xFFF2E8E5),
-                                borderRadius: BorderRadius.circular(16)),
-                            child: const Icon(Icons.delete_outline_rounded,
-                                color: Color(0xFF9A5743)),
-                          ),
-                          // 滑动只做「露出删除」的提示，松手后弹确认，点删除才真删
-                          confirmDismiss: (DismissDirection direction) async {
-                            final bool? confirmed = await showDialog<bool>(
-                              context: context,
-                              builder: (BuildContext dialogContext) => AlertDialog(
-                                title: const Text('删除这条规则？'),
-                                content: Text('「${rule.appName}」的提醒规则将被删除。'),
-                                actions: <Widget>[
-                                  TextButton(
-                                    onPressed: () =>
-                                        Navigator.pop(dialogContext, false),
-                                    child: const Text('取消'),
-                                  ),
-                                  FilledButton(
-                                    onPressed: () =>
-                                        Navigator.pop(dialogContext, true),
-                                    child: const Text('删除'),
-                                  ),
-                                ],
-                              ),
-                            );
-                            return confirmed ?? false;
-                          },
-                          onDismissed: (DismissDirection direction) async =>
-                              store.removeRule(rule),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => _editRule(context, rule),
-                            child: Padding(
-                              padding: const EdgeInsets.all(16),
-                              child: Column(
-                                children: <Widget>[
-                                  Row(
-                                    children: <Widget>[
-                                      InstalledApplicationIcon(
-                                        packageName: rule.packageName,
-                                        fallbackIcon: rule.appIcon,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Text(
-                                                rule.effectivePackages.length > 1
-                                                    ? '${rule.appName} 等${rule.effectivePackages.length}个应用'
-                                                    : rule.appName,
-                                                style: const TextStyle(
-                                                    fontSize: 16,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: ink)),
-                                            const SizedBox(height: 4),
-                                            Text(rule.triggerLabel,
-                                                style: const TextStyle(
-                                                    fontSize: 12,
-                                                    color: muted)),
-                                          ],
-                                        ),
-                                      ),
-                                      Pill(label: rule.closeLabel),
-                                    ],
-                                  ),
-                                  const Padding(
-                                      padding:
-                                          EdgeInsets.symmetric(vertical: 12),
-                                      child: Divider(
-                                          height: 1, color: Color(0xFFF0F0F0))),
-                                  Row(
-                                    children: <Widget>[
-                                      const Icon(Icons.auto_awesome_outlined,
-                                          size: 15, color: brand),
-                                      const SizedBox(width: 6),
-                                      Expanded(
-                                          child: Text(
-                                              '提醒内容 · ${rule.sourceLabel}',
-                                              style: const TextStyle(
-                                                  fontSize: 12, color: muted))),
-                                      const Icon(Icons.chevron_right_rounded,
-                                          size: 18, color: muted),
-                                    ],
-                                  ),
-                                ],
-                              ),
+            if (total > 0) ...<Widget>[
+              const SizedBox(height: 12),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          const Icon(Icons.local_fire_department_outlined,
+                              size: 16, color: ink),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '已掌握 $mastered / $total 条 · 今日已复习 ${store.reviewedToday} 条'
+                              ' · 连续 ${store.streakDays} 天',
+                              style: const TextStyle(fontSize: 12, color: ink),
                             ),
                           ),
-                        );
-                      },
-                    ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(999),
+                        child: LinearProgressIndicator(
+                          value: total == 0 ? 0 : mastered / total,
+                          minHeight: 4,
+                          backgroundColor: orcaSecondary,
+                          color: orcaPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 24),
+            Row(
+              children: <Widget>[
+                const Expanded(
+                  child: Text('提醒规则',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: ink)),
+                ),
+                if (store.rules.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Text('${store.rules.length} 条',
+                        style: const TextStyle(fontSize: 12, color: muted)),
+                  ),
+                IconButton(
+                  onPressed: () => _editRule(context),
+                  tooltip: '新建规则',
+                  icon: const Icon(Icons.add_rounded, size: 20),
+                  style: IconButton.styleFrom(
+                    backgroundColor: orcaPrimary,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(34, 34),
+                    maximumSize: const Size(34, 34),
+                    padding: EdgeInsets.zero,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(orcaRadiusSm)),
+                  ),
+                ),
+              ],
             ),
+            const SizedBox(height: 10),
+            if (store.rules.isEmpty)
+              EmptyState(
+                icon: Icons.notifications_none_rounded,
+                title: '还没有规则',
+                subtitle: '给常用 App 加一条轻提醒吧',
+                actionLabel: '新建规则',
+                onPressed: () => _editRule(context),
+              )
+            else ...<Widget>[
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: Text('让打开 App 的瞬间，多一次轻松回忆。',
+                    style: TextStyle(color: muted, fontSize: 12)),
+              ),
+              for (final StudyRule rule in store.rules)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _buildRuleCard(context, rule),
+                ),
+            ],
           ],
         );
       },
+    );
+  }
+
+  Future<bool> _confirmDeleteRule(
+      BuildContext context, StudyRule rule) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('删除这条规则？'),
+        content: Text('「${rule.appName}」的提醒规则将被删除。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return false;
+    if (!mounted) return false;
+    await widget.store.removeRule(rule);
+    return true;
+  }
+
+  Widget _buildRuleCard(BuildContext context, StudyRule rule) {
+    return _SwipeRevealCard(
+      key: ValueKey<int>(rule.id),
+      onTap: () => _editRule(context, rule),
+      onDelete: () => _confirmDeleteRule(context, rule),
+      builder: (BuildContext context, VoidCallback onTap) => Card(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(orcaRadiusLg),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    InstalledApplicationIcons(
+                      packageNames: rule.effectivePackages,
+                      fallbackIcon: rule.appIcon,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            rule.effectivePackages.length > 1
+                                ? '${rule.appName} 等${rule.effectivePackages.length}个应用'
+                                : rule.appName,
+                            style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: ink),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(rule.triggerLabel,
+                              style:
+                                  const TextStyle(fontSize: 12, color: muted)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Pill(label: rule.closeLabel),
+                  ],
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Divider(height: 1, color: orcaBorder),
+                ),
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.auto_awesome_outlined,
+                        size: 14, color: muted),
+                    const SizedBox(width: 6),
+                    Expanded(
+                        child: Text('提醒内容 · ${rule.sourceLabel}',
+                            style: const TextStyle(
+                                fontSize: 12, color: muted))),
+                    const Icon(Icons.chevron_right_rounded,
+                        size: 18, color: muted),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 左滑只露出「删除」按钮的规则卡片：滑开后停住、不自动回弹也不自动弹确认；
+/// 点按钮才回调删除，取消时卡片自动滑回原位。
+class _SwipeRevealCard extends StatefulWidget {
+  const _SwipeRevealCard({
+    required this.builder,
+    required this.onTap,
+    required this.onDelete,
+    super.key,
+  });
+
+  final Widget Function(BuildContext context, VoidCallback onTap) builder;
+  final VoidCallback onTap;
+
+  /// 返回 true 表示已删除（卡片会被列表移除），false 表示取消并滑回原位。
+  final Future<bool> Function() onDelete;
+
+  @override
+  State<_SwipeRevealCard> createState() => _SwipeRevealCardState();
+}
+
+class _SwipeRevealCardState extends State<_SwipeRevealCard>
+    with SingleTickerProviderStateMixin {
+  static const double _actionWidth = 88;
+  static const Duration _animDuration = Duration(milliseconds: 180);
+
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: _animDuration,
+  );
+
+  bool get _isOpen => _controller.value > 0.001;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _handleTap() {
+    if (_isOpen) {
+      _controller.animateTo(0,
+          duration: _animDuration, curve: Curves.easeOutCubic);
+      return;
+    }
+    widget.onTap();
+  }
+
+  Future<void> _handleDelete() async {
+    final bool deleted = await widget.onDelete();
+    if (!mounted || deleted) return;
+    _controller.animateTo(0,
+        duration: _animDuration, curve: Curves.easeOutCubic);
+  }
+
+  void _onDragStart(DragStartDetails details) {
+    // 拖动时先停掉回弹动画，避免和手势抢位置
+    _controller.stop();
+  }
+
+  void _onDragUpdate(DragUpdateDetails details) {
+    _controller.value =
+        (_controller.value - details.delta.dx / _actionWidth).clamp(0.0, 1.0);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    final double velocity = details.primaryVelocity ?? 0;
+    final double target;
+    if (velocity < -250) {
+      target = 1;
+    } else if (velocity > 250) {
+      target = 0;
+    } else {
+      target = _controller.value > 0.45 ? 1 : 0;
+    }
+    _controller.animateTo(target,
+        duration: _animDuration, curve: Curves.easeOutCubic);
+  }
+
+  void _onDragCancel() {
+    final double target = _controller.value > 0.45 ? 1 : 0;
+    _controller.animateTo(target,
+        duration: _animDuration, curve: Curves.easeOutCubic);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget card = widget.builder(context, _handleTap);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(orcaRadiusLg),
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: Container(
+              alignment: Alignment.centerRight,
+              color: const Color(0xFFFDECEC),
+              child: SizedBox(
+                width: _actionWidth,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: _handleDelete,
+                    child: const Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        Icon(Icons.delete_outline_rounded,
+                            color: orcaDestructive, size: 22),
+                        SizedBox(height: 4),
+                        Text('删除',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: orcaDestructive)),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          AnimatedBuilder(
+            animation: _controller,
+            builder: (BuildContext context, Widget? child) => Transform.translate(
+              offset: Offset(-_controller.value * _actionWidth, 0),
+              child: child,
+            ),
+            // 手势层放进 Transform 内部，卡片滑开后右侧露出的按钮区域才能点到
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onHorizontalDragStart: _onDragStart,
+              onHorizontalDragUpdate: _onDragUpdate,
+              onHorizontalDragEnd: _onDragEnd,
+              onHorizontalDragCancel: _onDragCancel,
+              child: card,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -967,11 +680,58 @@ class CardsPage extends StatefulWidget {
 class _CardsPageState extends State<CardsPage> {
   final Set<int> selectedCardIds = <int>{};
   final TextEditingController searchController = TextEditingController();
+  final AndroidBridge _bridge = AndroidBridge();
+  Map<String, Map<String, Object?>> _reviewRecords =
+      <String, Map<String, Object?>>{};
+  int _lastReviewedToday = -1;
   String searchQuery = '';
   String? activeTag;
   bool showFilters = false;
 
   HuanriStore get store => widget.store;
+
+  /// 读取原生侧各卡片「已记住」后的 nextVisibleAt，用于卡片库展示下次出现时间。
+  Future<void> _loadReviewRecords() async {
+    try {
+      final Map<String, Object?> raw = await _bridge.getRememberedCardRecords();
+      final Map<String, Map<String, Object?>> parsed =
+          <String, Map<String, Object?>>{};
+      raw.forEach((String key, Object? value) {
+        if (value is Map<Object?, Object?>) {
+          parsed[key] = <String, Object?>{
+            for (final MapEntry<Object?, Object?> entry in value.entries)
+              '${entry.key}': entry.value,
+          };
+        }
+      });
+      if (!mounted) return;
+      setState(() => _reviewRecords = parsed);
+    } catch (_) {
+      // 非 Android 环境或原生通道不可用时忽略，不影响卡片列表。
+    }
+  }
+
+  /// 卡片「下次约多久再出现」提示；没有记录或已到期时返回 null。
+  String? _nextReviewLabel(int cardId) {
+    final Map<String, Object?>? record = _reviewRecords['$cardId'];
+    if (record == null) return null;
+    final Object? rawNext = record['nextVisibleAt'];
+    if (rawNext is! num) return null;
+    final int remainMs = rawNext.toInt() - DateTime.now().millisecondsSinceEpoch;
+    if (remainMs <= 0) return null;
+    final Object? rawCount = record['reviewCount'];
+    final int reviewCount = rawCount is num ? rawCount.toInt() : 1;
+    return '第 $reviewCount 次记住 · 下次约 ${_formatRemain(remainMs)}后出现';
+  }
+
+  String _formatRemain(int remainMs) {
+    if (remainMs < 60000) return '${(remainMs / 1000).ceil()} 秒';
+    final int minutes = (remainMs / 60000).ceil();
+    if (minutes < 60) return '$minutes 分钟';
+    final int hours = (minutes / 60).ceil();
+    if (hours < 24) return '$hours 小时';
+    return '${(hours / 24).ceil()} 天';
+  }
 
   List<String> get allTags => store.cards
       .map((StudyCard card) => card.tag)
@@ -986,7 +746,6 @@ class _CardsPageState extends State<CardsPage> {
       if (activeTag != null && card.tag != activeTag) return false;
       if (query.isEmpty) return true;
       return card.front.toLowerCase().contains(query) ||
-          card.back.toLowerCase().contains(query) ||
           card.tag.toLowerCase().contains(query);
     }).toList();
   }
@@ -1026,190 +785,343 @@ class _CardsPageState extends State<CardsPage> {
     ));
   }
 
+  /// 视频刷题入口：全屏沉浸式刷资料，正常返回资料页。
+  Future<void> _openVideoFeed() async {
+    await Navigator.of(context).push<void>(MaterialPageRoute<void>(
+      builder: (BuildContext context) =>
+          QuizPage(store: store, showBack: true),
+    ));
+  }
+
+  Widget _toolbarButton(IconData icon, String label, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(orcaRadiusSm),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+        decoration: BoxDecoration(
+          color: orcaSecondary,
+          borderRadius: BorderRadius.circular(orcaRadiusSm),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 15, color: ink),
+            const SizedBox(width: 4),
+            Text(label,
+                style: const TextStyle(
+                    fontSize: 12, fontWeight: FontWeight.w500, color: ink)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCardItem(BuildContext context, StudyCard card) {
+    final bool selected = selectedCardIds.contains(card.id);
+    final bool selecting = selectedCardIds.isNotEmpty;
+    return Card(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(orcaRadiusLg),
+        onTap: () {
+          if (selecting) {
+            setState(() {
+              if (!selectedCardIds.add(card.id)) {
+                selectedCardIds.remove(card.id);
+              }
+            });
+          } else {
+            _editCard(context, card);
+          }
+        },
+        onLongPress: () => setState(() {
+          selectedCardIds.add(card.id);
+        }),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              // 标签行：分类 pill + 类型 + 多选圈
+              Row(
+                children: <Widget>[
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: orcaSecondary,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      card.tag.isEmpty ? '未分类' : card.tag,
+                      style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: ink),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (selecting)
+                    Icon(
+                      selected
+                          ? Icons.check_circle_rounded
+                          : Icons.radio_button_unchecked,
+                      color: selected ? ink : muted,
+                      size: 20,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Builder(builder: (BuildContext context) {
+                // 列表预览直接显示整条内容（含答案区，不再 strip），超出由 maxLines 裁剪
+                final String preview = card.front;
+                return MarkdownView(
+                  preview.trim().isEmpty ? '（正文为空）' : preview,
+                  fontSize: 15,
+                  maxLines: 4,
+                );
+              }),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  const Icon(Icons.link_rounded, size: 14, color: muted),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text('被 ${store.referenceCountFor(card)} 条规则引用',
+                        style: const TextStyle(fontSize: 12, color: muted)),
+                  ),
+                ],
+              ),
+              if (_nextReviewLabel(card.id) case final String reviewLabel) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.schedule_rounded,
+                        size: 13, color: muted),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(reviewLabel,
+                          style:
+                              const TextStyle(fontSize: 12, color: muted)),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: store,
       builder: (BuildContext context, Widget? child) {
+        if (store.reviewedToday != _lastReviewedToday) {
+          _lastReviewedToday = store.reviewedToday;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _loadReviewRecords();
+          });
+        }
+        final List<StudyCard> cards = filteredCards;
+        final int total = store.cards.length;
+        final bool filtering = searchQuery.trim().isNotEmpty || activeTag != null;
         return Column(
           children: <Widget>[
+            // 顶部栏
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 16, 4),
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
               child: Row(
                 children: <Widget>[
                   if (widget.showBack)
                     Padding(
-                      padding: const EdgeInsets.only(right: 6),
+                      padding: const EdgeInsets.only(right: 4),
                       child: IconButton(
                         onPressed: () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.arrow_back_rounded, color: ink),
+                        icon: const Icon(Icons.arrow_back_rounded, size: 21),
                         padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        iconSize: 22,
+                        constraints: const BoxConstraints(
+                            minWidth: 34,
+                            minHeight: 34,
+                            maxWidth: 34,
+                            maxHeight: 34),
+                        style: IconButton.styleFrom(
+                          foregroundColor: ink,
+                          shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(orcaRadiusSm)),
+                        ),
                       ),
                     ),
                   Expanded(
-                      child: Text(
-                          selectedCardIds.isEmpty
-                              ? '资料库'
-                              : '已选 ${selectedCardIds.length} 张',
-                          style: const TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w700,
-                              color: ink))),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                            selectedCardIds.isEmpty
+                                ? '资料'
+                                : '已选 ${selectedCardIds.length} 张',
+                            style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w600,
+                                color: ink,
+                                letterSpacing: -0.2)),
+                        const SizedBox(height: 2),
+                        Text('$total 条资料 · 今日已复习 ${store.reviewedToday} 条',
+                            style:
+                                const TextStyle(fontSize: 12, color: muted)),
+                      ],
+                    ),
+                  ),
                   if (selectedCardIds.isNotEmpty)
                     TextButton(
                       onPressed: () => setState(selectedCardIds.clear),
                       child: const Text('取消'),
                     )
                   else ...<Widget>[
-                    TextButton.icon(
-                      onPressed: () => Navigator.of(context).push<void>(
+                    _toolbarButton(
+                      Icons.inventory_2_outlined,
+                      '资料包',
+                      () => Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
                               builder: (BuildContext context) =>
                                   ContentPackPage(store: store))),
-                      icon: const Icon(Icons.inventory_2_outlined, size: 18),
-                      label: const Text('资料包'),
-                      style: TextButton.styleFrom(foregroundColor: primary),
                     ),
-                    TextButton.icon(
-                      onPressed: () => Navigator.of(context).push<void>(
+                    const SizedBox(width: 6),
+                    _toolbarButton(
+                      Icons.upload_file_rounded,
+                      '导入',
+                      () => Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
                               builder: (BuildContext context) =>
                                   BatchImportPage(store: store))),
-                      icon: const Icon(Icons.upload_file_rounded, size: 18),
-                      label: const Text('导入'),
-                      style: TextButton.styleFrom(foregroundColor: primary),
                     ),
-                    IconButton.filledTonal(
+                    const SizedBox(width: 6),
+                    IconButton(
                       onPressed: () => _editCard(context),
-                      icon: const Icon(Icons.add_rounded),
+                      tooltip: '新建资料',
+                      icon: const Icon(Icons.add_rounded, size: 20),
                       style: IconButton.styleFrom(
-                          backgroundColor: softTeal, foregroundColor: primary),
+                        backgroundColor: orcaPrimary,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(34, 34),
+                        maximumSize: const Size(34, 34),
+                        padding: EdgeInsets.zero,
+                        shape: RoundedRectangleBorder(
+                            borderRadius:
+                                BorderRadius.circular(orcaRadiusSm)),
+                      ),
                     ),
                   ],
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: const BorderRadius.all(Radius.circular(38.0)),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                        color: Colors.grey.withValues(alpha: 0.2),
-                        offset: const Offset(0, 2),
-                        blurRadius: 8.0),
-                  ],
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 16, right: 8),
-                  child: Row(
-                    children: <Widget>[
-                      const Icon(Icons.search_rounded,
-                          size: 22, color: muted),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: searchController,
-                          onChanged: (String value) =>
-                              setState(() => searchQuery = value),
-                          style: const TextStyle(
-                              fontFamily: 'WorkSans', fontSize: 16),
-                          decoration: const InputDecoration(
-                            hintText: '搜索内容或标签',
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
-                            isDense: true,
-                            contentPadding:
-                                EdgeInsets.symmetric(vertical: 16),
-                          ),
-                        ),
-                      ),
-                      if (searchQuery.isNotEmpty)
-                        IconButton(
-                          icon: const Icon(Icons.close_rounded,
-                              size: 20, color: muted),
-                          onPressed: () {
-                            searchController.clear();
-                            setState(() => searchQuery = '');
-                          },
-                        )
-                      else
+            // 视频入口：点进全屏刷题页（原「视频」tab 收进资料页）
+            if (selectedCardIds.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Material(
+                  color: orcaForeground,
+                  borderRadius: BorderRadius.circular(orcaRadiusLg),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(orcaRadiusLg),
+                    onTap: _openVideoFeed,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+                      child: Row(children: <Widget>[
                         Container(
+                          width: 34,
+                          height: 34,
                           decoration: BoxDecoration(
-                            color: primary,
-                            borderRadius: const BorderRadius.all(
-                                Radius.circular(38.0)),
-                            boxShadow: <BoxShadow>[
-                              BoxShadow(
-                                  color: Colors.grey.withValues(alpha: 0.4),
-                                  offset: const Offset(0, 2),
-                                  blurRadius: 8.0),
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(orcaRadiusSm),
+                          ),
+                          child: const Icon(Icons.play_arrow_rounded,
+                              color: Colors.white, size: 21),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text('视频刷题',
+                                  style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white)),
+                              SizedBox(height: 2),
+                              Text('全屏沉浸式刷资料 · 上滑切换 · 收藏 / 笔记',
+                                  style: TextStyle(
+                                      fontSize: 11,
+                                      color: Colors.white70)),
                             ],
                           ),
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              borderRadius: const BorderRadius.all(
-                                  Radius.circular(38.0)),
-                              onTap: () => setState(
-                                  () => showFilters = !showFilters),
-                              child: const Padding(
-                                padding: EdgeInsets.all(14.0),
-                                child: Icon(Icons.search_rounded,
-                                    size: 20, color: Colors.white),
-                              ),
-                            ),
-                          ),
                         ),
-                    ],
+                        const Icon(Icons.chevron_right_rounded,
+                            color: Colors.white70, size: 20),
+                      ]),
+                    ),
                   ),
                 ),
               ),
-            ),
-            // 模板筛选行：'N 条资料' + '筛选' + sort 图标（点按展开标签行）
+            // 搜索框
             Padding(
-              padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: OrcaInput(
+                controller: searchController,
+                onChanged: (String value) =>
+                    setState(() => searchQuery = value),
+                hintText: '搜索资料内容或标签',
+                prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                suffixIcon: searchQuery.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          searchController.clear();
+                          setState(() => searchQuery = '');
+                        },
+                      ),
+              ),
+            ),
+            // 统计 + 筛选
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 14, 6),
               child: Row(
                 children: <Widget>[
                   Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(8.0),
-                      child: Text(
-                        selectedCardIds.isEmpty
-                            ? '${store.cards.length} 条资料 · 今日已复习 ${store.reviewedToday} 条'
-                            : '${filteredCards.length} / ${store.cards.length} 条资料',
-                        style: const TextStyle(fontWeight: FontWeight.w100, fontSize: 16, color: ink),
-                      ),
+                    child: Text(
+                      filtering ? '${cards.length} / $total 条资料' : '全部资料',
+                      style: const TextStyle(fontSize: 12, color: muted),
                     ),
                   ),
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius:
-                          const BorderRadius.all(Radius.circular(4.0)),
-                      onTap: () => setState(() => showFilters = !showFilters),
-                      child: const Padding(
-                        padding: EdgeInsets.only(left: 8),
-                        child: Row(
-                          children: <Widget>[
-                            Text('筛选',
-                                style: TextStyle(
-                                    fontWeight: FontWeight.w100,
-                                    fontSize: 16,
-                                    color: ink)),
-                            Padding(
-                              padding: EdgeInsets.all(8.0),
-                              child: Icon(Icons.sort,
-                                  color: primary, size: 22),
-                            ),
-                          ],
-                        ),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(orcaRadiusSm),
+                    onTap: () => setState(() => showFilters = !showFilters),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 5),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(Icons.tune_rounded,
+                              size: 15,
+                              color: showFilters || activeTag != null
+                                  ? ink
+                                  : muted),
+                          const SizedBox(width: 4),
+                          Text(
+                            activeTag == null ? '筛选' : '筛选 · $activeTag',
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: showFilters || activeTag != null
+                                    ? ink
+                                    : muted),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1218,53 +1130,35 @@ class _CardsPageState extends State<CardsPage> {
             ),
             if (showFilters && allTags.isNotEmpty)
               SizedBox(
-                height: 40,
+                height: 34,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
                   children: <Widget>[
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: const Text('全部'),
+                      child: orcaChip(
+                        '全部',
                         selected: activeTag == null,
-                        onSelected: (bool selected) =>
-                            setState(() => activeTag = null),
-                        labelStyle: TextStyle(
-                            fontFamily: 'WorkSans',
-                            fontSize: 12,
-                            color:
-                                activeTag == null ? Colors.white : muted),
-                        selectedColor: primary,
-                        showCheckmark: false,
-                        visualDensity: VisualDensity.compact,
+                        onSelected: () => setState(() => activeTag = null),
                       ),
                     ),
-                    ...allTags.map<Widget>((String tag) {
-                      final bool selected = activeTag == tag;
-                      return Padding(
+                    for (final String tag in allTags)
+                      Padding(
                         padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(tag),
-                          selected: selected,
-                          onSelected: (bool value) => setState(
-                              () => activeTag = selected ? null : tag),
-                          labelStyle: TextStyle(
-                              fontFamily: 'WorkSans',
-                              fontSize: 12,
-                              color: selected ? Colors.white : muted),
-                          selectedColor: primary,
-                          showCheckmark: false,
-                          visualDensity: VisualDensity.compact,
+                        child: orcaChip(
+                          tag,
+                          selected: activeTag == tag,
+                          onSelected: () => setState(
+                              () => activeTag = activeTag == tag ? null : tag),
                         ),
-                      );
-                    }),
+                      ),
                   ],
                 ),
               ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             Expanded(
-              child: store.cards.isEmpty
+              child: total == 0
                   ? EmptyState(
                       icon: Icons.library_books_outlined,
                       title: '资料库还是空的',
@@ -1272,186 +1166,75 @@ class _CardsPageState extends State<CardsPage> {
                       actionLabel: '新建资料',
                       onPressed: () => _editCard(context),
                     )
-                  : Builder(builder: (BuildContext context) {
-                      final List<StudyCard> cards = filteredCards;
-                      if (cards.isEmpty) {
-                        return const Center(
+                  : cards.isEmpty
+                      ? const Center(
                           child: Padding(
                             padding: EdgeInsets.all(32),
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
                                 Icon(Icons.search_off_rounded,
-                                    size: 40, color: muted),
+                                    size: 36, color: muted),
                                 SizedBox(height: 12),
                                 Text('没有匹配的资料',
                                     style: TextStyle(
                                         fontSize: 15,
                                         fontWeight: FontWeight.w600,
                                         color: ink)),
-                                SizedBox(height: 6),
+                                SizedBox(height: 4),
                                 Text('换个关键词或标签试试',
                                     style: TextStyle(
-                                        fontSize: 13, color: muted)),
+                                        fontSize: 12, color: muted)),
                               ],
                             ),
                           ),
-                        );
-                      }
-                      return ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                        itemCount: cards.length,
-                        separatorBuilder: (BuildContext context, int index) =>
-                            const SizedBox(height: 12),
-                        itemBuilder: (BuildContext context, int index) {
-                          final StudyCard card = cards[index];
-                        return Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: const BorderRadius.all(
-                                  Radius.circular(16.0)),
-                              boxShadow: <BoxShadow>[
-                                BoxShadow(
-                                    color: Colors.grey.withValues(alpha: 0.2),
-                                    offset: const Offset(0, 2),
-                                    blurRadius: 8.0),
-                              ],
-                            ),
-                            child: InkWell(
-                              borderRadius: const BorderRadius.all(
-                                  Radius.circular(16.0)),
-                              onTap: () {
-                                if (selectedCardIds.isNotEmpty) {
-                                  setState(() {
-                                    if (!selectedCardIds.add(card.id)) {
-                                      selectedCardIds.remove(card.id);
-                                    }
-                                  });
-                                } else {
-                                  _editCard(context, card);
-                                }
-                              },
-                              onLongPress: () => setState(() {
-                                selectedCardIds.add(card.id);
-                              }),
-                              child: Padding(
-                                padding: const EdgeInsets.all(16),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    // 标签行：分类 pill + 类型 pill + 多选圈
-                                    Row(children: <Widget>[
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 10, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: softTeal,
-                                          borderRadius:
-                                              BorderRadius.circular(20),
-                                        ),
-                                        child: Text(
-                                          card.tag.isEmpty
-                                              ? '未分类'
-                                              : card.tag,
-                                          style: const TextStyle(
-                                              fontFamily: 'WorkSans',
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w500,
-                                              color: brand),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Icon(
-                                        card.type == StudyCardType.knowledge
-                                            ? Icons.lightbulb_outline_rounded
-                                            : card.type == StudyCardType.task
-                                                ? Icons.checklist_rounded
-                                                : Icons.flip_rounded,
-                                        size: 16,
-                                        color: muted,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(card.typeLabel,
-                                          style: const TextStyle(
-                                              fontSize: 12, color: muted)),
-                                      const Spacer(),
-                                      if (selectedCardIds.isNotEmpty)
-                                        Icon(
-                                          selectedCardIds.contains(card.id)
-                                              ? Icons.check_circle_rounded
-                                              : Icons.radio_button_unchecked,
-                                          color: selectedCardIds
-                                                  .contains(card.id)
-                                              ? primary
-                                              : muted,
-                                          size: 22,
-                                        ),
-                                    ]),
-                                    const SizedBox(height: 12),
-                                    MarkdownView(card.front,
-                                        fontSize: 16, maxLines: 3),
-                                    if (card.type == StudyCardType.flip &&
-                                        card.back.isNotEmpty) ...<Widget>[
-                                      const SizedBox(height: 6),
-                                      MarkdownView(card.back,
-                                          fontSize: 14,
-                                          color: muted,
-                                          maxLines: 2),
-                                    ],
-                                    const SizedBox(height: 14),
-                                    Row(children: <Widget>[
-                                      Icon(Icons.link_rounded,
-                                          size: 15,
-                                          color: muted
-                                              .withValues(alpha: 0.8)),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                          '被 ${store.referenceCountFor(card)} 条规则引用',
-                                          style: TextStyle(
-                                              fontSize: 13,
-                                              color: muted.withValues(
-                                                  alpha: 0.8))),
-                                    ]),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    );
-                    }),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                          itemCount: cards.length,
+                          separatorBuilder:
+                              (BuildContext context, int index) =>
+                                  const SizedBox(height: 10),
+                          itemBuilder: (BuildContext context, int index) =>
+                              _buildCardItem(context, cards[index]),
+                        ),
             ),
             if (selectedCardIds.isNotEmpty)
-              SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Row(children: <Widget>[
-                    TextButton(
-                      onPressed: () => setState(() {
-                        if (selectedCardIds.length == store.cards.length) {
-                          selectedCardIds.clear();
-                        } else {
-                          selectedCardIds
-                            ..clear()
-                            ..addAll(
-                                store.cards.map((StudyCard card) => card.id));
-                        }
-                      }),
-                      child: Text(selectedCardIds.length == store.cards.length
-                          ? '取消全选'
-                          : '全选'),
-                    ),
-                    const Spacer(),
-                    FilledButton.icon(
-                      onPressed: _deleteSelected,
-                      icon: const Icon(Icons.delete_outline_rounded),
-                      label: Text('删除所选 (${selectedCardIds.length})'),
-                    ),
-                  ]),
+              Container(
+                decoration: const BoxDecoration(
+                  color: orcaBackground,
+                  border: Border(top: BorderSide(color: orcaBorder)),
+                ),
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child: Row(children: <Widget>[
+                      TextButton(
+                        onPressed: () => setState(() {
+                          if (selectedCardIds.length == store.cards.length) {
+                            selectedCardIds.clear();
+                          } else {
+                            selectedCardIds
+                              ..clear()
+                              ..addAll(store.cards
+                                  .map((StudyCard card) => card.id));
+                          }
+                        }),
+                        child: Text(
+                            selectedCardIds.length == store.cards.length
+                                ? '取消全选'
+                                : '全选'),
+                      ),
+                      const Spacer(),
+                      FilledButton.icon(
+                        onPressed: _deleteSelected,
+                        icon: const Icon(Icons.delete_outline_rounded,
+                            size: 18),
+                        label: Text('删除所选 (${selectedCardIds.length})'),
+                      ),
+                    ]),
+                  ),
                 ),
               ),
           ],
@@ -1521,6 +1304,15 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     await openSettings();
   }
 
+  /// 用系统浏览器打开 GitHub 仓库（确认后通过 url_launcher 的 externalApplication 模式离开 App）。
+  Future<void> _openGitHub() async {
+    final bool opened = await confirmAndOpenUrl(context, huanriGitHubUrl);
+    if (!opened && mounted) {
+      showInfo(context, '无法打开浏览器',
+          '请手动在浏览器访问：\n$huanriGitHubUrl');
+    }
+  }
+
   Future<void> _pickQuietHour({required bool isStart}) async {
     final int current = isStart
         ? widget.store.quietStartHour
@@ -1535,8 +1327,8 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
               onPressed: () => Navigator.pop(context, hour),
               child: Text('$hour:00',
                   style: TextStyle(
-                      fontSize: 15,
-                      color: hour == current ? primary : ink,
+                      fontSize: 14,
+                      color: hour == current ? ink : ink,
                       fontWeight:
                           hour == current ? FontWeight.w600 : FontWeight.w400)),
             ),
@@ -1582,38 +1374,93 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: widget.store,
       builder: (BuildContext context, Widget? child) {
+        final int total = widget.store.cards.length;
+        final int mastered = widget.store.masteredCount;
         return ListView(
-          padding: const EdgeInsets.fromLTRB(20, 24, 20, 28),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
           children: <Widget>[
-            const Text('我的',
-                style: TextStyle(
-                    fontSize: 26, fontWeight: FontWeight.w700, color: ink)),
-            const SizedBox(height: 18),
+            const Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Expanded(
+                  child: Text('我的',
+                      style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w600,
+                          color: ink,
+                          letterSpacing: -0.3)),
+                ),
+                Text('设置与权限', style: TextStyle(fontSize: 12, color: muted)),
+              ],
+            ),
+            const SizedBox(height: 16),
+            // 学习概览
             Card(
               child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Row(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Container(
-                        width: 46,
-                        height: 46,
-                        decoration: const BoxDecoration(
-                            color: softTeal, shape: BoxShape.circle),
-                        child: const Icon(Icons.wb_sunny_outlined,
-                            color: primary)),
-                    const SizedBox(width: 14),
-                    Expanded(
-                        child: Text(
-                            '今日已复习 ${widget.store.reviewedToday} 张\n连续 ${widget.store.streakDays} 天，保持轻松节奏',
-                            style: const TextStyle(
-                                fontSize: 14, height: 1.65, color: ink))),
+                    Row(
+                      children: <Widget>[
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: orcaSecondary,
+                            borderRadius: BorderRadius.circular(orcaRadiusSm),
+                          ),
+                          child: const Icon(Icons.wb_sunny_outlined,
+                              color: ink, size: 19),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text('学习概览',
+                                  style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: ink)),
+                              SizedBox(height: 2),
+                              Text('保持轻松节奏，每天记一点',
+                                  style: TextStyle(fontSize: 12, color: muted)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      children: <Widget>[
+                        _statItem('${widget.store.reviewedToday}', '今日复习'),
+                        _statDivider(),
+                        _statItem('${widget.store.streakDays}', '连续天数'),
+                        _statDivider(),
+                        _statItem(total == 0 ? '0%' : '${(mastered * 100 / total).round()}%', '已掌握'),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: total == 0 ? 0 : mastered / total,
+                        minHeight: 4,
+                        backgroundColor: orcaSecondary,
+                        color: orcaPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text('已掌握 $mastered / $total 条资料',
+                        style: const TextStyle(fontSize: 12, color: muted)),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 24),
             const SectionTitle('免打扰'),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Card(
               child: Column(children: <Widget>[
                 SwitchListTile(
@@ -1621,41 +1468,32 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                   onChanged: (bool value) =>
                       widget.store.setQuietHours(enabled: value),
                   title: const Text('开启免打扰时段',
-                      style: TextStyle(fontSize: 14, color: ink)),
+                      style: TextStyle(
+                          fontSize: 14, fontWeight: FontWeight.w500, color: ink)),
                   subtitle: const Text('该时段内不弹任何广告，也不推送通知',
                       style: TextStyle(fontSize: 12, color: muted)),
-                  activeThumbColor: primary,
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
                 ),
-                const Divider(height: 1, indent: 16),
-                ListTile(
-                  dense: true,
+                const Divider(height: 1, color: orcaBorder),
+                _settingRow(
+                  title: '开始时间',
+                  trailing: '${widget.store.quietStartHour}:00',
                   enabled: widget.store.quietHoursEnabled,
-                  title: const Text('开始时间',
-                      style: TextStyle(fontSize: 14, color: ink)),
-                  trailing: Text('${widget.store.quietStartHour}:00',
-                      style: const TextStyle(fontSize: 14, color: primary)),
-                  onTap: widget.store.quietHoursEnabled
-                      ? () => _pickQuietHour(isStart: true)
-                      : null,
+                  onTap: () => _pickQuietHour(isStart: true),
                 ),
-                ListTile(
-                  dense: true,
+                const Divider(height: 1, indent: 16, color: orcaBorder),
+                _settingRow(
+                  title: '结束时间',
+                  trailing: '${widget.store.quietEndHour}:00',
                   enabled: widget.store.quietHoursEnabled,
-                  title: const Text('结束时间',
-                      style: TextStyle(fontSize: 14, color: ink)),
-                  trailing: Text('${widget.store.quietEndHour}:00',
-                      style: const TextStyle(fontSize: 14, color: primary)),
-                  onTap: widget.store.quietHoursEnabled
-                      ? () => _pickQuietHour(isStart: false)
-                      : null,
+                  onTap: () => _pickQuietHour(isStart: false),
                 ),
               ]),
             ),
             const SizedBox(height: 24),
             const SectionTitle('启动'),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Card(
               child: SwitchListTile(
                 value: bootAutoStart,
@@ -1664,17 +1502,17 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                   if (mounted) setState(() => bootAutoStart = value);
                 },
                 title: const Text('开机自动启动',
-                    style: TextStyle(fontSize: 14, color: ink)),
+                    style: TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w500, color: ink)),
                 subtitle: const Text('重启手机后自动恢复监控服务，无需再手动开启',
                     style: TextStyle(fontSize: 12, color: muted)),
-                activeThumbColor: primary,
                 contentPadding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
               ),
             ),
             const SizedBox(height: 24),
             const SectionTitle('权限状态'),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Card(
               child: Column(children: <Widget>[
                 PermissionRow(
@@ -1682,27 +1520,27 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                     label: '使用情况访问权限',
                     enabled: usageAccess,
                     onPressed: () => _openPermission(bridge.openUsageSettings)),
-                const Divider(height: 1, indent: 54),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 PermissionRow(
                     icon: Icons.accessibility_new_rounded,
                     label: '无障碍备用触发',
                     enabled: accessibilityFallback,
                     statusLabel: accessibilityFallback ? '已开启' : '去启用',
                     onPressed: _enableAccessibilityFallback),
-                const Divider(height: 1, indent: 54),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 PermissionRow(
                     icon: Icons.layers_outlined,
                     label: '悬浮窗权限',
                     enabled: overlayAccess,
                     onPressed: () =>
                         _openPermission(bridge.openOverlaySettings)),
-                const Divider(height: 1, indent: 54),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 PermissionRow(
                     icon: Icons.notifications_none_rounded,
                     label: '提醒通知权限',
                     enabled: notificationAccess,
                     onPressed: () => bridge.requestNotificationPermission()),
-                const Divider(height: 1, indent: 54),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 PermissionRow(
                     icon: Icons.bolt_outlined,
                     label: '自启动权限',
@@ -1710,7 +1548,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                     statusLabel: '查看说明',
                     onPressed: () => showInfo(context, '自启动权限',
                         '部分 Android 厂商会在电池或应用管理中提供自启动设置。请允许“广告学习法”在后台运行。')),
-                const Divider(height: 1, indent: 54),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 PermissionRow(
                     icon: Icons.battery_saver_outlined,
                     label: '电池优化白名单',
@@ -1719,31 +1557,103 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                         _openPermission(bridge.openBatterySettings)),
               ]),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 24),
             const SectionTitle('更多'),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             Card(
               child: Column(children: <Widget>[
                 ListTile(
-                    leading:
-                        const Icon(Icons.info_outline_rounded, color: muted),
-                    title: const Text('关于广告学习法'),
-                    trailing:
-                        const Icon(Icons.chevron_right_rounded, color: muted),
+                    leading: const Icon(Icons.info_outline_rounded,
+                        color: muted, size: 20),
+                    title: const Text('关于广告学习法',
+                        style: TextStyle(fontSize: 14, color: ink)),
+                    trailing: const Icon(Icons.chevron_right_rounded,
+                        color: muted, size: 18),
                     onTap: () => showInfo(context, '广告学习法',
                         '把广告抓注意力的手法用在学习上：你打开 App 的那一刻，就是学习的一刻。')),
-                const Divider(height: 1, indent: 54),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 ListTile(
-                    leading: const Icon(Icons.feedback_outlined, color: muted),
-                    title: const Text('意见反馈'),
-                    trailing:
-                        const Icon(Icons.chevron_right_rounded, color: muted),
+                    leading: const Icon(Icons.code_rounded,
+                        color: muted, size: 20),
+                    title: const Text('GitHub 开源仓库',
+                        style: TextStyle(fontSize: 14, color: ink)),
+                    subtitle: const Text('查看源码与更新日志，用浏览器打开',
+                        style: TextStyle(fontSize: 12, color: muted)),
+                    trailing: const Icon(Icons.open_in_new_rounded,
+                        color: muted, size: 18),
+                    onTap: _openGitHub,
+                ),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
+                ListTile(
+                    leading: const Icon(Icons.feedback_outlined,
+                        color: muted, size: 20),
+                    title: const Text('意见反馈',
+                        style: TextStyle(fontSize: 14, color: ink)),
+                    trailing: const Icon(Icons.chevron_right_rounded,
+                        color: muted, size: 18),
                     onTap: () => showInfo(context, '意见反馈', '反馈入口将在后续版本接入。')),
               ]),
             ),
           ],
         );
       },
+    );
+  }
+
+  Widget _statItem(String value, String label) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(value,
+              style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                  letterSpacing: -0.2)),
+          const SizedBox(height: 2),
+          Text(label, style: const TextStyle(fontSize: 12, color: muted)),
+        ],
+      ),
+    );
+  }
+
+  Widget _statDivider() {
+    return Container(
+      width: 1,
+      height: 30,
+      margin: const EdgeInsets.symmetric(horizontal: 12),
+      color: orcaBorder,
+    );
+  }
+
+  Widget _settingRow({
+    required String title,
+    required String trailing,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      dense: true,
+      enabled: enabled,
+      title: Text(title,
+          style: TextStyle(
+              fontSize: 14,
+              color: enabled ? ink : muted)),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(trailing,
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: enabled ? muted : muted.withValues(alpha: 0.6))),
+          const SizedBox(width: 4),
+          Icon(Icons.chevron_right_rounded,
+              size: 18, color: enabled ? muted : muted.withValues(alpha: 0.4)),
+        ],
+      ),
+      onTap: enabled ? onTap : null,
     );
   }
 }
@@ -1785,8 +1695,6 @@ class _RuleFormPageState extends State<RuleFormPage> {
   late List<String> appDisplayNames;
   late List<RuleMode> modes;
   late ContentSource source;
-  late CloseType closeType;
-  late int seconds;
   late String collectionName;
   late List<String> selectedCollections;
   late int? fixedCardId;
@@ -1806,8 +1714,6 @@ class _RuleFormPageState extends State<RuleFormPage> {
         ? <RuleMode>[RuleMode(type: TriggerType.onOpen)]
         : List<RuleMode>.of(rule.modes);
     source = rule?.source ?? ContentSource.random;
-    closeType = rule?.closeType ?? CloseType.manual;
-    seconds = rule?.seconds ?? 15;
     final String firstTag = widget.store.cards
         .map<String>((StudyCard card) => card.tag)
         .firstWhere((String tag) => tag.isNotEmpty, orElse: () => '');
@@ -1852,17 +1758,18 @@ class _RuleFormPageState extends State<RuleFormPage> {
       case TriggerType.onOpen:
         final int cooldown = mode.intOf('cooldownSeconds', 60);
         return '冷却 ${cooldown <= 0 ? '不限' : '$cooldown 秒'} · '
-            '跳过 ${mode.intOf('skipSeconds', 5)} 秒';
+            '${mode.closeSummary}';
       case TriggerType.afterMinutes:
         final bool continuous = mode.config['usageStyle'] == 'continuous';
         return '使用满 ${mode.intOf('minutes', 30)} 分钟 · '
-            '${continuous ? '本次连续' : '今日累计'}';
+            '${continuous ? '本次连续' : '今日累计'} · ${mode.closeSummary}';
       case TriggerType.notification:
         final int dailyLimit = mode.intOf('dailyLimit', 8);
         return '首推 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
             '${mode.intOf('delayMaxSeconds', 300) ~/ 60} 分钟 · '
             '每 ${mode.intOf('intervalMinutes', 20)} 分钟 · '
-            '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 条'}';
+            '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 条'} · '
+            '${mode.closeSummary}';
       case TriggerType.floating:
         final int dailyLimit = mode.intOf('dailyLimit', 8);
         return '首飘 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
@@ -1871,7 +1778,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
             '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 个'}';
       case TriggerType.revive:
         return '连续用满 ${mode.intOf('minutes', 60)} 分钟 · '
-            '锁定 ${mode.intOf('lockSeconds', 15)} 秒';
+            '${mode.closeSummary}';
       case TriggerType.danmaku:
         final String position = '${mode.config['position'] ?? 'bottom'}';
         final String positionLabel =
@@ -1891,7 +1798,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: canvas,
+      backgroundColor: orcaBackground,
       builder: (BuildContext sheetContext) => StatefulBuilder(
         builder: (BuildContext context, StateSetter setSheetState) {
           _sheetRefresh = () => setSheetState(() {});
@@ -1916,23 +1823,23 @@ class _RuleFormPageState extends State<RuleFormPage> {
                   children: <Widget>[
                     Center(
                       child: Container(
-                        width: 38,
+                        width: 36,
                         height: 4,
                         decoration: BoxDecoration(
-                          color: const Color(0xFFE4E7EC),
+                          color: orcaBorder,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
                     ),
                     const SizedBox(height: 14),
                     Row(children: <Widget>[
-                      Icon(type.icon, size: 22, color: primary),
+                      Icon(type.icon, size: 20, color: ink),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(type.label,
                             style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
                                 color: ink)),
                       ),
                       IconButton(
@@ -1960,7 +1867,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
                           style: TextStyle(fontSize: 12, color: muted)),
                     ),
                     if (mode != null) ...<Widget>[
-                      const Divider(height: 20, color: Color(0xFFE8ECF1)),
+                      const Divider(height: 20, color: orcaBorder),
                       _buildModeConfig(type, mode),
                     ],
                     const SizedBox(height: 12),
@@ -1995,25 +1902,23 @@ class _RuleFormPageState extends State<RuleFormPage> {
       padding: const EdgeInsets.only(bottom: 10),
       child: Container(
         decoration: BoxDecoration(
-          color: !usable
-              ? const Color(0xFFFAFAFA)
-              : (on ? const Color(0xFFF3FAF9) : Colors.white),
-          borderRadius: BorderRadius.circular(14),
+          color: on ? orcaBackground : orcaSidebar,
+          borderRadius: BorderRadius.circular(orcaRadius),
           border: Border.all(
               color: on
-                  ? primary
-                  : (usable ? const Color(0xFFE3E8F0) : const Color(0xFFEDEFF2)),
+                  ? orcaForeground
+                  : (usable ? orcaBorder : const Color(0xFFEDEDED)),
               width: on ? 1.4 : 1),
         ),
         child: Column(children: <Widget>[
           InkWell(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(orcaRadius),
             onTap: () => _openModeConfigSheet(type),
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(children: <Widget>[
                 Icon(type.icon,
-                    size: 20, color: usable ? (on ? primary : muted) : muted),
+                    size: 18, color: usable ? (on ? ink : muted) : muted),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -2024,17 +1929,15 @@ class _RuleFormPageState extends State<RuleFormPage> {
                               style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w600,
-                                  color: usable
-                                      ? (on ? primary : ink)
-                                      : muted)),
+                                  color: usable ? ink : muted)),
                           if (!usable) ...<Widget>[
                             const SizedBox(width: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 1),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFEDEFF2),
-                                borderRadius: BorderRadius.circular(6),
+                                color: orcaSecondary,
+                                borderRadius: BorderRadius.circular(4),
                               ),
                               child: const Text('开发中',
                                   style: TextStyle(
@@ -2052,8 +1955,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
                     on
                         ? Icons.check_circle_rounded
                         : Icons.radio_button_unchecked,
-                    size: 22,
-                    color: on ? primary : muted),
+                    size: 20,
+                    color: on ? ink : muted),
               ]),
             ),
           ),
@@ -2061,7 +1964,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
               child: Row(children: <Widget>[
-                const Icon(Icons.tune_rounded, size: 14, color: muted),
+                const Icon(Icons.tune_rounded, size: 13, color: muted),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(_modeSummary(mode),
@@ -2084,20 +1987,32 @@ class _RuleFormPageState extends State<RuleFormPage> {
       TriggerType.danmaku => _buildDanmakuConfig(mode),
       _ => _buildBasicModeConfig(type, mode),
     };
+    final Widget closeSection =
+        type.supportsCloseMethod ? _buildCloseConfig(type, mode) : const SizedBox.shrink();
     // 「立即测试」放在模式配置里，方便就地验证（绕过延迟与免打扰）
     if (type.available) {
       return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             body,
+            if (type.supportsCloseMethod) ...<Widget>[
+              const Divider(height: 26, color: orcaBorder),
+              closeSection,
+            ],
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: () => _testAd(type.name, mode.config),
+                onPressed: () => _testAd(type.name, <String, Object?>{
+                  ...mode.config,
+                  if (type.supportsCloseMethod) ...<String, Object?>{
+                    'closeMethod': mode.closeMethod.name,
+                    'closeSeconds': mode.closeSeconds,
+                  },
+                }),
                 icon: const Icon(Icons.play_circle_outline_rounded, size: 16),
                 label: const Text('立即测试'),
                 style: TextButton.styleFrom(
-                  foregroundColor: primary,
+                  foregroundColor: ink,
                   visualDensity: VisualDensity.compact,
                   textStyle: const TextStyle(fontSize: 13),
                 ),
@@ -2123,16 +2038,15 @@ class _RuleFormPageState extends State<RuleFormPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         _buildNotificationConfig(TriggerType.danmaku, mode),
-        const Divider(height: 26, color: Color(0xFFE8ECF1)),
+        const Divider(height: 26, color: orcaBorder),
         label('一次显示条数 $count 条'),
         Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
           for (final int option in <int>[1, 2, 3, 5, 6])
-            ChoiceChip(
-              label: Text('$option 条'),
+            orcaChip(
+              '$option 条',
               selected: count == option,
-              onSelected: (_) => _updateMode(
+              onSelected: () => _updateMode(
                   TriggerType.danmaku, <String, Object?>{'count': option}),
-              visualDensity: VisualDensity.compact,
             ),
         ]),
         label('不透明度 $opacity%'),
@@ -2159,12 +2073,11 @@ class _RuleFormPageState extends State<RuleFormPage> {
         Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
           for (final MapEntry<String, String> entry
               in <String, String>{'1': '慢', '2': '中', '3': '快'}.entries)
-            ChoiceChip(
-              label: Text(entry.value),
+            orcaChip(
+              entry.value,
               selected: speed == int.tryParse(entry.key),
-              onSelected: (_) => _updateMode(TriggerType.danmaku,
+              onSelected: () => _updateMode(TriggerType.danmaku,
                   <String, Object?>{'speed': int.tryParse(entry.key)}),
-              visualDensity: VisualDensity.compact,
             ),
         ]),
         label('显示位置'),
@@ -2172,12 +2085,11 @@ class _RuleFormPageState extends State<RuleFormPage> {
           for (final MapEntry<String, String> entry
               in <String, String>{'full': '全屏', 'top': '顶部', 'bottom': '底部'}
                   .entries)
-            ChoiceChip(
-              label: Text(entry.value),
+            orcaChip(
+              entry.value,
               selected: position == entry.key,
-              onSelected: (_) => _updateMode(TriggerType.danmaku,
+              onSelected: () => _updateMode(TriggerType.danmaku,
                   <String, Object?>{'position': entry.key}),
-              visualDensity: VisualDensity.compact,
             ),
         ]),
       ],
@@ -2195,15 +2107,12 @@ class _RuleFormPageState extends State<RuleFormPage> {
               const SizedBox(width: 8),
               SizedBox(
                 width: 72,
-                child: TextFormField(
+                child: OrcaInput(
                   initialValue: '${mode.minutes}',
                   keyboardType: TextInputType.number,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 14),
-                  decoration: const InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(
-                          vertical: 8, horizontal: 8)),
+                  contentPadding:
+                      const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
                   onChanged: (String value) {
                     final int? parsed = int.tryParse(value.trim());
                     if (parsed != null && parsed > 0) {
@@ -2223,33 +2132,16 @@ class _RuleFormPageState extends State<RuleFormPage> {
           const SizedBox(height: 6),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
             for (final int seconds in _cooldownOptions(type))
-              ChoiceChip(
-                label: Text(_cooldownLabel(seconds, type)),
+              orcaChip(
+                _cooldownLabel(seconds, type),
                 selected: mode.cooldownSeconds == seconds,
-                onSelected: (_) => _updateMode(
+                onSelected: () => _updateMode(
                     type, <String, Object?>{'cooldownSeconds': seconds}),
-                visualDensity: VisualDensity.compact,
               ),
           ]),
           if (type == TriggerType.afterMinutes) ...<Widget>[
             const SizedBox(height: 10),
             _usageStylePicker(type, mode),
-          ],
-          if (type == TriggerType.onOpen) ...<Widget>[
-            const SizedBox(height: 10),
-            const Text('跳过倒计时',
-                style: TextStyle(fontSize: 12, color: muted)),
-            const SizedBox(height: 6),
-            Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
-              for (final int seconds in <int>[0, 3, 5, 10])
-                ChoiceChip(
-                  label: Text(seconds == 0 ? '可立即跳过' : '$seconds 秒'),
-                  selected: mode.intOf('skipSeconds', 5) == seconds,
-                  onSelected: (_) => _updateMode(
-                      type, <String, Object?>{'skipSeconds': seconds}),
-                  visualDensity: VisualDensity.compact,
-                ),
-            ]),
           ],
           if (type == TriggerType.afterMinutes)
             SwitchListTile(
@@ -2265,7 +2157,29 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 style: TextStyle(fontSize: 12, color: muted),
               ),
             ),
+          if (type == TriggerType.onOpen || type == TriggerType.afterMinutes) ...[
+            const SizedBox(height: 4),
+            _buildRestoreAnswerSwitch(type, mode),
+          ],
         ]);
+  }
+
+  /// 「还原答案区」开关（仅开屏/插屏/全屏模式）：
+  /// 关闭时答案区默认模糊遮住、点击切换；开启后答案区按普通正文直接展示。
+  Widget _buildRestoreAnswerSwitch(TriggerType type, RuleMode mode) {
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      value: mode.restoreAnswerArea,
+      onChanged: (bool value) => _updateMode(
+          type, <String, Object?>{'restoreAnswerArea': value}),
+      title: const Text('还原答案区',
+          style: TextStyle(fontSize: 13, color: ink)),
+      subtitle: const Text(
+        '关闭时答案区默认模糊遮住、点击查看；开启后答案区按普通正文直接展示，不模糊、无遮罩、无切换',
+        style: TextStyle(fontSize: 12, color: muted),
+      ),
+    );
   }
 
   /// 使用时长统计方式选择：今日累计 / 本次连续。
@@ -2275,19 +2189,17 @@ class _RuleFormPageState extends State<RuleFormPage> {
       const Text('统计方式', style: TextStyle(fontSize: 12, color: muted)),
       const SizedBox(height: 6),
       Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
-        ChoiceChip(
-          label: const Text('今日累计'),
+        orcaChip(
+          '今日累计',
           selected: style != 'continuous',
-          onSelected: (_) => _updateMode(
+          onSelected: () => _updateMode(
               type, <String, Object?>{'usageStyle': 'cumulative'}),
-          visualDensity: VisualDensity.compact,
         ),
-        ChoiceChip(
-          label: const Text('本次连续'),
+        orcaChip(
+          '本次连续',
           selected: style == 'continuous',
-          onSelected: (_) => _updateMode(
+          onSelected: () => _updateMode(
               type, <String, Object?>{'usageStyle': 'continuous'}),
-          visualDensity: VisualDensity.compact,
         ),
       ]),
       const Padding(
@@ -2300,9 +2212,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
     ]);
   }
 
-  /// 看广告复活：用满 X 分钟后锁定，必须看满 Y 秒才能继续用。
+  /// 全屏广告：用满 X 分钟后锁定，再按该模式的关闭方式解锁。
   Widget _buildReviveConfig(RuleMode mode) {
-    final int lockSeconds = mode.intOf('lockSeconds', 15);
     return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -2312,15 +2223,12 @@ class _RuleFormPageState extends State<RuleFormPage> {
             const SizedBox(width: 8),
             SizedBox(
               width: 72,
-              child: TextFormField(
+              child: OrcaInput(
                 initialValue: '${mode.minutes}',
                 keyboardType: TextInputType.number,
                 textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 14),
-                decoration: const InputDecoration(
-                    isDense: true,
-                    contentPadding:
-                        EdgeInsets.symmetric(vertical: 8, horizontal: 8)),
+                contentPadding:
+                    const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
                 onChanged: (String value) {
                   final int? parsed = int.tryParse(value.trim());
                   if (parsed != null && parsed > 0) {
@@ -2331,31 +2239,65 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ),
             ),
             const SizedBox(width: 8),
-            const Text('分钟后锁定', style: TextStyle(fontSize: 13, color: ink)),
+            const Text('分钟后弹出全屏广告', style: TextStyle(fontSize: 13, color: ink)),
           ]),
-          const Padding(
-            padding: EdgeInsets.only(top: 10, bottom: 6),
-            child: Text('必须看知识点满多久才能关闭',
-                style: TextStyle(fontSize: 12, color: muted)),
-          ),
-          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
-            for (final int seconds in <int>[10, 15, 30, 60])
-              ChoiceChip(
-                label: Text('$seconds 秒'),
-                selected: lockSeconds == seconds,
-                onSelected: (_) => _updateMode(TriggerType.revive,
-                    <String, Object?>{'lockSeconds': seconds}),
-                visualDensity: VisualDensity.compact,
-              ),
-          ]),
-          const Padding(
-            padding: EdgeInsets.only(top: 8),
-            child: Text('倒计时期间不能关闭（右上角留了一个小 ×）。',
-                style: TextStyle(fontSize: 12, color: muted)),
-          ),
           const SizedBox(height: 10),
           _usageStylePicker(TriggerType.revive, mode),
+          const SizedBox(height: 4),
+          _buildRestoreAnswerSwitch(TriggerType.revive, mode),
         ]);
+  }
+
+  /// 各模式自己的「关闭方式」：手动 / 倒计时后自动 / 倒计时后可手动。
+  Widget _buildCloseConfig(TriggerType type, RuleMode mode) {
+    final CloseMethod method = mode.closeMethod;
+    final int seconds = mode.closeSeconds;
+    final List<int> options = <int>[3, 5, 10, 15, 30, 60];
+    if (!options.contains(seconds)) options.add(seconds);
+    options.sort();
+    Widget label(String text) => Padding(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          child: Text(text, style: const TextStyle(fontSize: 12, color: muted)),
+        );
+    final String hint = switch (method) {
+      CloseMethod.manual => '展示后关闭按钮立即可用，点按钮关闭。',
+      CloseMethod.automatic => '展示后倒计时 $seconds 秒，倒计时结束自动关闭。',
+      CloseMethod.countdownManual => '展示后倒计时 $seconds 秒，期间关闭按钮不可用，结束后可手动关闭。',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        label('关闭方式'),
+        Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+          for (final CloseMethod option in CloseMethod.values)
+            orcaChip(
+              option.label,
+              selected: method == option,
+              onSelected: () => _updateMode(type, <String, Object?>{
+                'closeMethod': option.name,
+                'closeSeconds': seconds,
+              }),
+            ),
+        ]),
+        if (method != CloseMethod.manual) ...<Widget>[
+          label('倒计时 $seconds 秒'),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            for (final int option in options)
+              orcaChip(
+                '$option 秒',
+                selected: seconds == option,
+                onSelected: () => _updateMode(
+                    type, <String, Object?>{'closeSeconds': option}),
+              ),
+          ]),
+        ],
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(hint,
+              style: const TextStyle(fontSize: 12, height: 1.45, color: muted)),
+        ),
+      ],
+    );
   }
 
   /// 通知栏广告 / 悬浮广告的推送规则（大厂式：进入后随机延迟 → 抖动间隔 → 每日上限）。
@@ -2381,36 +2323,33 @@ class _RuleFormPageState extends State<RuleFormPage> {
               <int>[60, 300],
               <int>[180, 600],
             ])
-              ChoiceChip(
-                label: Text('${range[0] ~/ 60}-${range[1] ~/ 60} 分钟'),
+              orcaChip(
+                '${range[0] ~/ 60}-${range[1] ~/ 60} 分钟',
                 selected: delayMin == range[0] && delayMax == range[1],
-                onSelected: (_) => _updateMode(type, <String, Object?>{
+                onSelected: () => _updateMode(type, <String, Object?>{
                   'delayMinSeconds': range[0],
                   'delayMaxSeconds': range[1],
                 }),
-                visualDensity: VisualDensity.compact,
               ),
           ]),
           label('之后每隔（会随机抖动 ±30%）'),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
             for (final int minutes in <int>[10, 20, 30, 60])
-              ChoiceChip(
-                label: Text('$minutes 分钟'),
+              orcaChip(
+                '$minutes 分钟',
                 selected: interval == minutes,
-                onSelected: (_) => _updateMode(
+                onSelected: () => _updateMode(
                     type, <String, Object?>{'intervalMinutes': minutes}),
-                visualDensity: VisualDensity.compact,
               ),
           ]),
           label('每天最多'),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
             for (final int limit in <int>[4, 8, 12, 20, 0])
-              ChoiceChip(
-                label: Text(limit == 0 ? '不限' : '$limit 条'),
+              orcaChip(
+                limit == 0 ? '不限' : '$limit 条',
                 selected: dailyLimit == limit,
-                onSelected: (_) => _updateMode(
+                onSelected: () => _updateMode(
                     type, <String, Object?>{'dailyLimit': limit}),
-                visualDensity: VisualDensity.compact,
               ),
           ]),
           // 通知/悬浮现在固定展示真实资料内容，不再需要「直接显示资料」开关
@@ -2505,7 +2444,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
     final List<InstalledApplication>? selected =
         await showModalBottomSheet<List<InstalledApplication>>(
       context: context,
-      backgroundColor: canvas,
+      backgroundColor: orcaBackground,
       isScrollControlled: true,
       builder: (BuildContext context) => AppPickerSheet(
         apps: apps,
@@ -2533,7 +2472,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
     ];
     final List<String>? selected = await showModalBottomSheet<List<String>>(
       context: context,
-      backgroundColor: canvas,
+      backgroundColor: orcaBackground,
       isScrollControlled: true,
       builder: (BuildContext context) =>
           _MultiSelectSheet(title: '选择卡片集（可多选）', options: ordered, initialSelected: selectedCollections),
@@ -2555,30 +2494,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
     final StudyCard? selected = await showModalBottomSheet<StudyCard>(
       context: context,
       isScrollControlled: true,
-      builder: (BuildContext context) => SafeArea(
-        child: SizedBox(
-          height: MediaQuery.sizeOf(context).height * 0.65,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: <Widget>[
-              const Padding(
-                  padding: EdgeInsets.only(bottom: 8),
-                  child: Text('选择一张固定卡片',
-                      style: TextStyle(
-                          fontSize: 17, fontWeight: FontWeight.w600))),
-              for (final StudyCard card in widget.store.cards)
-                ListTile(
-                  title: Text(card.front,
-                      maxLines: 2, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(card.typeLabel),
-                  trailing: card.id == fixedCardId
-                      ? const Icon(Icons.check_circle_rounded, color: primary)
-                      : null,
-                  onTap: () => Navigator.pop(context, card),
-                ),
-            ],
-          ),
-        ),
+      builder: (BuildContext context) => _FixedCardPickerSheet(
+        cards: widget.store.cards,
+        selectedId: fixedCardId,
       ),
     );
     if (selected != null) {
@@ -2622,8 +2540,6 @@ class _RuleFormPageState extends State<RuleFormPage> {
       appNames: appDisplayNames,
       modes: modes,
       source: source,
-      closeType: closeType,
-      seconds: seconds,
       collectionName: source == ContentSource.collection &&
               selectedCollections.isNotEmpty
           ? selectedCollections.first
@@ -2641,8 +2557,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.original == null ? '新建规则' : '编辑规则',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        title: Text(widget.original == null ? '新建规则' : '编辑规则'),
         leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context)),
@@ -2651,7 +2566,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 110),
         children: <Widget>[
           FormSection(
             title: '目标 App',
@@ -2660,12 +2575,12 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 children: <Widget>[
                   InkWell(
                       onTap: _chooseApp,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(orcaRadius),
                       child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          padding: const EdgeInsets.symmetric(vertical: 6),
                           child: Row(children: <Widget>[
-                            InstalledApplicationIcon(
-                              packageName: appPackageName,
+                            InstalledApplicationIcons(
+                              packageNames: appPackageNames,
                               fallbackIcon:
                                   StudyRule.iconForPackage(appPackageName),
                             ),
@@ -2675,12 +2590,14 @@ class _RuleFormPageState extends State<RuleFormPage> {
                                     appPackageNames.length > 1
                                         ? '$appName 等 ${appPackageNames.length} 个应用'
                                         : appName,
-                                    style: const TextStyle(fontSize: 15))),
+                                    style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500))),
                             const Text('选择',
-                                style: TextStyle(color: primary, fontSize: 13)),
-                            const SizedBox(width: 6),
+                                style: TextStyle(color: muted, fontSize: 12)),
+                            const SizedBox(width: 2),
                             const Icon(Icons.chevron_right_rounded,
-                                color: muted)
+                                size: 18, color: muted)
                           ]))),
                   if (loadingApps)
                     const Padding(
@@ -2691,7 +2608,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
                         padding: const EdgeInsets.only(top: 8),
                         child: Text('无法读取已安装应用：$appLoadError',
                             style: const TextStyle(
-                                color: Color(0xFF9A5743), fontSize: 12))),
+                                color: orcaDestructive, fontSize: 12))),
                 ]),
           ),
           FormSection(
@@ -2732,53 +2649,22 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ),
             ]),
           ),
-          FormSection(
-            title: '关闭方式',
-            child: Row(children: <Widget>[
-              Expanded(
-                  child: ChoiceTile(
-                      title: '手动关闭',
-                      subtitle: '需点击关闭按钮',
-                      selected: closeType == CloseType.manual,
-                      onTap: () =>
-                          setState(() => closeType = CloseType.manual))),
-              const SizedBox(width: 10),
-              Expanded(
-                  child: ChoiceTile(
-                      title: '自动关闭',
-                      subtitle: '$seconds 秒后消失',
-                      selected: closeType == CloseType.automatic,
-                      onTap: () async {
-                        final int? value =
-                            await showNumberPicker(context, '自动关闭秒数', seconds);
-                        if (value != null) {
-                          setState(() {
-                            closeType = CloseType.automatic;
-                            seconds = value;
-                          });
-                        }
-                      })),
-            ]),
-          ),
-          TextButton.icon(
-              onPressed: () => showReminderPreview(context, widget.store,
-                  card: _cardById(fixedCardId) ??
-                      (widget.store.cards.isEmpty
-                          ? null
-                          : widget.store.cards.first)),
-              icon: const Icon(Icons.visibility_outlined, size: 18),
-              label: const Text('预览提醒效果'),
-              style: TextButton.styleFrom(foregroundColor: primary)),
         ],
       ),
-      bottomSheet: SafeArea(
-          child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              child: SizedBox(
-                  width: double.infinity,
-                  height: 50,
-                  child: FilledButton(
-                      onPressed: _save, child: const Text('保存规则'))))),
+      bottomSheet: Container(
+        decoration: const BoxDecoration(
+          color: orcaBackground,
+          border: Border(top: BorderSide(color: orcaBorder)),
+        ),
+        child: SafeArea(
+            child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: FilledButton(
+                        onPressed: _save, child: const Text('保存规则'))))),
+      ),
     );
   }
 }
@@ -2828,35 +2714,27 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
         height: MediaQuery.sizeOf(context).height * 0.82,
         child: Column(children: <Widget>[
           const Padding(
-            padding: EdgeInsets.fromLTRB(18, 18, 18, 12),
+            padding: EdgeInsets.fromLTRB(16, 16, 16, 12),
             child: Text('选择要提醒的 App',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: TextField(
+            child: OrcaInput(
               controller: searchController,
               onChanged: (String value) => setState(() => query = value),
-              decoration: InputDecoration(
-                hintText: '搜索应用名称或包名',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: query.isEmpty
-                    ? null
-                    : IconButton(
-                        onPressed: () {
-                          searchController.clear();
-                          setState(() => query = '');
-                        },
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                filled: true,
-                fillColor: const Color(0xFFF5F5F5),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
-              ),
+              hintText: '搜索应用名称或包名',
+              prefixIcon: const Icon(Icons.search_rounded, size: 19),
+              suffixIcon: query.isEmpty
+                  ? null
+                  : IconButton(
+                      onPressed: () {
+                        searchController.clear();
+                        setState(() => query = '');
+                      },
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+              contentPadding: const EdgeInsets.symmetric(vertical: 8),
             ),
           ),
           const SizedBox(height: 8),
@@ -2880,10 +2758,11 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
                           fallbackIcon:
                               StudyRule.iconForPackage(app.packageName),
                         ),
-                        title: Text(app.label),
+                        title: Text(app.label,
+                            style: const TextStyle(fontSize: 14)),
                         trailing: isSelected
                             ? const Icon(Icons.check_circle_rounded,
-                                color: primary)
+                                color: ink, size: 20)
                             : null,
                         onTap: () {
                           if (widget.multiSelect) {
@@ -2928,9 +2807,100 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
   }
 }
 
+/// 「选择一张固定卡片」底部弹层：带搜索框，按正文 / 标签实时过滤可选卡片。
+class _FixedCardPickerSheet extends StatefulWidget {
+  const _FixedCardPickerSheet({required this.cards, this.selectedId});
+
+  final List<StudyCard> cards;
+  final int? selectedId;
+
+  @override
+  State<_FixedCardPickerSheet> createState() => _FixedCardPickerSheetState();
+}
+
+class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
+  final TextEditingController queryController = TextEditingController();
+
+  @override
+  void dispose() {
+    queryController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String query = queryController.text.trim().toLowerCase();
+    final List<StudyCard> visible = query.isEmpty
+        ? widget.cards
+        : widget.cards
+            .where((StudyCard card) =>
+                card.front.toLowerCase().contains(query) ||
+                card.tag.toLowerCase().contains(query))
+            .toList(growable: false);
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.65,
+        child: Column(
+          children: <Widget>[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('选择一张固定卡片',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: OrcaInput(
+                controller: queryController,
+                onChanged: (_) => setState(() {}),
+                hintText: '搜索资料内容或标签',
+                prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                suffixIcon: query.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          queryController.clear();
+                          setState(() {});
+                        },
+                      ),
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                children: <Widget>[
+                  if (visible.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text('没有匹配的资料',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 13, color: muted)),
+                    ),
+                  for (final StudyCard card in visible)
+                    ListTile(
+                      title: Text(card.front,
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                      subtitle: Text(card.tag.isEmpty ? '未分类' : card.tag),
+                      trailing: card.id == widget.selectedId
+                          ? const Icon(Icons.check_circle_rounded, color: ink)
+                          : null,
+                      onTap: () => Navigator.pop(context, card),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// 通用多选底部弹层：返回选中的选项列表。
-class _MultiSelectSheet extends StatefulWidget {
-  const _MultiSelectSheet({
+class _MultiSelectSheet extends StatefulWidget {  const _MultiSelectSheet({
     required this.title,
     required this.options,
     required this.initialSelected,
@@ -2970,18 +2940,15 @@ class _MultiSelectSheetState extends State<_MultiSelectSheet> {
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
             child: Text(widget.title,
                 style: const TextStyle(
-                    fontSize: 17, fontWeight: FontWeight.w600)),
+                    fontSize: 16, fontWeight: FontWeight.w600)),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
-            child: TextField(
+            child: OrcaInput(
               controller: queryController,
               onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                isDense: true,
-                hintText: '搜索卡片集',
-                prefixIcon: Icon(Icons.search_rounded, size: 20),
-              ),
+              hintText: '搜索卡片集',
+              prefixIcon: const Icon(Icons.search_rounded, size: 19),
             ),
           ),
           Expanded(
@@ -2997,12 +2964,13 @@ class _MultiSelectSheetState extends State<_MultiSelectSheet> {
                   ),
                 for (final String option in visible)
                   ListTile(
-                    title: Text(option),
+                    title: Text(option,
+                        style: const TextStyle(fontSize: 14)),
                     trailing: selected.contains(option)
                         ? const Icon(Icons.check_circle_rounded,
-                            color: primary)
+                            color: ink, size: 20)
                         : const Icon(Icons.radio_button_unchecked,
-                            color: muted),
+                            color: muted, size: 20),
                     onTap: () => setState(() {
                       if (selected.contains(option)) {
                         selected.remove(option);
@@ -3045,45 +3013,56 @@ class CardFormPage extends StatefulWidget {
   State<CardFormPage> createState() => _CardFormPageState();
 }
 
+/// 资料编辑页：小米笔记风格的标题行 + 连续单栏正文 + 底部工具栏。
+/// 正文始终是 Markdown 源文，答案区用 `::: answer ... :::` 围栏插入。
 class _CardFormPageState extends State<CardFormPage> {
-  final GlobalKey<FormState> formKey = GlobalKey<FormState>();
-  late StudyCardType type;
-  late TextEditingController frontController;
-  late TextEditingController backController;
-  late TextEditingController tagController;
+  late final TextEditingController contentController;
+  late final FocusNode contentFocusNode;
+  String tag = '';
+  bool previewing = false;
 
   @override
   void initState() {
     super.initState();
-    type = widget.original?.type ?? StudyCardType.flip;
-    frontController = TextEditingController(text: widget.original?.front ?? '');
-    backController = TextEditingController(text: widget.original?.back ?? '');
-    tagController = TextEditingController(text: widget.original?.tag ?? '');
+    contentController =
+        TextEditingController(text: widget.original?.front ?? '');
+    contentFocusNode = FocusNode();
+    tag = widget.original?.tag ?? '';
   }
 
   @override
   void dispose() {
-    frontController.dispose();
-    backController.dispose();
-    tagController.dispose();
+    contentController.dispose();
+    contentFocusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
-    if (frontController.text.trim().isEmpty) {
-      showInfo(context, '内容不能为空', '请先填写卡片正面内容。');
-      return;
+  String get _dateLabel {
+    final DateTime now = DateTime.now();
+    return '${now.month} 月 ${now.day} 日';
+  }
+
+  String _deriveTitle(String text) {
+    for (final String line in text.split('\n')) {
+      String value = line.trim();
+      if (value.isEmpty) continue;
+      value = value.replaceFirst(RegExp(r'^#{1,6}\s+'), '');
+      value = value.replaceFirst(RegExp(r'^[>\-*+]+\s*'), '');
+      if (value.isNotEmpty) return value;
     }
-    if (type == StudyCardType.flip && backController.text.trim().isEmpty) {
-      showInfo(context, '答案不能为空', '回忆卡需要填写背面答案。');
+    return widget.original == null ? '新建资料' : '未命名资料';
+  }
+
+  Future<void> _save() async {
+    final String content = contentController.text.trim();
+    if (content.isEmpty) {
+      showInfo(context, '内容不能为空', '先写点正文，或用底部工具栏插入内容。');
       return;
     }
     final StudyCard updated = StudyCard(
       id: widget.original?.id ?? widget.store.nextId(),
-      type: type,
-      front: frontController.text.trim(),
-      back: type == StudyCardType.flip ? backController.text.trim() : '',
-      tag: tagController.text.trim(),
+      front: content,
+      tag: tag.trim(),
       hits: widget.original?.hits ?? 0,
     );
     await widget.store.saveCard(widget.original, updated);
@@ -3091,12 +3070,395 @@ class _CardFormPageState extends State<CardFormPage> {
     Navigator.pop(context);
   }
 
+  Future<void> _editTag() async {
+    String nextTag = tag;
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('标签'),
+        content: OrcaInput(
+          initialValue: tag,
+          autofocus: true,
+          hintText: '例如：英语词汇',
+          textInputAction: TextInputAction.done,
+          onChanged: (String value) => nextTag = value,
+          onSubmitted: (String value) =>
+              Navigator.pop(dialogContext, value.trim()),
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('取消')),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, nextTag.trim()),
+              child: const Text('确定')),
+        ],
+      ),
+    );
+    if (result != null) setState(() => tag = result);
+  }
+
+  // ------------------------- 正文插入 -------------------------
+
+  void _replaceSelection(
+      String insertion, int selectionStart, int selectionEnd) {
+    final String value = contentController.text;
+    final TextSelection selection = contentController.selection;
+    final int start = selection.start < 0 ? value.length : selection.start;
+    final int end = selection.end < 0 ? value.length : selection.end;
+    final String updated = value.replaceRange(start, end, insertion);
+    contentController.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection(
+        baseOffset: (start + selectionStart).clamp(0, updated.length),
+        extentOffset: (start + selectionEnd).clamp(0, updated.length),
+      ),
+    );
+    if (previewing) setState(() => previewing = false);
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (mounted && !previewing) contentFocusNode.requestFocus();
+    });
+  }
+
+  void _wrap(String before, String after, String placeholder) {
+    final String value = contentController.text;
+    final TextSelection selection = contentController.selection;
+    final int start = selection.start < 0 ? value.length : selection.start;
+    final int end = selection.end < 0 ? value.length : selection.end;
+    final String selected = value.substring(start, end).isEmpty
+        ? placeholder
+        : value.substring(start, end);
+    final String insertion = '$before$selected$after';
+    _replaceSelection(
+      insertion,
+      before.length,
+      before.length + selected.length,
+    );
+  }
+
+  void _insertLinePrefix(String prefix) {
+    final String value = contentController.text;
+    final TextSelection selection = contentController.selection;
+    final int start = selection.start < 0 ? value.length : selection.start;
+    final int lineStart = value.lastIndexOf('\n', start > 0 ? start - 1 : 0);
+    final int insertAt = lineStart < 0 ? 0 : lineStart + 1;
+    final String updated = value.replaceRange(insertAt, insertAt, prefix);
+    contentController.value = TextEditingValue(
+      text: updated,
+      selection:
+          TextSelection.collapsed(offset: insertAt + prefix.length),
+    );
+    if (previewing) setState(() => previewing = false);
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      if (mounted && !previewing) contentFocusNode.requestFocus();
+    });
+  }
+
+  /// 在光标处插入一个独立块，自动补齐前后换行，并把光标/选区放进块内。
+  void _insertBlock(String body, {int? caretStart, int? caretEnd}) {
+    final String value = contentController.text;
+    final TextSelection selection = contentController.selection;
+    final int start = selection.start < 0 ? value.length : selection.start;
+    final int end = selection.end < 0 ? value.length : selection.end;
+    final String prefix =
+        start > 0 && value[start - 1] != '\n' ? '\n' : '';
+    final String suffix = end < value.length && value[end] != '\n' ? '\n' : '';
+    final String insertion = '$prefix$body$suffix';
+    final int cs = prefix.length + (caretStart ?? body.length);
+    final int ce = prefix.length + (caretEnd ?? caretStart ?? body.length);
+    _replaceSelection(insertion, cs, ce);
+  }
+
+  void _insertTask() {
+    _insertBlock('- [ ] 待办事项', caretStart: 6, caretEnd: 10);
+  }
+
+  void _insertDivider() {
+    _insertBlock('---');
+  }
+
+  void _insertAnswerBlock() {
+    _insertBlock(
+      '$answerFenceOpen\n\n$answerFenceClose',
+      caretStart: answerFenceOpen.length + 1,
+      caretEnd: answerFenceOpen.length + 1,
+    );
+  }
+
+  Future<void> _openFormatSheet() async {
+    final Map<String, String> formats = <String, String>{
+      'h1': '标题 1',
+      'h2': '标题 2',
+      'h3': '标题 3',
+      'bold': '粗体',
+      'italic': '斜体',
+      'ul': '无序列表',
+      'ol': '有序列表',
+      'quote': '引用',
+      'code': '行内代码',
+      'link': '链接',
+    };
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: orcaBackground,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final MapEntry<String, String> entry in formats.entries)
+                orcaChip(
+                  entry.value,
+                  selected: false,
+                  onSelected: () => Navigator.pop(sheetContext, entry.key),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    switch (action) {
+      case 'h1':
+        _insertLinePrefix('# ');
+        break;
+      case 'h2':
+        _insertLinePrefix('## ');
+        break;
+      case 'h3':
+        _insertLinePrefix('### ');
+        break;
+      case 'bold':
+        _wrap('**', '**', '加粗文字');
+        break;
+      case 'italic':
+        _wrap('*', '*', '斜体文字');
+        break;
+      case 'ul':
+        _insertLinePrefix('- ');
+        break;
+      case 'ol':
+        _insertLinePrefix('1. ');
+        break;
+      case 'quote':
+        _insertLinePrefix('> ');
+        break;
+      case 'code':
+        _wrap('`', '`', '代码');
+        break;
+      case 'link':
+        _wrap('[', '](https://)', '链接文字');
+        break;
+    }
+  }
+
+  Future<void> _pickImage() async {
+    final String? choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: orcaBackground,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.link_rounded, color: ink),
+            title: const Text('网络图片链接'),
+            subtitle: const Text('插入 https:// 开头的图片地址'),
+            onTap: () => Navigator.pop(sheetContext, 'link'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined, color: ink),
+            title: const Text('从相册选择'),
+            subtitle: const Text('图片会复制到 App 内，离线也能看'),
+            onTap: () => Navigator.pop(sheetContext, 'album'),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'link') {
+      _wrap('![', '](https://)', '图片描述');
+      return;
+    }
+    if (choice != 'album') return;
+    final String? uri = await MediaStore.pickImage();
+    if (uri == null || !mounted) return;
+    _insertBlock('![]($uri)');
+  }
+
+  Future<void> _pickVideo() async {
+    final String? choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: orcaBackground,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.video_library_outlined, color: ink),
+            title: const Text('从相册选择视频'),
+            subtitle: const Text('最长 3 分钟，会复制到 App 内'),
+            onTap: () => Navigator.pop(sheetContext, 'album'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link_rounded, color: ink),
+            title: const Text('视频链接'),
+            subtitle: const Text('插入 https:// 开头的视频地址'),
+            onTap: () => Navigator.pop(sheetContext, 'link'),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'link') {
+      _wrap('@[video](', ')', 'https://');
+      return;
+    }
+    if (choice != 'album') return;
+    final String? uri = await MediaStore.pickVideo();
+    if (uri == null || !mounted) return;
+    _insertBlock('@[video]($uri)');
+  }
+
+  Future<void> _pickAudio() async {
+    final String? choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: orcaBackground,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+          ListTile(
+            leading: const Icon(Icons.audiotrack_rounded, color: ink),
+            title: const Text('从本地选择音频'),
+            subtitle: const Text('mp3 / m4a / wav 等，会复制到 App 内'),
+            onTap: () => Navigator.pop(sheetContext, 'local'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link_rounded, color: ink),
+            title: const Text('音频链接'),
+            subtitle: const Text('插入 https:// 开头的音频地址'),
+            onTap: () => Navigator.pop(sheetContext, 'link'),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'link') {
+      _wrap('@[audio](', ')', 'https://');
+      return;
+    }
+    if (choice != 'local') return;
+    final String? uri = await MediaStore.pickAudio();
+    if (uri == null || !mounted) return;
+    _insertBlock('@[audio]($uri)');
+  }
+
+  // ------------------------- UI -------------------------
+
+  Widget _buildEditor() {
+    return OrcaInput(
+      controller: contentController,
+      focusNode: contentFocusNode,
+      hintText: '开始写资料…\n支持 Markdown；点底部「隐藏答案」插入默认隐藏的答案',
+      minLines: 14,
+      maxLines: null,
+      keyboardType: TextInputType.multiline,
+      textInputAction: TextInputAction.newline,
+      contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+      radius: orcaRadiusLg,
+      style: const TextStyle(fontSize: 15, height: 1.6, color: ink),
+      hintStyle: const TextStyle(fontSize: 14, height: 1.6, color: orcaRing),
+    );
+  }
+
+  Widget _buildPreview() {
+    final String text = contentController.text;
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 320),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: orcaBackground,
+        borderRadius: BorderRadius.circular(orcaRadiusLg),
+        border: Border.all(color: orcaBorder),
+      ),
+      child: text.trim().isEmpty
+          ? const Text('还没有正文内容',
+              style: TextStyle(fontSize: 14, color: orcaRing))
+          : MarkdownView(text, fontSize: 15),
+    );
+  }
+
+  Widget _toolButton(IconData icon, String label, VoidCallback onTap,
+      {bool active = false}) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(orcaRadiusSm),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon,
+                size: 20,
+                color: active ? orcaForeground : orcaMutedForeground),
+            const SizedBox(height: 3),
+            Text(label,
+                style: TextStyle(
+                    fontSize: 10,
+                    fontWeight:
+                        active ? FontWeight.w600 : FontWeight.w500,
+                    color:
+                        active ? orcaForeground : orcaMutedForeground)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToolbar() {
+    return Container(
+      decoration: const BoxDecoration(
+        color: orcaBackground,
+        border: Border(top: BorderSide(color: orcaBorder)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _toolButton(Icons.image_outlined, '图片', _pickImage),
+              _toolButton(Icons.checklist_rounded, '清单', _insertTask),
+              _toolButton(
+                  Icons.text_fields_rounded, '格式', _openFormatSheet),
+              _toolButton(Icons.horizontal_rule_rounded, '分割线',
+                  _insertDivider),
+              _toolButton(Icons.visibility_off_outlined, '隐藏答案',
+                  _insertAnswerBlock),
+              _toolButton(Icons.videocam_outlined, '视频', _pickVideo),
+              _toolButton(Icons.audiotrack_rounded, '音频', _pickAudio),
+              _toolButton(
+                previewing
+                    ? Icons.edit_outlined
+                    : Icons.visibility_outlined,
+                previewing ? '编辑' : '预览',
+                () => setState(() => previewing = !previewing),
+                active: previewing,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: orcaBackground,
       appBar: AppBar(
-        title: Text(widget.original == null ? '新建卡片' : '编辑卡片',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+        title: Text(widget.original == null ? '新建资料' : '编辑资料',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
         leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context)),
@@ -3104,71 +3466,75 @@ class _CardFormPageState extends State<CardFormPage> {
           TextButton(onPressed: _save, child: const Text('保存'))
         ],
       ),
-      body: Form(
-        key: formKey,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-          children: <Widget>[
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: SegmentedButton<StudyCardType>(
-                  segments: const <ButtonSegment<StudyCardType>>[
-                    ButtonSegment<StudyCardType>(
-                        value: StudyCardType.flip, label: Text('回忆卡')),
-                    ButtonSegment<StudyCardType>(
-                        value: StudyCardType.knowledge, label: Text('知识点')),
-                    ButtonSegment<StudyCardType>(
-                        value: StudyCardType.task, label: Text('轻任务')),
-                  ],
-                  selected: <StudyCardType>{type},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (Set<StudyCardType> values) =>
-                      setState(() => type = values.first),
+      body: Column(
+        children: <Widget>[
+          // 顶部标题行：标题 + 日期 / 标签
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: contentController,
+                  builder: (BuildContext context, TextEditingValue value,
+                          Widget? child) =>
+                      Text(
+                    _deriveTitle(value.text),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 21,
+                        fontWeight: FontWeight.w600,
+                        color: ink,
+                        letterSpacing: -0.2),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 8),
+                Row(children: <Widget>[
+                  const Icon(Icons.calendar_today_outlined,
+                      size: 12, color: muted),
+                  const SizedBox(width: 4),
+                  Text(_dateLabel,
+                      style: const TextStyle(fontSize: 12, color: muted)),
+                  const SizedBox(width: 10),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: _editTag,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: orcaSecondary,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(Icons.label_outline_rounded,
+                              size: 12, color: muted),
+                          const SizedBox(width: 4),
+                          Text(tag.isEmpty ? '添加标签' : tag,
+                              style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: ink)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ]),
+              ],
             ),
-            const SizedBox(height: 16),
-            FormSection(
-              title: type == StudyCardType.flip
-                  ? '正面（问题/单词）'
-                  : type == StudyCardType.knowledge
-                      ? '知识点内容'
-                      : '任务短句',
-              child: MarkdownField(
-                controller: frontController,
-                required: true,
-                requiredMessage: '请填写卡片内容',
-                hintText: type == StudyCardType.flip
-                    ? '例如：abandon，或 **粗体** / - 列表 / ![](图片链接)'
-                    : type == StudyCardType.knowledge
-                        ? '支持 Markdown：标题、列表、代码块、图片'
-                        : '例如：起来活动一下',
-              ),
+          ),
+          const Divider(height: 1, color: orcaBorder),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+              child: previewing ? _buildPreview() : _buildEditor(),
             ),
-            if (type == StudyCardType.flip)
-              FormSection(
-                title: '背面（答案/释义）',
-                child: MarkdownField(
-                  controller: backController,
-                  required: true,
-                  requiredMessage: '请填写答案或释义',
-                  hintText: '例如：v. 放弃；抛弃（支持 Markdown）',
-                ),
-              ),
-            FormSection(
-              title: '标签（可选）',
-              child: TextFormField(
-                  controller: tagController,
-                  decoration: const InputDecoration(hintText: '例如：四级词汇')),
-            ),
-            const SizedBox(height: 4),
-            SizedBox(
-                height: 50,
-                child:
-                    FilledButton(onPressed: _save, child: const Text('保存卡片'))),
-          ],
-        ),
+          ),
+          _buildToolbar(),
+        ],
       ),
     );
   }
@@ -3186,9 +3552,9 @@ class BatchImportPage extends StatefulWidget {
 class _BatchImportPageState extends State<BatchImportPage> {
   final TextEditingController textController = TextEditingController();
   final TextEditingController tagController = TextEditingController();
-  StudyCardType type = StudyCardType.flip;
   List<StudyCard> previewCards = <StudyCard>[];
   String? parseError;
+  bool skipExisting = true;
 
   @override
   void dispose() {
@@ -3197,52 +3563,46 @@ class _BatchImportPageState extends State<BatchImportPage> {
     super.dispose();
   }
 
+  /// 去掉与资料库已有卡片重复的条目（按去掉答案区后的正文比较，忽略大小写）。
+  List<StudyCard> get _pendingCards {
+    if (!skipExisting) return previewCards;
+    final Set<String> existing = widget.store.cards
+        .map((StudyCard card) => cardDedupeKey(card.front))
+        .toSet();
+    return previewCards
+        .where((StudyCard card) =>
+            !existing.contains(cardDedupeKey(card.front)))
+        .toList(growable: false);
+  }
+
   void _parseInput(String value) {
-    final List<String> entries = switch (type) {
-      StudyCardType.flip => value
-          .split(RegExp(r'\r?\n'))
-          .where((String line) => line.trim().isNotEmpty)
-          .toList(growable: false),
-      StudyCardType.knowledge => value.trim().isEmpty
-          ? <String>[]
-          : value.trim().split(RegExp(r'\r?\n[ \t]*\r?\n')),
-      StudyCardType.task => value
-          .split(RegExp(r'\r?\n'))
-          .where((String line) => line.trim().isNotEmpty)
-          .toList(growable: false),
-    };
+    final List<String> entries = value
+        .split(RegExp(r'\r?\n'))
+        .where((String line) => line.trim().isNotEmpty)
+        .toList(growable: false);
     final List<StudyCard> parsed = <StudyCard>[];
     for (int index = 0; index < entries.length; index++) {
       final String entry = entries[index].trim();
-      if (type == StudyCardType.flip) {
-        int separator = entry.indexOf('|');
-        if (separator < 0) separator = entry.indexOf('\t');
-        if (separator < 0) {
-          setState(() {
-            previewCards = <StudyCard>[];
-            parseError = '第 ${index + 1} 行缺少“|”或 Tab 分隔符';
-          });
-          return;
-        }
-        final String front = entry.substring(0, separator).trim();
-        final String back = entry.substring(separator + 1).trim();
-        if (front.isEmpty || back.isEmpty) {
-          setState(() {
-            previewCards = <StudyCard>[];
-            parseError = '第 ${index + 1} 行的正面和背面都不能为空';
-          });
-          return;
-        }
-        parsed.add(StudyCard(
-            id: -1,
-            type: type,
-            front: front,
-            back: back,
-            tag: tagController.text.trim()));
-      } else {
-        parsed.add(StudyCard(
-            id: -1, type: type, front: entry, tag: tagController.text.trim()));
+      int separator = entry.indexOf('|');
+      if (separator < 0) separator = entry.indexOf('\t');
+      String front = entry;
+      String answer = '';
+      if (separator >= 0) {
+        front = entry.substring(0, separator).trim();
+        answer = entry.substring(separator + 1).trim();
       }
+      if (front.isEmpty) {
+        setState(() {
+          previewCards = <StudyCard>[];
+          parseError = '第 ${index + 1} 行正文不能为空';
+        });
+        return;
+      }
+      parsed.add(StudyCard(
+        id: -1,
+        front: composeAnswerContent(front, answer: answer),
+        tag: tagController.text.trim(),
+      ));
     }
     setState(() {
       previewCards = parsed;
@@ -3251,16 +3611,21 @@ class _BatchImportPageState extends State<BatchImportPage> {
   }
 
   Future<void> _importCards() async {
-    if (previewCards.isEmpty || parseError != null) {
-      showInfo(context, '没有可导入的卡片', parseError ?? '先粘贴符合格式的卡片内容。');
+    final List<StudyCard> pending = _pendingCards;
+    if (pending.isEmpty || parseError != null) {
+      showInfo(
+          context,
+          '没有可导入的卡片',
+          parseError ??
+              (previewCards.isEmpty
+                  ? '先粘贴符合格式的卡片内容。'
+                  : '这些卡片都已存在于资料库中。'));
       return;
     }
-    final List<StudyCard> cards = previewCards
+    final List<StudyCard> cards = pending
         .map<StudyCard>((StudyCard card) => StudyCard(
               id: widget.store.nextId(),
-              type: card.type,
               front: card.front,
-              back: card.back,
               tag: card.tag,
             ))
         .toList(growable: false);
@@ -3269,14 +3634,16 @@ class _BatchImportPageState extends State<BatchImportPage> {
     Navigator.pop(context);
   }
 
-  String get formatHint => switch (type) {
-        StudyCardType.flip => '每行一张回忆卡，使用「|」分隔正面和背面，也可以用 Tab 分隔。',
-        StudyCardType.knowledge => '每段内容作为一张知识点卡，段落之间空一行。',
-        StudyCardType.task => '每行一句轻任务。',
-      };
+  static const String formatHint =
+      '每行一张资料，整行就是正文；正文和答案用「|」或 Tab 分隔（答案会自动包进默认隐藏的区块）。';
 
   @override
   Widget build(BuildContext context) {
+    final List<StudyCard> pending = _pendingCards;
+    final int skipped = previewCards.length - pending.length;
+    final StudyCard? previewCard = pending.isNotEmpty
+        ? pending.first
+        : (previewCards.isNotEmpty ? previewCards.first : null);
     return Scaffold(
       appBar: AppBar(
         title: const Text('批量导入',
@@ -3294,368 +3661,89 @@ class _BatchImportPageState extends State<BatchImportPage> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: <Widget>[
           FormSection(
-            title: '卡片形态',
-            child: SegmentedButton<StudyCardType>(
-              segments: const <ButtonSegment<StudyCardType>>[
-                ButtonSegment<StudyCardType>(
-                    value: StudyCardType.flip, label: Text('回忆卡')),
-                ButtonSegment<StudyCardType>(
-                    value: StudyCardType.knowledge, label: Text('知识点')),
-                ButtonSegment<StudyCardType>(
-                    value: StudyCardType.task, label: Text('轻任务')),
-              ],
-              selected: <StudyCardType>{type},
-              showSelectedIcon: false,
-              onSelectionChanged: (Set<StudyCardType> values) {
-                setState(() => type = values.first);
-                _parseInput(textController.text);
-              },
-            ),
-          ),
-          FormSection(
             title: '粘贴文本内容',
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(formatHint,
-                      style: const TextStyle(
+                  const Text(formatHint,
+                      style: TextStyle(
                           fontSize: 12, height: 1.5, color: muted)),
                   const SizedBox(height: 12),
-                  TextField(
+                  OrcaInput(
                     controller: textController,
                     minLines: 8,
                     maxLines: 14,
                     onChanged: _parseInput,
-                    decoration: const InputDecoration(hintText: '在这里粘贴卡片内容'),
+                    hintText: '在这里粘贴资料内容',
                   ),
                 ]),
           ),
           FormSection(
             title: '标签（可选）',
-            child: TextField(
+            child: OrcaInput(
                 controller: tagController,
                 onChanged: (String value) => _parseInput(textController.text),
-                decoration: const InputDecoration(hintText: '例如：四级词汇')),
+                hintText: '例如：四级词汇'),
           ),
           FormSection(
             title: '导入预览',
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(parseError ?? '可导入 ${previewCards.length} 张卡片',
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    value: skipExisting,
+                    onChanged: (bool value) =>
+                        setState(() => skipExisting = value),
+                    title: const Text('跳过资料库中已存在的条目',
+                        style: TextStyle(fontSize: 13, color: ink)),
+                    subtitle: const Text('按去掉答案区后的正文比对（忽略大小写）',
+                        style: TextStyle(fontSize: 12, color: muted)),
+                  ),
+                  Text(
+                      parseError ??
+                          '可导入 ${pending.length} 张资料'
+                              '${skipped > 0 ? '（跳过 $skipped 张已存在）' : ''}',
                       style: TextStyle(
                           fontSize: 13,
                           color: parseError == null
                               ? muted
-                              : const Color(0xFF9A5743))),
-                  if (previewCards.isNotEmpty) ...<Widget>[
+                              : orcaDestructive)),
+                  if (previewCard != null) ...<Widget>[
                     const SizedBox(height: 10),
-                    Text(previewCards.first.front,
+                    Text(stripAnswerBlocks(previewCard.front),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
                             color: ink)),
-                    if (previewCards.first.back.isNotEmpty)
-                      Text(previewCards.first.back,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12, color: muted)),
+                    if (previewCard.hasAnswers) ...<Widget>[
+                      const SizedBox(height: 4),
+                      const Row(children: <Widget>[
+                        Icon(Icons.visibility_off_outlined,
+                            size: 12, color: muted),
+                        SizedBox(width: 4),
+                        Text('答案已默认隐藏',
+                            style:
+                                TextStyle(fontSize: 12, color: muted)),
+                      ]),
+                    ],
                   ],
                 ]),
           ),
           SizedBox(
               height: 50,
               child: FilledButton(
-                  onPressed: previewCards.isEmpty || parseError != null
+                  onPressed: pending.isEmpty || parseError != null
                       ? null
                       : _importCards,
-                  child: Text('确认导入 ${previewCards.length} 张卡片'))),
+                  child: Text('确认导入 ${pending.length} 张卡片'))),
         ],
       ),
     );
   }
-}
-
-/// 答案区域：内容直接展示，未揭晓时盖一层模糊遮罩，点击揭晓。
-class _BlurredAnswer extends StatelessWidget {
-  const _BlurredAnswer({
-    required this.back,
-    required this.revealed,
-    required this.onReveal,
-    this.fontSize = 21,
-  });
-
-  final String back;
-  final bool revealed;
-  final VoidCallback onReveal;
-  final double fontSize;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: Stack(children: <Widget>[
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: const Color(0xFFF3F7F6),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: MarkdownView(
-            back,
-            fontSize: fontSize,
-            alignment: WrapAlignment.center,
-          ),
-        ),
-        if (!revealed)
-          Positioned.fill(
-            child: GestureDetector(
-              onTap: onReveal,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-                child: Container(
-                  alignment: Alignment.center,
-                  color: Colors.white.withValues(alpha: 0.10),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      const Icon(Icons.touch_app_rounded,
-                          size: 16, color: brand),
-                      const SizedBox(width: 5),
-                      Text('点击揭晓答案',
-                          style: TextStyle(
-                              fontSize: 13,
-                              color: brand.withValues(alpha: 0.9))),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ]),
-    );
-  }
-}
-
-class ReminderDialog extends StatefulWidget {
-  const ReminderDialog(
-      {required this.store,
-      required this.card,
-      this.countTowardStats = false,
-      super.key});
-
-  final HuanriStore store;
-  final StudyCard card;
-  final bool countTowardStats;
-
-  @override
-  State<ReminderDialog> createState() => _ReminderDialogState();
-}
-
-class _ReminderDialogState extends State<ReminderDialog> {
-  bool showingAnswer = false;
-  bool completed = false;
-
-  Future<void> _finish() async {
-    if (widget.countTowardStats) await widget.store.markReviewed();
-    if (!mounted) return;
-    Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final StudyCard card = widget.card;
-    final Color panelColor = switch (card.type) {
-      StudyCardType.flip => Colors.white,
-      StudyCardType.knowledge => const Color(0xFFEFF6F5),
-      StudyCardType.task => const Color(0xFFFFF5EC),
-    };
-    final IconData typeIcon = switch (card.type) {
-      StudyCardType.flip => Icons.flip_rounded,
-      StudyCardType.knowledge => Icons.lightbulb_outline_rounded,
-      StudyCardType.task => Icons.checklist_rounded,
-    };
-
-    return Dialog.fullscreen(
-      child: SafeArea(
-        child: Column(children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-            child: Row(children: <Widget>[
-              Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                      color: softTeal, borderRadius: BorderRadius.circular(8)),
-                  child: const Icon(Icons.wb_sunny_rounded,
-                      size: 15, color: primary)),
-              const SizedBox(width: 9),
-              const Text('学习提醒', style: TextStyle(fontSize: 13, color: muted)),
-              const Spacer(),
-              Icon(typeIcon, size: 18, color: primary),
-              const SizedBox(width: 6),
-              Pill(label: card.typeLabel),
-            ]),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(26),
-                decoration: BoxDecoration(
-                  color: panelColor,
-                  borderRadius: BorderRadius.circular(28),
-                ),
-                child: LayoutBuilder(
-                  builder:
-                      (BuildContext context, BoxConstraints constraints) {
-                    return SingleChildScrollView(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                            minHeight: constraints.maxHeight),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment:
-                              card.type == StudyCardType.knowledge
-                                  ? CrossAxisAlignment.start
-                                  : CrossAxisAlignment.center,
-                          children: <Widget>[
-                    if (card.type == StudyCardType.knowledge) ...<Widget>[
-                      Text(card.tag.isEmpty ? '知识点' : card.tag,
-                          style: const TextStyle(
-                              color: primary,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 16),
-                    ],
-                    if (card.type == StudyCardType.flip)
-                      Expanded(
-                        // 直接显示全部内容，答案默认模糊遮住，点击揭晓
-                        child: SingleChildScrollView(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: <Widget>[
-                              MarkdownView(
-                                card.front,
-                                fontSize: 26,
-                                bold: true,
-                                color: brand,
-                                alignment: WrapAlignment.center,
-                              ),
-                              if (card.back.trim().isNotEmpty) ...<Widget>[
-                                const SizedBox(height: 16),
-                                _BlurredAnswer(
-                                  back: card.back,
-                                  revealed: showingAnswer,
-                                  onReveal: () =>
-                                      setState(() => showingAnswer = true),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      )
-                    else ...<Widget>[
-                      if (card.type == StudyCardType.task)
-                        Icon(
-                          completed
-                              ? Icons.check_circle_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                          size: 62,
-                          color: completed ? primary : brand,
-                        ),
-                      if (card.type == StudyCardType.task)
-                        const SizedBox(height: 22),
-                      MarkdownView(card.front,
-                          fontSize: card.type == StudyCardType.task ? 25 : 21),
-                    ],
-                    if (card.type == StudyCardType.flip)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 14),
-                        child: Text(showingAnswer ? '想一想：这张卡你记住了吗？' : '答案先遮住了，点击揭晓',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 13, color: muted)),
-                      ),
-                    if (card.type == StudyCardType.knowledge)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 20),
-                        child: Text('读完后，试着回想一个重点',
-                            style: TextStyle(fontSize: 13, color: muted)),
-                      ),
-                    if (card.type == StudyCardType.task)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 18),
-                        child: Text('做完这件小事后，点下方完成',
-                            style: TextStyle(fontSize: 13, color: muted)),
-                      ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 18),
-            child: Row(children: <Widget>[
-              if (card.type == StudyCardType.flip && showingAnswer) ...<Widget>[
-                Expanded(
-                    child: OutlinedButton(
-                        onPressed: _finish, child: const Text('没记住'))),
-                const SizedBox(width: 12),
-                Expanded(
-                    child: FilledButton(
-                        onPressed: _finish, child: const Text('记住了'))),
-              ] else ...<Widget>[
-                Expanded(
-                  child: FilledButton(
-                    onPressed: card.type == StudyCardType.flip
-                        ? () => setState(() => showingAnswer = true)
-                        : card.type == StudyCardType.task && !completed
-                            ? () => setState(() => completed = true)
-                            : _finish,
-                    child: Text(card.type == StudyCardType.flip
-                        ? '揭晓答案'
-                        : card.type == StudyCardType.task
-                            ? completed
-                                ? '完成'
-                                : '完成了'
-                            : '已掌握'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                TextButton(
-                    onPressed: _finish,
-                    child: const Text('跳过', style: TextStyle(color: muted))),
-              ],
-            ]),
-          ),
-        ]),
-      ),
-    );
-  }
-}
-
-/// 预览提醒效果：直接调用原生悬浮卡组件，与真实提醒使用同一套渲染，
-/// 保证「预览所见 = 实际弹出」。预览不计入复习统计、手动关闭。
-Future<void> showReminderPreview(BuildContext context, HuanriStore store,
-    {StudyCard? card}) async {
-  final StudyCard selected = card ??
-      StudyCard(
-          id: -1,
-          type: StudyCardType.flip,
-          front: '先添加一张学习卡片',
-          back: '卡片会显示在这里');
-  final bool ok = await AndroidBridge()
-      .previewReminderCard(jsonEncode(selected.toJson()));
-  if (ok || !context.mounted) return;
-  showInfo(context, '预览失败', '无法显示提醒卡片，请确认已开启悬浮窗权限，且提醒服务未被系统限制。');
 }
 
 Future<int?> showNumberPicker(
@@ -3666,11 +3754,12 @@ Future<int?> showNumberPicker(
     context: context,
     builder: (BuildContext context) => AlertDialog(
       title: Text(title),
-      content: TextField(
-          controller: controller,
-          keyboardType: TextInputType.number,
-          autofocus: true,
-          decoration: const InputDecoration(suffixText: '分钟 / 秒')),
+      content: OrcaInput(
+        controller: controller,
+        keyboardType: TextInputType.number,
+        autofocus: true,
+        hintText: '分钟 / 秒',
+      ),
       actions: <Widget>[
         TextButton(
             onPressed: () => Navigator.pop(context), child: const Text('取消')),
@@ -3707,11 +3796,33 @@ Future<void> showCardActions(
     builder: (BuildContext context) => SafeArea(
         child: ListTile(
             leading: const Icon(Icons.delete_outline_rounded,
-                color: Color(0xFF9A5743)),
+                color: orcaDestructive),
             title: const Text('删除卡片'),
             onTap: () => Navigator.pop(context, true))),
   );
   if (remove == true) await store.removeCard(card);
+}
+
+/// Orca 风格筛选/选项 chip：未选中浅灰底深色字，选中近黑底白字。
+Widget orcaChip(String label,
+    {required bool selected, required VoidCallback onSelected}) {
+  return ChoiceChip(
+    label: Text(label),
+    selected: selected,
+    onSelected: (_) => onSelected(),
+    labelStyle: TextStyle(
+      fontSize: 12,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      color: selected ? Colors.white : ink,
+    ),
+    selectedColor: orcaPrimary,
+    backgroundColor: orcaSecondary,
+    side: BorderSide.none,
+    showCheckmark: false,
+    visualDensity: VisualDensity.compact,
+    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  );
 }
 
 class FormSection extends StatelessWidget {
@@ -3723,17 +3834,17 @@ class FormSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Card(
         child: Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(14),
           child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(title,
                     style: const TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w600, color: ink)),
-                const SizedBox(height: 12),
+                        fontSize: 13, fontWeight: FontWeight.w600, color: ink)),
+                const SizedBox(height: 10),
                 child
               ]),
         ),
@@ -3759,14 +3870,13 @@ class ChoiceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(orcaRadius),
       child: Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-            color: selected ? softTeal : const Color(0xFFF8F8F8),
-            borderRadius: BorderRadius.circular(12),
-            border:
-                Border.all(color: selected ? brand : const Color(0xFFF0F0F0))),
+            color: selected ? orcaBackground : orcaSidebar,
+            borderRadius: BorderRadius.circular(orcaRadius),
+            border: Border.all(color: selected ? orcaForeground : orcaBorder)),
         child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -3774,17 +3884,17 @@ class ChoiceTile extends StatelessWidget {
                 Expanded(
                     child: Text(title,
                         style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
                             color: ink))),
                 Icon(
                     selected
                         ? Icons.check_circle_rounded
                         : Icons.circle_outlined,
-                    size: 17,
-                    color: selected ? primary : muted)
+                    size: 16,
+                    color: selected ? ink : muted)
               ]),
-              const SizedBox(height: 6),
+              const SizedBox(height: 4),
               Text(subtitle,
                   style:
                       const TextStyle(fontSize: 11, height: 1.4, color: muted)),
@@ -3817,14 +3927,14 @@ class SelectRow extends StatelessWidget {
         onTap();
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11),
+        padding: const EdgeInsets.symmetric(vertical: 10),
         child: Row(children: <Widget>[
           Icon(
               selected
                   ? Icons.radio_button_checked_rounded
                   : Icons.radio_button_off_rounded,
-              size: 20,
-              color: selected ? primary : muted),
+              size: 19,
+              color: selected ? ink : muted),
           const SizedBox(width: 10),
           Expanded(
               child: Column(
@@ -3832,14 +3942,111 @@ class SelectRow extends StatelessWidget {
                   children: <Widget>[
                 Text(title,
                     style: const TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w500, color: ink)),
-                const SizedBox(height: 3),
+                        fontSize: 14, fontWeight: FontWeight.w500, color: ink)),
+                const SizedBox(height: 2),
                 Text(subtitle,
-                    style: const TextStyle(fontSize: 11, color: muted))
+                    style: const TextStyle(fontSize: 12, color: muted))
               ])),
           if (title != '从资料库随机抽取')
             const Icon(Icons.chevron_right_rounded, size: 18, color: muted),
         ]),
+      ),
+    );
+  }
+}
+
+/// 规则生效应用图标：单应用保持原图标；多应用最多并排展示前 2 个 logo，
+/// 其余应用用「+N」圆形徽标展示（N = 总数 - 2）。
+class InstalledApplicationIcons extends StatelessWidget {
+  const InstalledApplicationIcons({
+    required this.packageNames,
+    required this.fallbackIcon,
+    super.key,
+  });
+
+  final List<String> packageNames;
+  final IconData fallbackIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<String> packages = packageNames
+        .where((String pkg) => pkg.trim().isNotEmpty)
+        .toList(growable: false);
+    if (packages.length <= 1) {
+      return InstalledApplicationIcon(
+        packageName: packages.isEmpty ? '' : packages.first,
+        fallbackIcon: fallbackIcon,
+      );
+    }
+    const double iconSize = 36;
+    const double step = 26;
+    final List<String> shown = packages.take(2).toList(growable: false);
+    final int hidden = packages.length - shown.length;
+    final int slots = shown.length + (hidden > 0 ? 1 : 0);
+    return SizedBox(
+      width: iconSize + (slots - 1) * step,
+      height: iconSize,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          for (int i = 0; i < shown.length; i++)
+            Positioned(
+              left: i * step,
+              child: _AppIconBadge(
+                child: InstalledApplicationIcon(
+                  key: ValueKey<String>(shown[i]),
+                  packageName: shown[i],
+                  fallbackIcon: StudyRule.iconForPackage(shown[i]),
+                ),
+              ),
+            ),
+          if (hidden > 0)
+            Positioned(
+              left: shown.length * step,
+              child: _AppIconBadge(
+                filled: true,
+                child: Center(
+                  child: Text(
+                    '+$hidden',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 多图标叠放时给每个图标加的白色描边徽章，保证相邻图标有清晰边界。
+class _AppIconBadge extends StatelessWidget {
+  const _AppIconBadge({required this.child, this.filled = false});
+
+  final Widget child;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: filled ? orcaSecondary : orcaCard,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: orcaCard, width: 2),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(9),
+        child: child,
       ),
     );
   }
@@ -3885,11 +4092,11 @@ class _InstalledApplicationIconState extends State<InstalledApplicationIcon> {
       builder: (BuildContext context, AsyncSnapshot<Uint8List> snapshot) {
         if (!snapshot.hasData) return AppIcon(icon: widget.fallbackIcon);
         return ClipRRect(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(9),
           child: Image.memory(
             snapshot.data!,
-            width: 42,
-            height: 42,
+            width: 36,
+            height: 36,
             fit: BoxFit.cover,
             errorBuilder:
                 (BuildContext context, Object error, StackTrace? stackTrace) =>
@@ -3909,11 +4116,11 @@ class AppIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-        width: 42,
-        height: 42,
+        width: 36,
+        height: 36,
         decoration: BoxDecoration(
-            color: softTeal, borderRadius: BorderRadius.circular(12)),
-        child: Icon(icon, size: 22, color: primary));
+            color: orcaSecondary, borderRadius: BorderRadius.circular(9)),
+        child: Icon(icon, size: 18, color: ink));
   }
 }
 
@@ -3925,12 +4132,12 @@ class Pill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
-            color: softTeal, borderRadius: BorderRadius.circular(999)),
+            color: orcaSecondary, borderRadius: BorderRadius.circular(6)),
         child: Text(label,
             style: const TextStyle(
-                fontSize: 11, color: primary, fontWeight: FontWeight.w500)));
+                fontSize: 11, color: ink, fontWeight: FontWeight.w500)));
   }
 }
 
@@ -3953,23 +4160,25 @@ class EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     return Center(
         child: Padding(
-            padding: const EdgeInsets.all(28),
+            padding: const EdgeInsets.all(24),
             child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
               Container(
-                  width: 72,
-                  height: 72,
-                  decoration: const BoxDecoration(
-                      color: softTeal, shape: BoxShape.circle),
-                  child: Icon(icon, size: 32, color: primary)),
-              const SizedBox(height: 18),
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: orcaSecondary,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(icon, size: 26, color: ink)),
+              const SizedBox(height: 16),
               Text(title,
                   style: const TextStyle(
-                      fontSize: 17, fontWeight: FontWeight.w600, color: ink)),
-              const SizedBox(height: 8),
+                      fontSize: 16, fontWeight: FontWeight.w600, color: ink)),
+              const SizedBox(height: 6),
               Text(subtitle,
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 13, color: muted)),
-              const SizedBox(height: 20),
+              const SizedBox(height: 18),
               FilledButton(onPressed: onPressed, child: Text(actionLabel)),
             ])));
   }
@@ -3983,7 +4192,10 @@ class SectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(title,
       style: const TextStyle(
-          fontSize: 14, fontWeight: FontWeight.w600, color: ink));
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: muted,
+          letterSpacing: 0.2));
 }
 
 class PermissionRow extends StatelessWidget {
@@ -4004,16 +4216,26 @@ class PermissionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      leading: Icon(icon, color: muted),
-      title: Text(label, style: const TextStyle(fontSize: 13, color: ink)),
+      leading: Icon(icon, color: muted, size: 20),
+      title: Text(label, style: const TextStyle(fontSize: 14, color: ink)),
       trailing: TextButton(
         onPressed: enabled ? null : onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: ink,
+          disabledForegroundColor: orcaSuccess,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          minimumSize: const Size(0, 32),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+        ),
         child: Text(statusLabel ?? (enabled ? '已开启' : '去开启'),
-            style:
-                TextStyle(color: enabled ? const Color(0xFF1F6346) : primary)),
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: enabled ? orcaSuccess : ink)),
       ),
       dense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
     );
   }
 }

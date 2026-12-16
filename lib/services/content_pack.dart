@@ -49,12 +49,16 @@ class ContentPack {
 }
 
 class PackCard {
-  PackCard({required this.type, required this.front, required this.back, required this.tag});
+  PackCard({required this.front, required this.back, required this.tag});
 
-  final StudyCardType type;
   final String front;
+
+  /// 旧资料包 JSON 里的 back 字段，仅作兼容输入，导入时包进答案区，不落盘旧字段。
   final String back;
   final String tag;
+
+  /// 迁移到新卡片格式后的正文（含答案区）。
+  String get content => composeAnswerContent(front, answer: back);
 }
 
 class ContentPackLoader {
@@ -87,16 +91,12 @@ class ContentPackLoader {
     if (rawCards is List<Object?>) {
       for (final Object? item in rawCards) {
         if (item is! Map) continue;
-        final Object? type = item['type'];
+        // 旧资料包里的 type 字段（flip/knowledge/task）直接忽略。
         final Object? front = item['front'];
         final Object? back = item['back'];
         final Object? tag = item['tag'];
         if (front is! String || front.isEmpty) continue;
         cards.add(PackCard(
-          type: StudyCardType.values.firstWhere(
-            (StudyCardType value) => value.name == type,
-            orElse: () => StudyCardType.flip,
-          ),
           front: front,
           back: back is String ? back : '',
           tag: tag is String ? tag : '未分类',

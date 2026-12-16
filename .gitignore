@@ -11,5 +11,12 @@ android/key.properties
 *.keystore
 dist/
 _template_ref/
-build/
-dist/
+
+# 本地构建 / 调试输出，不进仓库
+debug.log
+.DS_Store
+Thumbs.db
+*.log
+
+# 内部运营稿（视频脚本与提示词），不进公开仓库
+promo/

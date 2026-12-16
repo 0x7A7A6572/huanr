@@ -10,7 +10,9 @@ import '../domain/models.dart';
 import '../services/llm_service.dart';
 import '../services/deepseek_tools.dart';
 import '../services/web_search.dart';
+import 'llm_config_dialog.dart';
 import 'markdown_view.dart';
+import 'orca_input.dart';
 
 /// 助手页：可配置 OpenAI 兼容 LLM 的聊天助手，
 /// 通过工具调用访问本地资料库（统计 / 搜索 / 新增）。
@@ -159,14 +161,7 @@ class _AssistantPageState extends State<AssistantPage> {
     ];
   }
 
-  LlmConfig get config {
-    if (store.llmConfigJson.isEmpty) return LlmConfig.empty();
-    try {
-      final Object? decoded = jsonDecode(store.llmConfigJson);
-      if (decoded is Map<String, Object?>) return LlmConfig.fromJson(decoded);
-    } catch (_) {}
-    return LlmConfig.empty();
-  }
+  LlmConfig get config => readLlmConfig(store);
 
   @override
   void dispose() {
@@ -195,7 +190,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'type': 'function',
           'function': <String, Object?>{
             'name': 'list_library',
-            'description': '列出资料库统计：资料总数、各标签数量、各类型数量、今日复习数与连续天数。',
+            'description': '列出资料库统计：资料总数、各标签数量、今日复习数与连续天数。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{},
@@ -207,7 +202,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'type': 'function',
           'function': <String, Object?>{
             'name': 'search_library',
-            'description': '按关键词搜索资料（匹配正面/背面内容与标签），可限定某个标签。',
+            'description': '按关键词搜索资料（匹配正文内容与标签），可限定某个标签。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
@@ -233,28 +228,20 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'add_card',
             'description':
-                '向资料库新增一条学习资料。type：flip=问答翻转卡（front 问题 back 答案）；knowledge=知识点卡；task=轻任务卡。所有资料必须带 tag 分类标签。',
+                '向资料库新增一条学习资料。front 是 Markdown 正文，答案必须写在同一字段里，用 ::: answer ... ::: 围栏包住（默认隐藏，可多个）。所有资料必须带 tag 分类标签。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
-                'type': <String, Object?>{
-                  'type': 'string',
-                  'enum': <String>['flip', 'knowledge', 'task'],
-                },
                 'front': <String, Object?>{
                   'type': 'string',
-                  'description': '正面内容：问题或知识点正文',
-                },
-                'back': <String, Object?>{
-                  'type': 'string',
-                  'description': '背面内容：答案，knowledge/task 可留空',
+                  'description': '正文内容（Markdown，答案写 ::: answer ... ::: 围栏）',
                 },
                 'tag': <String, Object?>{
                   'type': 'string',
                   'description': '标签（分类），例如：英语词汇、数学、轻任务',
                 },
               },
-              'required': <String>['type', 'front', 'tag'],
+              'required': <String>['front', 'tag'],
             },
           },
         },
@@ -262,7 +249,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'type': 'function',
           'function': <String, Object?>{
             'name': 'batch_add_cards',
-            'description': '批量新增学习资料（一次最多 50 条）。cards 数组每项含 type/front/back/tag，校验规则同 add_card。',
+            'description': '批量新增学习资料（一次最多 50 条）。cards 数组每项含 front/tag（答案用 ::: answer ... ::: 围栏写在 front 里），校验规则同 add_card。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
@@ -272,15 +259,10 @@ class _AssistantPageState extends State<AssistantPage> {
                   'items': <String, Object?>{
                     'type': 'object',
                     'properties': <String, Object?>{
-                      'type': <String, Object?>{
-                        'type': 'string',
-                        'enum': <String>['flip', 'knowledge', 'task'],
-                      },
                       'front': <String, Object?>{'type': 'string'},
-                      'back': <String, Object?>{'type': 'string'},
                       'tag': <String, Object?>{'type': 'string'},
                     },
-                    'required': <String>['type', 'front', 'tag'],
+                    'required': <String>['front', 'tag'],
                   },
                 },
               },
@@ -292,7 +274,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'type': 'function',
           'function': <String, Object?>{
             'name': 'get_card',
-            'description': '按 id 获取一条资料的完整内容（含正面背面全文），修改前先用它核对原文。',
+            'description': '按 id 获取一条资料的完整正文（含隐藏答案源码），修改前先用它核对原文。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
@@ -310,17 +292,12 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'update_card',
             'description':
-                '按 id 修改一条资料，只传需要修改的字段（type/front/back/tag 可选）。改 type 为 flip 时必须提供 back。',
+                '按 id 修改一条资料，只传需要修改的字段（front/tag 可选）。front 是 Markdown 正文，答案用 ::: answer ... ::: 围栏写在同一字段里。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
                 'id': <String, Object?>{'type': 'integer'},
-                'type': <String, Object?>{
-                  'type': 'string',
-                  'enum': <String>['flip', 'knowledge', 'task'],
-                },
                 'front': <String, Object?>{'type': 'string'},
-                'back': <String, Object?>{'type': 'string'},
                 'tag': <String, Object?>{'type': 'string'},
               },
               'required': <String>['id'],
@@ -507,19 +484,14 @@ class _AssistantPageState extends State<AssistantPage> {
 
   String _libraryStats() {
     final Map<String, int> tagCounts = <String, int>{};
-    final Map<String, int> typeCounts = <String, int>{};
     for (final StudyCard card in store.cards) {
       final String tag = card.tag.isEmpty ? '（未分类）' : card.tag;
       tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
-      typeCounts[card.typeLabel] = (typeCounts[card.typeLabel] ?? 0) + 1;
     }
     final String tags = tagCounts.entries
         .map((MapEntry<String, int> entry) => '${entry.key} ${entry.value}条')
         .join('，');
-    final String types = typeCounts.entries
-        .map((MapEntry<String, int> entry) => '${entry.key} ${entry.value}条')
-        .join('，');
-    return '资料总数 ${store.cards.length} 条；类型分布：$types；标签分布：$tags；'
+    return '资料总数 ${store.cards.length} 条；标签分布：$tags；'
         '今日已复习 ${store.reviewedToday} 条；连续学习 ${store.streakDays} 天。';
   }
 
@@ -531,7 +503,6 @@ class _AssistantPageState extends State<AssistantPage> {
     final List<StudyCard> matched = store.cards.where((StudyCard card) {
       if (tag != null && tag.isNotEmpty && card.tag != tag) return false;
       return card.front.toLowerCase().contains(query) ||
-          card.back.toLowerCase().contains(query) ||
           card.tag.toLowerCase().contains(query);
     }).toList();
     if (matched.isEmpty) return '没有匹配「$query」的资料。';
@@ -539,58 +510,24 @@ class _AssistantPageState extends State<AssistantPage> {
       '共 ${matched.length} 条匹配${matched.length > limit ? '，显示前 $limit 条' : ''}：',
     ];
     for (final StudyCard card in matched.take(limit)) {
-      final String back =
-          card.back.isEmpty ? '' : ' | 答：${_clip(card.back, 80)}';
-      lines.add('- [#${card.id}] [${card.tag}] ${card.typeLabel} ${_clip(card.front, 80)}$back');
+      final String answerHint = card.hasAnswers ? '（含隐藏答案）' : '';
+      lines.add(
+          '- [#${card.id}] [${card.tag}] ${_clip(stripAnswerBlocks(card.front), 80)}$answerHint');
     }
     return lines.join('\n');
   }
 
   Future<String> _addCard(Map<String, Object?> args) async {
-    final String type = args['type'] as String? ?? '';
     final String front = (args['front'] as String? ?? '').trim();
-    final String back = (args['back'] as String? ?? '').trim();
     final String tag = (args['tag'] as String? ?? '').trim();
     if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
-    final StudyCardType cardType;
-    switch (type) {
-      case 'knowledge':
-        cardType = StudyCardType.knowledge;
-        break;
-      case 'task':
-        cardType = StudyCardType.task;
-        break;
-      case 'flip':
-        cardType = StudyCardType.flip;
-        break;
-      default:
-        return 'type 必须是 flip / knowledge / task。';
-    }
-    if (cardType == StudyCardType.flip && back.isEmpty) {
-      return '翻转卡（flip）必须有 back 答案。';
-    }
     final StudyCard card = StudyCard(
       id: store.nextId(),
-      type: cardType,
       front: front,
-      back: back,
       tag: tag,
     );
     await store.saveCard(null, card);
-    return '已新增资料 #${card.id}：[$tag] $front';
-  }
-
-  StudyCardType? _parseType(String type) {
-    switch (type) {
-      case 'knowledge':
-        return StudyCardType.knowledge;
-      case 'task':
-        return StudyCardType.task;
-      case 'flip':
-        return StudyCardType.flip;
-      default:
-        return null;
-    }
+    return '已新增资料 #${card.id}：[$tag] ${_clip(stripAnswerBlocks(card.front), 40)}';
   }
 
   Future<String> _batchAddCards(Map<String, Object?> args) async {
@@ -611,25 +548,13 @@ class _AssistantPageState extends State<AssistantPage> {
       }
       final String front = (item['front'] as String? ?? '').trim();
       final String tag = (item['tag'] as String? ?? '').trim();
-      final String back = (item['back'] as String? ?? '').trim();
-      final StudyCardType? type = _parseType(item['type'] as String? ?? '');
-      if (type == null) {
-        problems.add('第 ${index + 1} 条：type 必须是 flip/knowledge/task');
-        continue;
-      }
       if (front.isEmpty || tag.isEmpty) {
         problems.add('第 ${index + 1} 条：front 与 tag 不能为空');
         continue;
       }
-      if (type == StudyCardType.flip && back.isEmpty) {
-        problems.add('第 ${index + 1} 条：翻转卡必须有 back 答案');
-        continue;
-      }
       valid.add(StudyCard(
         id: store.nextId(),
-        type: type,
         front: front,
-        back: back,
         tag: tag,
       ));
     }
@@ -639,7 +564,8 @@ class _AssistantPageState extends State<AssistantPage> {
     await store.saveCards(valid);
     final StringBuffer report = StringBuffer('已新增 ${valid.length} 条资料：\n');
     for (final StudyCard card in valid) {
-      report.writeln('- #${card.id} [${card.tag}] ${_clip(card.front, 40)}');
+      report.writeln(
+          '- #${card.id} [${card.tag}] ${_clip(stripAnswerBlocks(card.front), 40)}');
     }
     if (problems.isNotEmpty) {
       report.writeln('以下 ${problems.length} 条未通过校验：\n${problems.join('\n')}');
@@ -652,8 +578,7 @@ class _AssistantPageState extends State<AssistantPage> {
     if (id == null) return '缺少 id 参数。';
     for (final StudyCard card in store.cards) {
       if (card.id == id) {
-        return '#$id [${card.tag}] ${card.typeLabel}\n正面：${card.front}\n'
-            '背面：${card.back.isEmpty ? '（空）' : card.back}';
+        return '#$id [${card.tag}]\n正文：${card.front}';
       }
     }
     return 'id 为 $id 的资料不存在。';
@@ -666,30 +591,18 @@ class _AssistantPageState extends State<AssistantPage> {
         store.cards.indexWhere((StudyCard card) => card.id == id);
     if (index < 0) return 'id 为 $id 的资料不存在。';
     final StudyCard original = store.cards[index];
-    final Object? rawType = args['type'];
-    StudyCardType type = original.type;
-    if (rawType is String) {
-      final StudyCardType? parsed = _parseType(rawType);
-      if (parsed == null) return 'type 必须是 flip / knowledge / task。';
-      type = parsed;
-    }
     final String front = (args['front'] as String?)?.trim() ?? original.front;
-    final String back = (args['back'] as String?)?.trim() ?? original.back;
     final String tag = (args['tag'] as String?)?.trim() ?? original.tag;
     if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
-    if (type == StudyCardType.flip && back.isEmpty) {
-      return '翻转卡（flip）必须有 back 答案；请同时提供 back。';
-    }
     final StudyCard updated = StudyCard(
       id: id,
-      type: type,
       front: front,
-      back: back,
       tag: tag,
+      hits: original.hits,
     );
     await store.saveCard(original, updated);
-    return '已更新 #$id：[$tag] ${updated.typeLabel} ${_clip(front, 40)}'
-        '${back.isEmpty ? '' : ' | ${_clip(back, 40)}'}';
+    return '已更新 #$id：[$tag] ${_clip(stripAnswerBlocks(front), 40)}'
+        '${updated.hasAnswers ? '（含隐藏答案）' : ''}';
   }
 
   Future<String> _batchSetTag(Map<String, Object?> args) async {
@@ -715,10 +628,9 @@ class _AssistantPageState extends State<AssistantPage> {
           card,
           StudyCard(
             id: card.id,
-            type: card.type,
             front: card.front,
-            back: card.back,
             tag: tag,
+            hits: card.hits,
           ));
       changed++;
     }
@@ -769,8 +681,8 @@ class _AssistantPageState extends State<AssistantPage> {
         '你是「广告学习法」App 内置的学习助手。「广告学习法」是一款 Android 学习提醒应用：把广告抓注意力的那套手法用在学习上——在用户打开目标应用或累计使用一段时间后，用醒目的卡片吸引注意力，弹出学习卡片进行主动回忆。',
         '你可以调用 web_search 工具联网搜索最新信息（新闻、版本动态、技术资料、出处等）；问题涉及时效性时就先搜索，并在回答里附上来源链接，不要凭记忆编造最新事实。',
         '需要细读某个网页时，用 fetch_url 读取它的正文；用户给出链接时先读再答。',
-        '资料内容支持 Markdown 与媒体：图片写作 ![描述](图片地址)；视频写作 @[video](视频地址)；音频写作 @[audio](音频地址)。用户想加入图片、视频或音频资料时，直接在 front/back 里使用这些语法（本地媒体用 huanri-media://文件名 引用）。注意：@[video] 只能放「直接的视频文件地址」（以 .mp4/.m3u8/.webm 结尾）或本地视频；B站、抖音、视频号这类「视频网页链接」不是视频文件，放进去播不了，只能作为普通文字链接或普通资料展示。',
-        '用户的资料库是学习资料的集合，每条资料有唯一 id、类型（翻转卡 flip / 知识点 knowledge / 轻任务 task）和一个标签（tag，即分类）。',
+        '资料内容支持 Markdown 与媒体：图片写作 ![描述](图片地址)；视频写作 @[video](视频地址)；音频写作 @[audio](音频地址)。用户想加入图片、视频或音频资料时，直接在 front 里使用这些语法（本地媒体用 huanri-media://文件名 引用）。注意：@[video] 只能放「直接的视频文件地址」（以 .mp4/.m3u8/.webm 结尾）或本地视频；B站、抖音、视频号这类「视频网页链接」不是视频文件，放进去播不了，只能作为普通文字链接或普通资料展示。',
+        '用户的资料库是学习资料的集合，每条资料有唯一 id、Markdown 正文 front（可用 ::: answer ... ::: 围栏写隐藏答案，默认隐藏、可多个）和一个标签（tag，即分类）。',
         '你拥有资料库的完整管理能力：',
         '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',
         '- 增：add_card 单条新增；batch_add_cards 批量新增（≤50 条/次）',
@@ -845,70 +757,7 @@ class _AssistantPageState extends State<AssistantPage> {
   // ------------------------- 配置弹窗 -------------------------
 
   Future<void> _openSettings() async {
-    final LlmConfig current = config;
-    final TextEditingController baseUrl =
-        TextEditingController(text: current.baseUrl);
-    final TextEditingController apiKey =
-        TextEditingController(text: current.apiKey);
-    final TextEditingController model =
-        TextEditingController(text: current.model);
-    final bool? saved = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('模型配置'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            TextField(
-              controller: baseUrl,
-              decoration: const InputDecoration(
-                labelText: '接口地址（OpenAI 兼容）',
-                hintText: 'https://api.example.com/v1',
-              ),
-              autofillHints: const <String>[AutofillHints.url],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: apiKey,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'API Key',
-                hintText: '本地 Ollama 可留空',
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: model,
-              decoration: const InputDecoration(
-                labelText: '模型名称',
-                hintText: '例如 deepseek-chat',
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Align(
-              alignment: Alignment.centerLeft,
-              child: Text('配置只保存在本机。接口需兼容 OpenAI /chat/completions 协议。',
-                  style: TextStyle(fontSize: 12, color: muted)),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('保存')),
-        ],
-      ),
-    );
-    if (saved != true || !mounted) return;
-    final LlmConfig updated = LlmConfig(
-      baseUrl: baseUrl.text.trim(),
-      apiKey: apiKey.text.trim(),
-      model: model.text.trim(),
-    );
-    await store.saveLlmConfig(jsonEncode(updated.toJson()));
+    await showLlmConfigDialog(context, store);
   }
 
   // ------------------------- UI -------------------------
@@ -922,18 +771,21 @@ class _AssistantPageState extends State<AssistantPage> {
         return Column(
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 16, 4),
+              padding: const EdgeInsets.fromLTRB(20, 20, 16, 4),
               child: Row(
                 children: <Widget>[
                   const Expanded(
-                      child: Text('消息',
+                      child: Text('助手',
                           style: TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w700,
-                              color: ink))),
+                              fontSize: 24,
+                              fontWeight: FontWeight.w600,
+                              color: ink,
+                              letterSpacing: -0.3))),
                   if (messages.isNotEmpty)
-                    IconButton.filledTonal(
-                      onPressed: busy
+                    _headerIconButton(
+                      icon: Icons.refresh_rounded,
+                      tooltip: '清空对话',
+                      onTap: busy
                           ? null
                           : () {
                               setState(() {
@@ -942,30 +794,38 @@ class _AssistantPageState extends State<AssistantPage> {
                               });
                               _persistChat();
                             },
-                      icon: const Icon(Icons.refresh_rounded, size: 20),
-                      style: IconButton.styleFrom(
-                          backgroundColor: softTeal, foregroundColor: primary),
                     ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    onPressed: _openSettings,
-                    icon: const Icon(Icons.tune_rounded, size: 20),
-                    style: IconButton.styleFrom(
-                        backgroundColor: softTeal, foregroundColor: primary),
+                  const SizedBox(width: 6),
+                  _headerIconButton(
+                    icon: Icons.tune_rounded,
+                    tooltip: '模型设置',
+                    onTap: _openSettings,
                   ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  current.isReady
-                      ? '已接入模型 ${current.model}'
-                      : '未配置模型，点右上角设置接入 OpenAI 兼容接口',
-                  style: const TextStyle(fontSize: 13, color: muted),
-                ),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: current.isReady ? orcaSuccess : orcaRing,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      current.isReady
+                          ? '已接入模型 ${current.model}'
+                          : '未配置模型，点右上角设置接入 OpenAI 兼容接口',
+                      style: const TextStyle(fontSize: 12, color: muted),
+                    ),
+                  ),
+                ],
               ),
             ),
             Expanded(child: _buildBody()),
@@ -973,6 +833,28 @@ class _AssistantPageState extends State<AssistantPage> {
           ],
         );
       },
+    );
+  }
+
+  Widget _headerIconButton({
+    required IconData icon,
+    required String tooltip,
+    VoidCallback? onTap,
+  }) {
+    return IconButton(
+      onPressed: onTap,
+      tooltip: tooltip,
+      icon: Icon(icon, size: 19),
+      style: IconButton.styleFrom(
+        backgroundColor: orcaSecondary,
+        foregroundColor: ink,
+        disabledForegroundColor: muted,
+        minimumSize: const Size(34, 34),
+        maximumSize: const Size(34, 34),
+        padding: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(orcaRadiusSm)),
+      ),
     );
   }
 
@@ -1009,12 +891,13 @@ class _AssistantPageState extends State<AssistantPage> {
         const SizedBox(height: 8),
         Row(children: <Widget>[
           Container(
-            width: 44,
-            height: 44,
-            decoration:
-                const BoxDecoration(color: softTeal, shape: BoxShape.circle),
-            child: const Icon(Icons.smart_toy_outlined,
-                color: primary, size: 22),
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: orcaSecondary,
+              borderRadius: BorderRadius.circular(orcaRadius),
+            ),
+            child: const Icon(Icons.smart_toy_outlined, color: ink, size: 20),
           ),
           const SizedBox(width: 12),
           const Expanded(
@@ -1023,12 +906,12 @@ class _AssistantPageState extends State<AssistantPage> {
               children: <Widget>[
                 Text('我是你的学习助手',
                     style: TextStyle(
-                        fontSize: 16,
+                        fontSize: 15,
                         fontWeight: FontWeight.w600,
                         color: ink)),
                 SizedBox(height: 2),
                 Text('能统计、检索、增删改你的资料库，也能按你的要求生成学习卡片',
-                    style: TextStyle(fontSize: 12, color: muted)),
+                    style: TextStyle(fontSize: 12, height: 1.4, color: muted)),
               ],
             ),
           ),
@@ -1041,7 +924,7 @@ class _AssistantPageState extends State<AssistantPage> {
             const _GuideItem(
               icon: Icons.pie_chart_outline_rounded,
               label: '资料库统计',
-              prompt: '帮我统计一下资料库：总数、各标签分布、各类型分布，以及今天复习了多少。',
+              prompt: '帮我统计一下资料库：总数、各标签分布，以及今天复习了多少。',
             ),
             const _GuideItem(
               icon: Icons.search_rounded,
@@ -1079,37 +962,31 @@ class _AssistantPageState extends State<AssistantPage> {
         ),
         const SizedBox(height: 18),
         // 使用说明卡片
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFE8E8E8)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const Row(children: <Widget>[
-                Icon(Icons.tips_and_updates_outlined,
-                    size: 18, color: brand),
-                SizedBox(width: 6),
-                Text('怎么让 AI 帮你造资料',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: ink)),
-              ]),
-              const SizedBox(height: 10),
-              _stepText('1', '先告诉我主题、数量、想要的标签，比如「20 张英语高频词卡，标签用英语词汇」。'),
-              _stepText('2', '我会先列出准备好的内容，或直接调用工具写入资料库。'),
-              _stepText('3', '写入前你可以让我先给你看清单，确认后再写。'),
-              const SizedBox(height: 6),
-              Text('提示：生成的内容都落在本机资料库，不会上传你的笔记。',
-                  style: TextStyle(
-                      fontSize: 12,
-                      height: 1.5,
-                      color: muted.withValues(alpha: 0.9))),
-            ],
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Row(children: <Widget>[
+                  Icon(Icons.tips_and_updates_outlined,
+                      size: 16, color: muted),
+                  SizedBox(width: 6),
+                  Text('怎么让 AI 帮你造资料',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: ink)),
+                ]),
+                const SizedBox(height: 12),
+                _stepText('1', '先告诉我主题、数量、想要的标签，比如「20 张英语高频词卡，标签用英语词汇」。'),
+                _stepText('2', '我会先列出准备好的内容，或直接调用工具写入资料库。'),
+                _stepText('3', '写入前你可以让我先给你看清单，确认后再写。'),
+                const SizedBox(height: 4),
+                const Text('提示：生成的内容都落在本机资料库，不会上传你的笔记。',
+                    style: TextStyle(fontSize: 12, height: 1.5, color: muted)),
+              ],
+            ),
           ),
         ),
       ],
@@ -1126,13 +1003,13 @@ class _AssistantPageState extends State<AssistantPage> {
             width: 18,
             height: 18,
             alignment: Alignment.center,
-            decoration: const BoxDecoration(
-                color: softTeal, shape: BoxShape.circle),
+            decoration: BoxDecoration(
+                color: orcaSecondary, borderRadius: BorderRadius.circular(5)),
             child: Text(index,
                 style: const TextStyle(
-                    fontSize: 11,
+                    fontSize: 10,
                     fontWeight: FontWeight.w600,
-                    color: brand)),
+                    color: ink)),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1154,73 +1031,85 @@ class _AssistantPageState extends State<AssistantPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Row(children: <Widget>[
-          Icon(icon, size: 16, color: primary),
+          Icon(icon, size: 14, color: muted),
           const SizedBox(width: 6),
           Text(title,
               style: const TextStyle(
-                  fontSize: 14,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: ink)),
+                  color: muted,
+                  letterSpacing: 0.2)),
         ]),
-        const SizedBox(height: 10),
-        for (final _GuideItem item in items)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () {
-                inputController.text = item.prompt;
-                inputController.selection = TextSelection.fromPosition(
-                    TextPosition(offset: inputController.text.length));
-              },
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFE8E8E8)),
-                ),
-                child: Row(children: <Widget>[
-                  Icon(item.icon, size: 18, color: brand),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(item.label,
-                        style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                            color: ink)),
+        const SizedBox(height: 8),
+        Card(
+          child: Column(children: <Widget>[
+            for (int i = 0; i < items.length; i++) ...<Widget>[
+              if (i > 0)
+                const Divider(height: 1, indent: 46, color: orcaBorder),
+              Builder(builder: (BuildContext context) {
+                final _GuideItem item = items[i];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(orcaRadiusLg),
+                  onTap: () {
+                    inputController.text = item.prompt;
+                    inputController.selection = TextSelection.fromPosition(
+                        TextPosition(offset: inputController.text.length));
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 11),
+                    child: Row(children: <Widget>[
+                      Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: orcaSecondary,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Icon(item.icon, size: 15, color: ink),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(item.label,
+                            style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                color: ink)),
+                      ),
+                      const Icon(Icons.north_west_rounded,
+                          size: 14, color: muted),
+                    ]),
                   ),
-                  const Icon(Icons.north_west_rounded,
-                      size: 15, color: muted),
-                ]),
-              ),
-            ),
-          ),
+                );
+              }),
+            ],
+          ]),
+        ),
       ],
     );
   }
 
   Widget _buildBubble(_ChatEntry entry) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Align(
         alignment: entry.isUser ? Alignment.centerRight : Alignment.centerLeft,
         child: Container(
           constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.78),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              maxWidth: MediaQuery.of(context).size.width * 0.82),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
-            color: entry.isUser ? primary : Colors.white,
-            borderRadius: BorderRadius.circular(16),
+            color: entry.isUser ? orcaSecondary : orcaBackground,
+            borderRadius: BorderRadius.circular(orcaRadiusLg),
             border: entry.isUser
                 ? null
-                : Border.all(color: const Color(0xFFE8E8E8)),
+                : Border.all(color: orcaBorder),
           ),
           child: entry.isUser
               ? Text(entry.content,
-                  style: const TextStyle(fontSize: 14, height: 1.5, color: Colors.white))
-              : MarkdownView(entry.content, fontSize: 14, color: ink),
+                  style: const TextStyle(fontSize: 14, height: 1.5, color: ink))
+              : MarkdownView(entry.content,
+                  fontSize: 14, color: ink, enableAnswerBlocks: false),
         ),
       ),
     );
@@ -1228,17 +1117,17 @@ class _AssistantPageState extends State<AssistantPage> {
 
   Widget _buildStreamingBubble() {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Container(
           constraints: BoxConstraints(
-              maxWidth: MediaQuery.of(context).size.width * 0.78),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              maxWidth: MediaQuery.of(context).size.width * 0.82),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: const Color(0xFFE8E8E8)),
+            color: orcaBackground,
+            borderRadius: BorderRadius.circular(orcaRadiusLg),
+            border: Border.all(color: orcaBorder),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1276,7 +1165,8 @@ class _AssistantPageState extends State<AssistantPage> {
                   ],
                 )
               else if (streamingText.isNotEmpty)
-                MarkdownView('$streamingText▍', fontSize: 14, color: ink),
+                MarkdownView('$streamingText▍',
+                    fontSize: 14, color: ink, enableAnswerBlocks: false),
             ],
           ),
         ),
@@ -1289,63 +1179,37 @@ class _AssistantPageState extends State<AssistantPage> {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(color: const Color(0xFFE3E8F0)),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                  color: Colors.grey.withValues(alpha: 0.10),
-                  offset: const Offset(0, 2),
-                  blurRadius: 8.0),
-            ],
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  controller: inputController,
-                  minLines: 1,
-                  maxLines: 4,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (String value) => _send(),
-                  enabled: !busy,
-                  style: const TextStyle(fontSize: 14, height: 1.5),
-                  decoration: const InputDecoration(
-                    hintText: '问我资料库的事，或让我帮你加卡片…',
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    filled: false,
-                    isDense: true,
-                    contentPadding: EdgeInsets.symmetric(vertical: 10),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: IconButton.filled(
-                  onPressed: busy ? null : _send,
-                  icon: busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white))
-                      : const Icon(Icons.arrow_upward_rounded, size: 20),
-                  style: IconButton.styleFrom(
-                      backgroundColor: primary,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(40, 40),
-                      maximumSize: const Size(40, 40),
-                      padding: EdgeInsets.zero),
-                ),
-              ),
-            ],
+        child: OrcaInput(
+          controller: inputController,
+          minLines: 1,
+          maxLines: 4,
+          textInputAction: TextInputAction.send,
+          onSubmitted: (String value) => _send(),
+          enabled: !busy,
+          radius: 14,
+          hintText: '问我资料库的事，或让我帮你加资料…',
+          style: const TextStyle(fontSize: 14, height: 1.5, color: ink),
+          contentPadding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+          suffixIcon: Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: IconButton.filled(
+              onPressed: busy ? null : _send,
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.arrow_upward_rounded, size: 18),
+              style: IconButton.styleFrom(
+                  backgroundColor: orcaPrimary,
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: orcaSecondary,
+                  disabledForegroundColor: muted,
+                  minimumSize: const Size(36, 36),
+                  maximumSize: const Size(36, 36),
+                  padding: EdgeInsets.zero),
+            ),
           ),
         ),
       ),

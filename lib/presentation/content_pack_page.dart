@@ -153,11 +153,12 @@ class _PackDetailPageState extends State<_PackDetailPage> {
   List<PackCard> get toImport {
     final List<PackCard> cards = selectedCards;
     if (!skipExisting) return cards;
+    // 去重键按去掉答案区后的正文比较，避免资料库里的卡片带 `::: answer` 区块时对不上。
     final Set<String> existing = widget.store.cards
-        .map((StudyCard card) => card.front.trim().toLowerCase())
+        .map((StudyCard card) => cardDedupeKey(card.front))
         .toSet();
     return cards
-        .where((PackCard card) => !existing.contains(card.front.trim().toLowerCase()))
+        .where((PackCard card) => !existing.contains(cardDedupeKey(card.content)))
         .toList(growable: false);
   }
 
@@ -170,9 +171,7 @@ class _PackDetailPageState extends State<_PackDetailPage> {
       for (final PackCard card in cards) {
         studyCards.add(StudyCard(
           id: widget.store.nextId(),
-          type: card.type,
-          front: card.front,
-          back: card.back,
+          front: card.content,
           tag: card.tag,
         ));
       }
@@ -234,7 +233,20 @@ class _PackDetailPageState extends State<_PackDetailPage> {
                             label: Text(option),
                             selected: group == option,
                             onSelected: (_) => setState(() => group = option),
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: group == option
+                                  ? FontWeight.w600
+                                  : FontWeight.w500,
+                              color: group == option ? Colors.white : ink,
+                            ),
+                            selectedColor: orcaPrimary,
+                            backgroundColor: orcaSecondary,
+                            side: BorderSide.none,
+                            showCheckmark: false,
                             visualDensity: VisualDensity.compact,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
                           ),
                         ),
                     ],

@@ -110,15 +110,6 @@ class AndroidBridge {
     return value ?? false;
   }
 
-  /// 用原生悬浮卡组件预览一张卡片（与真实提醒完全同一套渲染，不计统计）。
-  Future<bool> previewReminderCard(String cardJson) async {
-    final bool? ok = await _channel.invokeMethod<bool>(
-      'previewReminderCard',
-      <String, Object?>{'cardJson': cardJson},
-    );
-    return ok ?? false;
-  }
-
   /// 立即测试某个广告模式（floating / notification / revive / onOpen / afterMinutes），
   /// 用界面上当前的配置覆盖规则配置，绕过免打扰与随机延迟。
   Future<bool> testAdMode(String mode, Map<String, Object?> config) async {
@@ -130,6 +121,21 @@ class AndroidBridge {
       },
     );
     return ok ?? false;
+  }
+
+  /// 读取各卡片「已记住」后的复习记录：cardId -> {reviewCount, lastRememberedAt,
+  /// intervalMs, nextVisibleAt}。nextVisibleAt 为下次可再次出现的毫秒时间戳，
+  /// 供卡片库展示「下次约多久再出现」；旧格式已由原生侧迁移。
+  Future<Map<String, Object?>> getRememberedCardRecords() async {
+    final String? raw =
+        await _channel.invokeMethod<String>('getRememberedCardRecords');
+    if (raw == null || raw.trim().isEmpty) return <String, Object?>{};
+    final Object? decoded = jsonDecode(raw);
+    if (decoded is! Map<Object?, Object?>) return <String, Object?>{};
+    return <String, Object?>{
+      for (final MapEntry<Object?, Object?> entry in decoded.entries)
+        '${entry.key}': entry.value,
+    };
   }
 
   Future<bool> _readBool(String method) async {
