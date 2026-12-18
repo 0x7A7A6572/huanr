@@ -26,6 +26,7 @@ class MainActivity : FlutterActivity() {
     private var pendingOpenReminder: Intent? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val startMs = System.currentTimeMillis()
         super.onCreate(savedInstanceState)
         pendingOpenReminder = intent
         // 调试入口：adb 发 action 直接测试某个广告模式
@@ -39,6 +40,10 @@ class MainActivity : FlutterActivity() {
         // 冷启动补一次派发：configureFlutterEngine 在 super.onCreate() 里执行时，
         // pendingOpenReminder 还没赋值，通知栏点开的卡片请求会被漏掉。
         dispatchOpenReminder()
+        android.util.Log.d(
+            "HuanriStartup",
+            "MainActivity.onCreate ${System.currentTimeMillis() - startMs}ms",
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -115,6 +120,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        val startMs = System.currentTimeMillis()
         super.configureFlutterEngine(flutterEngine)
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL_NAME)
         channel.setMethodCallHandler { call, result ->
@@ -145,6 +151,9 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "expandFloatingCard" -> result.success(
+                        ReminderMonitorService.expandFloatingCard()
+                    )
                     "pickAudioFile" -> openAudioPicker(result)
                     "setBootAutoStart" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
@@ -164,6 +173,7 @@ class MainActivity : FlutterActivity() {
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)
                     "openBatterySettings" -> openBatterySettings(result)
+                    "openAppDetailsSettings" -> openAppDetailsSettings(result)
                     "getInstalledApps" -> result.success(getInstalledApps())
                     "getAppIcon" -> result.success(getAppIcon(call.argument<String>("packageName")))
                     "getRememberedCardRecords" -> result.success(
@@ -180,6 +190,10 @@ class MainActivity : FlutterActivity() {
         }
         registerReviewReceiver()
         dispatchOpenReminder()
+        android.util.Log.d(
+            "HuanriStartup",
+            "configureFlutterEngine ${System.currentTimeMillis() - startMs}ms",
+        )
     }
 
     private fun hasUsageAccess(): Boolean {
@@ -284,6 +298,21 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
         startActivity(intent)
         result.success(null)
+    }
+
+    /**
+     * 打开本应用详情页：国产 ROM 上「允许受限设置 / 允许应用获取权限 / 解除所有授权限制」
+     * 都在详情右上角 ⋮ 里，无法从代码直接点那个开关，只能把用户送对地方。
+     */
+    private fun openAppDetailsSettings(result: MethodChannel.Result) {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching {
+            startActivity(intent)
+            result.success(null)
+        }.onFailure {
+            result.error("settings_unavailable", it.message ?: "无法打开应用详情页", null)
+        }
     }
 
     private fun getInstalledApps(): List<Map<String, String>> {

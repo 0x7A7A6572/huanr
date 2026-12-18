@@ -24,6 +24,8 @@ flutter:
 
   assets:
     - assets/packs/
+    - assets/law_pack/
+    - assets/permission_guide/
 
   fonts:
     - family: WorkSans

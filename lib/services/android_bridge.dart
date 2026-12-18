@@ -123,6 +123,12 @@ class AndroidBridge {
     return ok ?? false;
   }
 
+  /// 立即展开当前悬浮气泡的知识卡（等价点击悬浮气泡后的 expandRedPacket），用于验证点击行为。
+  Future<bool> expandFloatingCard() async {
+    final bool? ok = await _channel.invokeMethod<bool>('expandFloatingCard');
+    return ok ?? false;
+  }
+
   /// 读取各卡片「已记住」后的复习记录：cardId -> {reviewCount, lastRememberedAt,
   /// intervalMs, nextVisibleAt}。nextVisibleAt 为下次可再次出现的毫秒时间戳，
   /// 供卡片库展示「下次约多久再出现」；旧格式已由原生侧迁移。
@@ -158,6 +164,10 @@ class AndroidBridge {
 
   Future<void> openBatterySettings() =>
       _channel.invokeMethod<void>('openBatterySettings');
+
+  /// 打开本应用详情页（右上角 ⋮ 里可「允许受限设置 / 解除授权限制」）。
+  Future<void> openAppDetailsSettings() =>
+      _channel.invokeMethod<void>('openAppDetailsSettings');
 
   Future<void> startMonitoring(String configJson) =>
       _channel.invokeMethod<void>(

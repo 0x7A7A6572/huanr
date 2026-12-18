@@ -30,6 +30,7 @@ class OrcaInput extends StatefulWidget {
     this.backgroundColor = orcaBackground,
     this.borderColor = orcaBorder,
     this.focusedBorderColor = orcaForeground,
+    this.showBorder = true,
     this.prefixIconColor,
     this.suffixIconColor,
     this.errorText,
@@ -60,6 +61,11 @@ class OrcaInput extends StatefulWidget {
   final Color backgroundColor;
   final Color borderColor;
   final Color focusedBorderColor;
+
+  /// 是否画外层容器的 1px 边框。置 false 时普通 / 聚焦 / 错误态都不画框，
+  /// 只保留背景色、圆角与内边距（资料编辑页正文用）。默认 true，
+  /// 全 App 其它输入框样式不受影响。
+  final bool showBorder;
   final Color? prefixIconColor;
   final Color? suffixIconColor;
   final String? errorText;
@@ -109,7 +115,8 @@ class _OrcaInputState extends State<OrcaInput> {
       decoration: BoxDecoration(
         color: widget.backgroundColor,
         borderRadius: BorderRadius.circular(widget.radius),
-        border: Border.all(color: border, width: 1),
+        border:
+            widget.showBorder ? Border.all(color: border, width: 1) : null,
       ),
       child: TextField(
         controller: _controller,

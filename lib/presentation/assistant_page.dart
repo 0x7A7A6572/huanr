@@ -238,7 +238,7 @@ class _AssistantPageState extends State<AssistantPage> {
                 },
                 'tag': <String, Object?>{
                   'type': 'string',
-                  'description': '标签（分类），例如：英语词汇、数学、轻任务',
+                  'description': '标签（分类），例如：英语词汇、数学、学习方法',
                 },
               },
               'required': <String>['front', 'tag'],

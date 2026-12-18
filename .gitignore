@@ -20,3 +20,6 @@ Thumbs.db
 
 # 内部运营稿（视频脚本与提示词），不进公开仓库
 promo/
+
+# 本机 debug 签名备份目录（*.keystore 已忽略，目录整体不进仓库）
+android/keystores/

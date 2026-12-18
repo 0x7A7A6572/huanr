@@ -62,17 +62,34 @@ class _QuizPageState extends State<QuizPage> {
   List<StudyCard> queue = <StudyCard>[];
   int current = 0;
 
+  /// 3 万张卡时按版本号缓存标签与抽卡池，避免每次切页/刷新都全量过滤。
+  List<String>? _cachedTags;
+  int _cachedTagsRevision = -1;
+  List<StudyCard>? _cachedPool;
+  int _cachedPoolRevision = -1;
+  int _cachedPoolFavRevision = -1;
+  String? _cachedPoolTag;
+  bool? _cachedPoolFavoritesOnly;
+
   /// 正在播放心跳动画的卡片 id。
   final Set<int> bursting = <int>{};
 
   HuanriStore get store => widget.store;
 
-  List<String> get tags => store.cards
-      .map((StudyCard card) => card.tag)
-      .where((String value) => value.isNotEmpty)
-      .toSet()
-      .toList()
-    ..sort();
+  List<String> get tags {
+    final int revision = store.cardRevision;
+    final List<String>? cached = _cachedTags;
+    if (cached != null && _cachedTagsRevision == revision) return cached;
+    final List<String> result = store.cards
+        .map((StudyCard card) => card.tag)
+        .where((String value) => value.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    _cachedTags = result;
+    _cachedTagsRevision = revision;
+    return result;
+  }
 
   @override
   void initState() {
@@ -89,14 +106,29 @@ class _QuizPageState extends State<QuizPage> {
 
   /// 当前范围下可刷的卡片。收藏页只放收藏过的。
   List<StudyCard> _sourcePool() {
-    if (favoritesOnly) {
-      return store.cards
-          .where((StudyCard card) => store.isFavorite(card.id))
-          .toList();
+    final int revision = store.cardRevision;
+    final int favRevision = store.favoritesRevision;
+    final List<StudyCard>? cached = _cachedPool;
+    if (cached != null &&
+        _cachedPoolRevision == revision &&
+        _cachedPoolFavRevision == favRevision &&
+        _cachedPoolTag == tag &&
+        _cachedPoolFavoritesOnly == favoritesOnly) {
+      return cached;
     }
-    return store.cards
-        .where((StudyCard card) => tag == null || card.tag == tag)
-        .toList();
+    final List<StudyCard> result = favoritesOnly
+        ? store.cards
+            .where((StudyCard card) => store.isFavorite(card.id))
+            .toList(growable: false)
+        : store.cards
+            .where((StudyCard card) => tag == null || card.tag == tag)
+            .toList(growable: false);
+    _cachedPool = result;
+    _cachedPoolRevision = revision;
+    _cachedPoolFavRevision = favRevision;
+    _cachedPoolTag = tag;
+    _cachedPoolFavoritesOnly = favoritesOnly;
+    return result;
   }
 
   void _buildQueue() {

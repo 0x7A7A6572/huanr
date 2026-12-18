@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import '../domain/models.dart';
+import 'law_pack.dart';
 
 /// 内置资料包（bundled 在 assets/packs/*.json）。
 class ContentPack {
@@ -13,8 +14,10 @@ class ContentPack {
     required this.tag,
     required this.source,
     required this.license,
-    required this.cards,
-  });
+    List<PackCard>? cards,
+    this.countOverride,
+    this.isLazy = false,
+  }) : cards = cards ?? const <PackCard>[];
 
   final String id;
   final String name;
@@ -24,7 +27,13 @@ class ContentPack {
   final String license;
   final List<PackCard> cards;
 
-  int get count => cards.length;
+  /// 大包的市场页只读元信息，卡片在详情页按需分块加载。
+  final bool isLazy;
+
+  /// 大包的卡片不在内存里，用元信息里的数量展示。
+  final int? countOverride;
+
+  int get count => countOverride ?? cards.length;
 
   /// 前几个字母段分组，供分批导入使用。
   static const List<String> letterGroups = <String>[
@@ -66,21 +75,36 @@ class ContentPackLoader {
     'cet4',
     'cet6',
     'npee',
-    'health_tasks',
   ];
 
   static Future<List<ContentPack>> loadAll() async {
     final List<ContentPack> packs = <ContentPack>[];
     for (final String id in packIds) {
       try {
-        final String raw =
-            await rootBundle.loadString('assets/packs/$id.json');
+        final String raw = await rootBundle.loadString('assets/packs/$id.json');
         final Object? decoded = jsonDecode(raw);
         if (decoded is! Map<String, Object?>) continue;
         packs.add(_parse(decoded));
       } catch (_) {
         // 单个包损坏不影响其他包
       }
+    }
+    // 全量法律包很大，只在市场里展示元信息，进入详情后再分块读取。
+    try {
+      final LawPackMeta meta = await LawPackLoader.loadMeta();
+      packs.add(ContentPack(
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        tag: meta.tag,
+        source: meta.source,
+        license: meta.license,
+        cards: const <PackCard>[],
+        countOverride: meta.count,
+        isLazy: true,
+      ));
+    } catch (_) {
+      // 缺少法律包资源时不影响其他内置包
     }
     return packs;
   }

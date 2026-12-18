@@ -189,6 +189,8 @@ extension TriggerTypeMeta on TriggerType {
             'delayMaxSeconds': 300,
             'intervalMinutes': 20,
             'dailyLimit': 8,
+            // 收起态外观：green 绿色气泡 / pill 余额胶囊 / orangeRound 橙色计时球 / random 全部随机
+            'bubbleStyle': 'green',
           },
         TriggerType.revive => <String, Object?>{
             'minutes': 60,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,14 @@ import '../domain/models.dart';
 import '../services/android_bridge.dart';
 
 class HuanriStore extends ChangeNotifier {
+  /// 每个分片最多存多少张卡：避免把几万张卡序列化成一个 0.5GB 字符串。
+  static const int shardSize = 300;
+  static const int currentSchemaVersion = 4;
+
+  /// 监控配置格式版本：v2 起配置里只写卡片索引（id/tag/分片名/位置），
+  /// 正文由原生按需从分片文件读取，改卡删卡不再重写几百 MB 配置。
+  static const int monitorConfigVersion = 2;
+
   final List<StudyRule> rules = <StudyRule>[];
   final List<StudyCard> cards = <StudyCard>[];
 
@@ -35,23 +44,74 @@ class HuanriStore extends ChangeNotifier {
 
   static const int _starterDataVersion = 2;
 
-  /// 数据结构版本：v3 起卡片去掉知识类型，旧 front/back 迁入答案区。
-  static const int _schemaVersion = 3;
+  /// 启动加载是否完成：首屏先渲染，加载完成后再取消轻量进度提示。
+  bool loaded = false;
+
+  /// 数据结构版本：v3 卡片去掉知识类型；v4 卡片正文拆成分片文件，主状态只留索引。
+  static const int _schemaVersion = currentSchemaVersion;
   final AndroidBridge _androidBridge = AndroidBridge();
 
-  String get monitorConfigJson => jsonEncode(<String, Object?>{
-        'rules': rules
-            .map((StudyRule rule) => rule.toJson())
-            .toList(growable: false),
-        'cards': cards
-            .map((StudyCard card) => card.toJson())
-            .toList(growable: false),
-        'quietHours': <String, Object?>{
-          'enabled': quietHoursEnabled,
-          'startHour': quietStartHour,
-          'endHour': quietEndHour,
-        },
-      });
+  /// 卡片正文写在独立分片里，主状态 JSON 只保存分片名与数量。
+  final List<String> _cardShards = <String>[];
+  final Map<int, String> _cardShardById = <int, String>{};
+  final List<StudyCard> _pendingNewCards = <StudyCard>[];
+  int _nextShardId = 1;
+
+  /// 「砍一刀」进度的权威副本，随主状态落盘。
+  /// 分片文件里的 hits 只是上次重写分片时的快照，改一次进度不再重写 5MB 分片。
+  final Map<int, int> _cardHits = <int, int>{};
+
+  /// 卡片/规则/免打扰变化后，监控配置需要重写；纯启动复用磁盘上的现有文件即可。
+  bool _monitorConfigDirty = false;
+
+  /// 列表/筛选缓存用：卡片内容或集合发生变化时递增。
+  int _cardRevision = 0;
+  int get cardRevision => _cardRevision;
+
+  /// 收藏变化的版本号，刷题页用它决定要不要重建收藏池。
+  int _favoritesRevision = 0;
+  int get favoritesRevision => _favoritesRevision;
+
+  /// 兼容旧调用方（原生没给出配置文件路径时的 Binder 回退）：同样是紧凑配置，
+  /// 不再把几万张卡的正文塞进去（那会直接超过 Binder 事务上限）。
+  String get monitorConfigJson {
+    final StringBuffer buffer = StringBuffer()
+      ..write('{"monitorConfigVersion":')
+      ..write(monitorConfigVersion)
+      ..write(',"rules":')
+      ..write(jsonEncode(
+          rules.map((StudyRule rule) => rule.toJson()).toList(growable: false)))
+      ..write(',"quietHours":')
+      ..write(jsonEncode(<String, Object?>{
+        'enabled': quietHoursEnabled,
+        'startHour': quietStartHour,
+        'endHour': quietEndHour,
+      }))
+      ..write(',"cardIndex":[');
+    bool first = true;
+    for (final String entry in _cardIndexEntries()) {
+      if (!first) buffer.write(',');
+      first = false;
+      buffer.write(entry);
+    }
+    buffer.write(']}');
+    return buffer.toString();
+  }
+
+  /// 逐张卡生成监控索引条目 `{"id":..,"tag":..,"shard":..,"i":..}`。
+  /// `i` 只是分片内位置提示：原生读到分片后仍按 id 校验，
+  /// 分片内容变化（命中计数、编辑）时最多退化成一次线性查找，不会显示错卡。
+  Iterable<String> _cardIndexEntries() sync* {
+    final Map<String, int> positionInShard = <String, int>{};
+    for (final StudyCard card in cards) {
+      final String? shard = _cardShardById[card.id];
+      if (shard == null) continue;
+      final int position = positionInShard[shard] ?? 0;
+      positionInShard[shard] = position + 1;
+      yield '{"id":${card.id},"tag":${jsonEncode(card.tag)},'
+          '"shard":${jsonEncode(shard)},"i":$position}';
+    }
+  }
 
   String? get monitorReadinessIssue {
     if (rules.isEmpty) return '先创建至少一条学习提醒规则。';
@@ -96,25 +156,48 @@ class HuanriStore extends ChangeNotifier {
 
   Future<String?> _readStateJson() async {
     final String path = await _resolveStatePath();
-    if (path.isNotEmpty) {
-      final File file = File(path);
-      if (await file.exists()) return file.readAsString();
-      return null;
+    if (path.isEmpty) return _androidBridge.readAppState();
+    final File file = File(path);
+    if (!await file.exists()) return null;
+    // 旧版把 3 万张卡全写进主状态（几百 MB），先在 isolate 里拆成分片再读，
+    // 避免主线程一次性 jsonDecode 大字符串导致卡死。
+    if (await file.length() > 4 * 1024 * 1024) {
+      await compute(_migrateLegacyState, _MigrationArgs(
+        statePath: path,
+        cardsDir: await _resolveCardsDir(),
+      ));
     }
-    return _androidBridge.readAppState();
+    return file.readAsString();
   }
 
   Future<void> load() async {
-    final String? savedState = await _readStateJson();
+    final Stopwatch sw = Stopwatch()..start();
+    _startupLog('load begin', sw);
+    String? savedState = await _readStateJson();
+    _startupLog('read state', sw);
     if (savedState == null) {
       cards.addAll(_starterCards());
       _nextId = cards.length + 1;
       cards.addAll(_additionalStarterCards(_nextId));
-      _nextId += cards.length - 30;
+      _nextId += cards.length - 24;
+      final List<String> shardNames = _assignNewShards(cards, prepend: false);
+      await _writeShardsGrouped(shardNames.toSet());
+      _cardRevision++;
       await _persist();
+      loaded = true;
+      _startupLog('load done (fresh)', sw);
+      notifyListeners();
       return;
     }
+    if (savedState.length > 4 * 1024 * 1024) {
+      // 非文件分支（旧 SharedPreferences）的大状态：同样在 isolate 里迁移。
+      savedState = await compute(_migrateLegacyState, _MigrationArgs(
+        raw: savedState,
+        cardsDir: await _resolveCardsDir(),
+      ));
+    }
     final Object? decoded = jsonDecode(savedState);
+    _startupLog('decode state', sw);
     if (decoded is! Map<String, Object?> ||
         decoded['schemaVersion'] is! int ||
         (decoded['schemaVersion']! as int) < 1 ||
@@ -122,12 +205,13 @@ class HuanriStore extends ChangeNotifier {
       throw const FormatException('本地数据版本不受支持');
     }
     final Object? rawRules = decoded['rules'];
+    final Object? rawShards = decoded['cardShards'];
     final Object? rawCards = decoded['cards'];
     final Object? rawReviewCount = decoded['reviewedToday'];
     final Object? rawStreakDays = decoded['streakDays'];
     final Object? rawReviewedDate = decoded['reviewedDate'];
     if (rawRules is! List<Object?> ||
-        rawCards is! List<Object?> ||
+        (rawShards is! List<Object?> && rawCards is! List<Object?>) ||
         rawReviewCount is! int ||
         rawStreakDays is! int ||
         rawReviewedDate is! String) {
@@ -136,9 +220,21 @@ class HuanriStore extends ChangeNotifier {
     rules
       ..clear()
       ..addAll(_decodeList<StudyRule>(rawRules, StudyRule.fromJson));
-    cards
-      ..clear()
-      ..addAll(_decodeList<StudyCard>(rawCards, StudyCard.fromJson));
+    cards.clear();
+    _cardShardById.clear();
+    _cardShards.clear();
+    final Object? rawNextShard = decoded['nextShardId'];
+    _nextShardId = rawNextShard is int && rawNextShard > 0 ? rawNextShard : 1;
+    if (rawShards is List<Object?>) {
+      _cardShards.addAll(rawShards.whereType<String>());
+      await _loadCardsFromShards();
+      _startupLog('load cards from shards', sw);
+    } else if (rawCards is List<Object?>) {
+      // 小体量的旧 v3 状态：兼容读取，随后改写成分片。
+      cards.addAll(_decodeList<StudyCard>(rawCards, StudyCard.fromJson));
+      final List<String> shardNames = _assignNewShards(cards, prepend: false);
+      await _writeShardsGrouped(shardNames.toSet());
+    }
     final Object? rawNotes = decoded['notes'];
     if (rawNotes is List<Object?>) {
       notes
@@ -150,6 +246,16 @@ class HuanriStore extends ChangeNotifier {
       favorites
         ..clear()
         ..addAll(rawFavorites.whereType<int>());
+    }
+    final Object? rawCardHits = decoded['cardHits'];
+    if (rawCardHits is Map) {
+      _cardHits.clear();
+      rawCardHits.forEach((Object? key, Object? value) {
+        final int? id = key is int ? key : int.tryParse('$key');
+        final int? hits =
+            value is num ? value.toInt() : int.tryParse('$value');
+        if (id != null && hits != null && hits > 0) _cardHits[id] = hits;
+      });
     }
     final Object? starterDataVersion = decoded['starterDataVersion'];
     final int savedStarterVersion =
@@ -189,10 +295,25 @@ class HuanriStore extends ChangeNotifier {
       ...cards.map((StudyCard card) => card.id),
     ].fold<int>(0, (int previous, int id) => id > previous ? id : previous);
     _nextId = greatestId + 1;
+    // 老数据迁移时可能新增了起始卡，补齐它们的分片。
+    if (await _ensureAllCardsSharded()) {
+      // 卡片与分片的归属变了：监控配置里的索引已过期，下次启动服务时重写。
+      _monitorConfigDirty = true;
+    }
+    _startupLog('ensure sharded', sw);
+    _applyCardHits();
+    _cardRevision++;
     if (starterDataVersion != _starterDataVersion ||
         decoded['schemaVersion'] != _schemaVersion) {
       await _persist();
+      _startupLog('persist', sw);
     }
+    loaded = true;
+    _startupLog('load done', sw);
+    notifyListeners();
+    // 首屏已经出来了，再补一次监控配置检查：旧格式（正文全塞在配置里）、
+    // 0 字节或写了一半的配置文件都要换成紧凑索引，提醒服务才读得到卡片。
+    await _refreshMonitorConfigIfNeeded();
   }
 
   List<StudyCard> _starterCards() {
@@ -206,11 +327,6 @@ class HuanriStore extends ChangeNotifier {
           id: nextId++,
           front: front,
           tag: tag,
-        );
-    StudyCard task(String front) => StudyCard(
-          id: nextId++,
-          front: front,
-          tag: '轻任务',
         );
     return <StudyCard>[
       vocabulary('abandon', 'v. 放弃；抛弃'),
@@ -239,12 +355,6 @@ class HuanriStore extends ChangeNotifier {
       knowledge('《中华人民共和国民法典》：民事主体的人身权利、财产权利以及其他合法权益受法律保护。', '法律'),
       knowledge('沉没成本是已经发生且无法收回的成本。做决策时应关注未来的增量收益和成本。', '经济学'),
       knowledge('费曼学习法：尝试用简单语言讲清一个概念，发现讲不清的地方，再回去补足理解。', '学习方法'),
-      task('放下手机，站起来伸展肩颈 20 秒'),
-      task('喝几口水，让眼睛离开屏幕休息一下'),
-      task('回想今天刚学到的一件小事'),
-      task('深呼吸三次，再决定接下来做什么'),
-      task('整理桌面上一个小区域'),
-      task('闭上眼睛休息 10 秒钟'),
     ];
   }
 
@@ -259,11 +369,6 @@ class HuanriStore extends ChangeNotifier {
           id: nextId++,
           front: front,
           tag: tag,
-        );
-    StudyCard task(String front) => StudyCard(
-          id: nextId++,
-          front: front,
-          tag: '轻任务',
         );
 
     return <StudyCard>[
@@ -310,19 +415,9 @@ class HuanriStore extends ChangeNotifier {
       knowledge('地球自转一周约 24 小时，形成昼夜交替；地球公转一周约一年。', '地理'),
       knowledge('纬度表示地点相对赤道的南北位置；经度表示相对本初子午线的东西位置。', '地理'),
       knowledge('水循环包括蒸发、凝结、降水、径流和下渗等过程。', '地理'),
-      knowledge('HTTP 是应用层协议，用于客户端与服务器交换 Web 资源；HTTPS 在传输中加入 TLS 保护。', '计算机'),
-      knowledge('二进制只使用 0 和 1 表示数值；每一位称为一个 bit，8 bit 组成 1 byte。', '计算机'),
-      knowledge('哈希函数把输入映射为固定长度摘要；哈希适合校验与索引，不能直接当作加密使用。', '计算机'),
       knowledge('间隔复习是在逐渐拉长的时间间隔中重复回忆，有助于减缓遗忘。', '学习方法'),
       knowledge('主动回忆是先尝试从记忆中提取答案，再核对资料；比反复阅读更能暴露知识空缺。', '学习方法'),
       knowledge('把大任务拆成下一步可执行的小动作，可以减少启动时的犹豫。', '学习方法'),
-      task('离开屏幕，看向远处约 20 秒'),
-      task('起身活动一下肩颈和手腕'),
-      task('喝几口水，再继续手头的事'),
-      task('用一句话复述刚才看到的重点'),
-      task('清理桌面或手机里一个小角落'),
-      task('做三次缓慢的深呼吸'),
-      task('把接下来要做的第一步写下来'),
     ];
   }
 
@@ -336,30 +431,205 @@ class HuanriStore extends ChangeNotifier {
     }).toList(growable: true);
   }
 
+  /// 卡片分片目录：跟主状态文件放在同一个应用私有目录里。
+  Future<String> _resolveCardsDir() async {
+    final String statePath = await _resolveStatePath();
+    final String base = statePath.isNotEmpty
+        ? File(statePath).parent.path
+        : Directory.systemTemp.path;
+    return '$base${Platform.pathSeparator}huanri_cards';
+  }
+
+  /// 分片解析全部放到后台 isolate，主 isolate 只把结果挂回内存，避免几万张卡卡住首帧。
+  Future<void> _loadCardsFromShards() async {
+    if (_cardShards.isEmpty) return;
+    final String dir = await _resolveCardsDir();
+    final Map<String, List<StudyCard>> parsedShards =
+        await compute(_loadShardsInIsolate, _ShardLoadArgs(
+      dir: dir,
+      shardNames: _cardShards,
+    ));
+    for (final MapEntry<String, List<StudyCard>> entry in parsedShards.entries) {
+      for (final StudyCard card in entry.value) {
+        cards.add(card);
+        _cardShardById[card.id] = entry.key;
+      }
+    }
+  }
+
+  /// 返回是否真的补写了分片（补写过就说明监控配置里的索引需要刷新）。
+  Future<bool> _ensureAllCardsSharded() async {
+    final List<StudyCard> missing = <StudyCard>[];
+    for (final StudyCard card in cards) {
+      if (!_cardShardById.containsKey(card.id)) missing.add(card);
+    }
+    if (missing.isEmpty) return false;
+    final List<String> names = _assignNewShards(missing, prepend: false);
+    await _writeShardsGrouped(names.toSet());
+    return true;
+  }
+
+  /// 把主状态里最新的「砍一刀」进度覆盖到内存卡片上（分片里的 hits 只是快照）。
+  void _applyCardHits() {
+    if (_cardHits.isEmpty) return;
+    for (int index = 0; index < cards.length; index++) {
+      final StudyCard card = cards[index];
+      final int? hits = _cardHits[card.id];
+      if (hits != null && hits != card.hits) {
+        cards[index] = card.copyWith(hits: hits);
+      }
+    }
+  }
+
+  /// 给新卡片分配分片名；导入的新卡放在前面，追加的放在后面，顺序与内存一致。
+  List<String> _assignNewShards(List<StudyCard> newCards,
+      {required bool prepend}) {
+    final List<String> names = <String>[];
+    for (int start = 0; start < newCards.length; start += shardSize) {
+      final int end = start + shardSize < newCards.length
+          ? start + shardSize
+          : newCards.length;
+      final String name =
+          'cards-${_nextShardId.toString().padLeft(8, '0')}.json';
+      _nextShardId++;
+      for (int index = start; index < end; index++) {
+        _cardShardById[newCards[index].id] = name;
+      }
+      names.add(name);
+    }
+    if (prepend) {
+      _cardShards.insertAll(0, names);
+    } else {
+      _cardShards.addAll(names);
+    }
+    return names;
+  }
+
+  /// 一次遍历内存卡片，只重写受影响的分片；序列化与磁盘 IO 全在后台 isolate，
+  /// 主线程只做分组（3 万张卡约几毫秒）。分片被删空时直接删文件并摘掉索引，
+  /// 不再写空 JSON，也不再让主状态里的分片列表越攒越多。
+  Future<void> _writeShardsGrouped(Set<String> names) async {
+    if (names.isEmpty) return;
+    final Map<String, List<Map<String, Object?>>> grouped =
+        <String, List<Map<String, Object?>>>{};
+    for (final StudyCard card in cards) {
+      final String? name = _cardShardById[card.id];
+      if (name == null || !names.contains(name)) continue;
+      (grouped[name] ??= <Map<String, Object?>>[]).add(card.toJson());
+    }
+    final String dir = await _resolveCardsDir();
+    final List<String> emptied =
+        names.where((String name) => !grouped.containsKey(name)).toList();
+    for (final MapEntry<String, List<Map<String, Object?>>> entry
+        in grouped.entries) {
+      // 一个分片一次 isolate 调用：单次消息最多约 5MB，
+      // 删 3 万条时也不会一次性搬运几百 MB 数据。
+      await compute<_ShardWriteArgs, int>(
+        _writeShardInIsolate,
+        _ShardWriteArgs(dir: dir, name: entry.key, cards: entry.value),
+      );
+    }
+    if (emptied.isNotEmpty) {
+      await compute<_ShardDeleteArgs, int>(
+        _deleteShardsInIsolate,
+        _ShardDeleteArgs(dir: dir, names: emptied),
+      );
+      _cardShards.removeWhere(emptied.contains);
+    }
+  }
+
+  /// 监控配置流式写文件：规则 + 免打扰 + 卡片索引（3 万张卡约 2MB）。
+  /// 卡片正文不再进配置，删卡/改卡从「重写 0.5GB」变成「重写 2MB 索引」；
+  /// 只在卡片/规则/免打扰变化时调用，普通复习与设置变更不重写监控配置。
+  Future<void> _writeMonitorConfig({bool start = false}) async {
+    final String path = await _resolveConfigPath();
+    if (path.isEmpty) {
+      final String encoded = monitorConfigJson;
+      if (start) {
+        await _androidBridge.startMonitoring(encoded);
+      } else {
+        await _androidBridge.updateMonitoringConfig(encoded);
+      }
+      _monitorConfigDirty = false;
+      return;
+    }
+    final String dir = await _resolveCardsDir();
+    final File file = File(path);
+    await file.parent.create(recursive: true);
+    final Stopwatch sw = Stopwatch()..start();
+    int indexEntries = 0;
+    await _writeFileAtomically(file, (IOSink sink) async {
+      sink.write('{"monitorConfigVersion":$monitorConfigVersion,"rules":');
+      sink.write(jsonEncode(
+          rules.map((StudyRule rule) => rule.toJson()).toList(growable: false)));
+      sink.write(',"quietHours":');
+      sink.write(jsonEncode(<String, Object?>{
+        'enabled': quietHoursEnabled,
+        'startHour': quietStartHour,
+        'endHour': quietEndHour,
+      }));
+      sink.write(',"cardsDir":');
+      sink.write(jsonEncode(dir));
+      sink.write(',"cardIndex":[');
+      await sink.flush();
+      // 索引分块写并周期性让出事件循环：几万条也不会一次性卡住主线程。
+      final StringBuffer buffer = StringBuffer();
+      int written = 0;
+      for (final String entry in _cardIndexEntries()) {
+        if (written > 0) buffer.write(',');
+        buffer.write(entry);
+        written++;
+        if (written % 2000 == 0) {
+          sink.write(buffer.toString());
+          buffer.clear();
+          await sink.flush();
+          await Future<void>.delayed(Duration.zero);
+        }
+      }
+      sink.write(buffer.toString());
+      sink.write(']}');
+      await sink.flush();
+      indexEntries = written;
+    });
+    _perfLog('monitor config ${await file.length()}B '
+        '(index=$indexEntries, rules=${rules.length})', sw);
+    if (start) {
+      await _androidBridge.startMonitoringFromFile(path);
+    } else {
+      await _androidBridge.updateMonitoringConfigFromFile();
+    }
+    _monitorConfigDirty = false;
+  }
+
   /// 全局免打扰设置（作用于所有触发模式）。
   Future<void> setQuietHours(
       {bool? enabled, int? startHour, int? endHour}) async {
     quietHoursEnabled = enabled ?? quietHoursEnabled;
     quietStartHour = startHour ?? quietStartHour;
     quietEndHour = endHour ?? quietEndHour;
-    await _persist();
+    await _persist(updateMonitor: true);
     notifyListeners();
   }
 
-  Future<void> _persist() async {
+  /// 主状态只存索引与设置；卡片正文在分片文件里。
+  /// [updateMonitor] 仅在规则/卡片/免打扰变化时置 true，避免普通操作重写大配置。
+  Future<void> _persist({bool updateMonitor = false}) async {
+    final Stopwatch sw = Stopwatch()..start();
     final Map<String, Object?> state = <String, Object?>{
       'schemaVersion': _schemaVersion,
       'starterDataVersion': _starterDataVersion,
+      'cardShards': _cardShards,
+      'cardCount': cards.length,
+      'nextShardId': _nextShardId,
       'rules':
           rules.map((StudyRule rule) => rule.toJson()).toList(growable: false),
-      'cards':
-          cards.map((StudyCard card) => card.toJson()).toList(growable: false),
       'reviewedToday': reviewedToday,
       'streakDays': streakDays,
       'reviewedDate': _reviewedDate,
       'notes':
           notes.map((CardNote note) => note.toJson()).toList(growable: false),
       'favorites': favorites.toList(growable: false),
+      'cardHits': _cardHits,
       'llmConfig': llmConfigJson,
       'chatHistory': chatHistoryJson,
       'chatSummary': chatSummary,
@@ -374,22 +644,19 @@ class HuanriStore extends ChangeNotifier {
     if (path.isNotEmpty) {
       final File file = File(path);
       await file.parent.create(recursive: true);
-      await file.writeAsString(encoded, flush: true);
+      await _writeFileAtomically(
+          file, (IOSink sink) async => sink.write(encoded));
     } else {
       await _androidBridge.writeAppState(encoded);
     }
-    final bool monitoring = await _androidBridge.isMonitoring();
-    if (monitoring) {
-      final String configPath = await _resolveConfigPath();
-      if (configPath.isNotEmpty) {
-        final File configFile = File(configPath);
-        await configFile.parent.create(recursive: true);
-        await configFile.writeAsString(monitorConfigJson, flush: true);
-        await _androidBridge.updateMonitoringConfigFromFile();
-      } else {
-        await _androidBridge.updateMonitoringConfig(monitorConfigJson);
+    if (updateMonitor) {
+      _monitorConfigDirty = true;
+      if (await _androidBridge.isMonitoring()) {
+        await _writeMonitorConfig();
       }
     }
+    _perfLog('persist state ${encoded.length} chars '
+        '(cards=${cards.length}, monitor=$updateMonitor)', sw);
   }
 
   Future<void> saveRule(StudyRule? original, StudyRule updated) async {
@@ -403,13 +670,13 @@ class HuanriStore extends ChangeNotifier {
       }
       rules[index] = updated;
     }
-    await _persist();
+    await _persist(updateMonitor: true);
     notifyListeners();
   }
 
   Future<void> removeRule(StudyRule rule) async {
     rules.removeWhere((StudyRule item) => item.id == rule.id);
-    await _persist();
+    await _persist(updateMonitor: true);
     notifyListeners();
   }
 
@@ -430,6 +697,8 @@ class HuanriStore extends ChangeNotifier {
   Future<void> saveCard(StudyCard? original, StudyCard updated) async {
     if (original == null) {
       cards.insert(0, updated);
+      final List<String> names = _assignNewShards(<StudyCard>[updated], prepend: true);
+      await _writeShardsGrouped(names.toSet());
     } else {
       final int index =
           cards.indexWhere((StudyCard card) => card.id == original.id);
@@ -437,8 +706,11 @@ class HuanriStore extends ChangeNotifier {
         throw StateError('要编辑的卡片已不存在');
       }
       cards[index] = updated;
+      final String? name = _cardShardById[updated.id];
+      if (name != null) await _writeShardsGrouped(<String>{name});
     }
-    await _persist();
+    _cardRevision++;
+    await _persist(updateMonitor: true);
     notifyListeners();
   }
 
@@ -454,7 +726,38 @@ class HuanriStore extends ChangeNotifier {
       existingIds.add(card.id);
     }
     cards.insertAll(0, newCards);
-    await _persist();
+    final List<String> names = _assignNewShards(newCards, prepend: true);
+    await _writeShardsGrouped(names.toSet());
+    _cardRevision++;
+    await _persist(updateMonitor: true);
+    notifyListeners();
+  }
+
+  /// 大批量导入时用：先把卡片放进内存，暂不写盘，避免每批都重写整份状态。
+  /// 调用方在全部批次结束后必须调用 [persistNow]。
+  void appendCardsWithoutPersist(List<StudyCard> newCards) {
+    if (newCards.isEmpty) return;
+    final Set<int> existingIds = cards.map((StudyCard card) => card.id).toSet();
+    for (final StudyCard card in newCards) {
+      if (existingIds.contains(card.id)) {
+        throw StateError('导入卡片 ID 重复：${card.id}');
+      }
+      existingIds.add(card.id);
+    }
+    cards.addAll(newCards);
+    _pendingNewCards.addAll(newCards);
+  }
+
+  /// 分批导入结束后一次性落盘，并通知界面刷新。
+  Future<void> persistNow() async {
+    if (_pendingNewCards.isNotEmpty) {
+      final List<String> names =
+          _assignNewShards(_pendingNewCards, prepend: false);
+      _pendingNewCards.clear();
+      await _writeShardsGrouped(names.toSet());
+    }
+    _cardRevision++;
+    await _persist(updateMonitor: true);
     notifyListeners();
   }
 
@@ -466,7 +769,30 @@ class HuanriStore extends ChangeNotifier {
     if (cardIds.isEmpty) {
       throw ArgumentError.value(cardIds, 'cardIds', '至少选择一张卡片');
     }
+    final Stopwatch sw = Stopwatch()..start();
+    final Set<String> affectedShards = <String>{};
+    for (final int id in cardIds) {
+      _cardHits.remove(id);
+      final String? name = _cardShardById.remove(id);
+      if (name != null) affectedShards.add(name);
+    }
     cards.removeWhere((StudyCard card) => cardIds.contains(card.id));
+    // 被删卡片的收藏与笔记一并清掉，否则主状态会一直攒着指向已删卡片的记录。
+    final int favoritesBefore = favorites.length;
+    favorites.removeWhere(cardIds.contains);
+    final bool favoritesChanged = favorites.length != favoritesBefore;
+    notes.removeWhere((CardNote note) => cardIds.contains(note.cardId));
+    // 规则修正：剩余标签集合只算一次。原来每条卡片集规则都要全量扫描几万张卡，
+    // 规则多时是 O(规则数 × 卡片数)。
+    final bool hasCollectionRule = rules.any((StudyRule rule) =>
+        rule.source == ContentSource.collection &&
+        rule.collectionName != '全部卡片');
+    final Set<String> remainingTags = hasCollectionRule
+        ? cards
+            .map((StudyCard card) => card.tag)
+            .where((String tag) => tag.isNotEmpty)
+            .toSet()
+        : const <String>{};
     for (int index = 0; index < rules.length; index++) {
       final StudyRule rule = rules[index];
       if (rule.source == ContentSource.fixed &&
@@ -478,8 +804,7 @@ class HuanriStore extends ChangeNotifier {
         );
       } else if (rule.source == ContentSource.collection &&
           rule.collectionName != '全部卡片' &&
-          !cards.any((StudyCard card) =>
-              card.tag.isNotEmpty && rule.matchesTag(card.tag))) {
+          !remainingTags.any((String tag) => rule.matchesTag(tag))) {
         rules[index] = rule.copyWith(
           source: ContentSource.random,
           collectionName: '全部卡片',
@@ -487,13 +812,30 @@ class HuanriStore extends ChangeNotifier {
         );
       }
     }
-    await _persist();
+    _cardRevision++;
+    if (favoritesChanged) _favoritesRevision++;
+    // 先刷新界面：内存态已经改完，用户立刻看到卡片消失；
+    // 分片重写与状态落盘在后面继续（分片在后台 isolate，主状态只有几 KB～几百 KB）。
     notifyListeners();
+    _perfLog('remove ${cardIds.length} cards -> memory+ui done '
+        '(left=${cards.length}, touchedShards=${affectedShards.length})', sw);
+    await _writeShardsGrouped(affectedShards);
+    _perfLog('remove -> shards flushed', sw);
+    await _persist(updateMonitor: true);
+    _perfLog('remove -> state persisted', sw);
   }
 
-  /// 已掌握的卡片数（砍一刀砍满）。
-  int get masteredCount =>
-      cards.where((StudyCard card) => card.mastered).length;
+  /// 已掌握卡片数，按卡片版本缓存，避免每次构建都全量遍历几万张卡。
+  int? _masteredCountCache;
+  int _masteredCountRevision = -1;
+  int get masteredCount {
+    final int? cached = _masteredCountCache;
+    if (cached != null && _masteredCountRevision == _cardRevision) return cached;
+    final int count = cards.where((StudyCard card) => card.mastered).length;
+    _masteredCountCache = count;
+    _masteredCountRevision = _cardRevision;
+    return count;
+  }
 
   Future<void> markReviewed({int? cardId}) async {
     final String today = _dateKey(DateTime.now());
@@ -504,19 +846,27 @@ class HuanriStore extends ChangeNotifier {
       _reviewedDate = today;
     }
     reviewedToday++;
-    if (cardId != null) markCardHit(cardId, persist: false);
+    if (cardId != null) {
+      markCardHit(cardId, persist: false);
+      _cardRevision++;
+    }
     await _persist();
     notifyListeners();
   }
 
   /// 「砍一刀」进度 +1（同一张卡累计记住次数）。
+  /// 进度只写进主状态的 cardHits（几百 KB），不再为此重写整个 5MB 分片文件：
+  /// 刷题连续滑动时，原来每滑一次都要序列化并落盘一个分片。
   void markCardHit(int cardId, {bool persist = true}) {
     for (int index = 0; index < cards.length; index++) {
       final StudyCard card = cards[index];
       if (card.id != cardId) continue;
       if (card.mastered) return;
-      cards[index] = card.copyWith(hits: card.hits + 1);
+      final int hits = card.hits + 1;
+      cards[index] = card.copyWith(hits: hits);
+      _cardHits[cardId] = hits;
       if (persist) {
+        _cardRevision++;
         _persist();
         notifyListeners();
       }
@@ -559,6 +909,7 @@ class HuanriStore extends ChangeNotifier {
 
   Future<void> toggleFavorite(int cardId) async {
     if (!favorites.remove(cardId)) favorites.add(cardId);
+    _favoritesRevision++;
     await _persist();
     notifyListeners();
   }
@@ -578,19 +929,215 @@ class HuanriStore extends ChangeNotifier {
   /// 启动提醒服务：先把监控配置写入私有文件，再让原生按路径读取，
   /// 避免大配置 JSON 超过 Binder 事务上限。
   Future<void> startMonitoring() async {
-    final String configPath = await _resolveConfigPath();
-    if (configPath.isEmpty) {
-      await _androidBridge.startMonitoring(monitorConfigJson);
+    final String path = await _resolveConfigPath();
+    // 启动/服务重启时复用磁盘上的现有配置，不再无条件全量重写 0.5GB 文件。
+    // 只有卡片/规则/免打扰真正变化（_monitorConfigDirty）或文件不是当前格式时才重写。
+    if (path.isNotEmpty &&
+        !_monitorConfigDirty &&
+        await _monitorConfigIsCurrent(path)) {
+      await _androidBridge.startMonitoringFromFile(path);
       return;
     }
-    final File configFile = File(configPath);
-    await configFile.parent.create(recursive: true);
-    await configFile.writeAsString(monitorConfigJson, flush: true);
-    await _androidBridge.startMonitoringFromFile(configPath);
+    await _writeMonitorConfig(start: true);
+  }
+
+  /// 磁盘上的监控配置是不是当前格式：只读开头 128 字节看版本号，
+  /// 绝不为判断格式去读整个文件（旧格式配置可能有几百 MB）。
+  Future<bool> _monitorConfigIsCurrent(String path) async {
+    final File file = File(path);
+    try {
+      if (!await file.exists()) return false;
+      if (await file.length() <= 0) return false;
+      final RandomAccessFile raf = await file.open();
+      try {
+        final List<int> head = await raf.read(128);
+        return utf8
+            .decode(head, allowMalformed: true)
+            .contains('"monitorConfigVersion":$monitorConfigVersion');
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 配置过期（旧格式 / 0 字节 / 半截）时标记为脏：提醒服务正在跑就立刻重写，
+  /// 没跑就等下次开启服务时重写，避免启动阶段白白写一遍文件。
+  Future<void> _refreshMonitorConfigIfNeeded() async {
+    final String path = await _resolveConfigPath();
+    if (path.isEmpty) return;
+    if (await _monitorConfigIsCurrent(path)) return;
+    _monitorConfigDirty = true;
+    try {
+      if (await _androidBridge.isMonitoring()) {
+        await _writeMonitorConfig();
+      }
+    } catch (_) {
+      // 原生接口不可用（例如桌面端调试）时忽略，下次开启服务再补写。
+    }
   }
 
   String _dateKey(DateTime date) {
     final DateTime day = DateTime(date.year, date.month, date.day);
     return '${day.year.toString().padLeft(4, '0')}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}';
   }
+}
+
+void _startupLog(String phase, Stopwatch sw) {
+  if (kDebugMode) {
+    debugPrint('[huanri-startup] $phase: ${sw.elapsedMilliseconds}ms');
+  }
+}
+
+/// 数据写入耗时（删除卡片 / 主状态落盘 / 监控配置重写）。
+/// 只在 debug 构建打印，真机用 `adb logcat | findstr huanri-perf` 就能复核卡顿是否消失。
+void _perfLog(String phase, Stopwatch sw) {
+  if (kDebugMode) {
+    debugPrint('[huanri-perf] $phase: ${sw.elapsedMilliseconds}ms');
+  }
+}
+
+class _ShardLoadArgs {
+  const _ShardLoadArgs({required this.dir, required this.shardNames});
+
+  final String dir;
+  final List<String> shardNames;
+}
+
+/// 后台 isolate：逐个分片读文件并解析成 StudyCard，一次性返回给主 isolate。
+Future<Map<String, List<StudyCard>>> _loadShardsInIsolate(
+    _ShardLoadArgs args) async {
+  final Map<String, List<StudyCard>> result = <String, List<StudyCard>>{};
+  for (final String name in args.shardNames) {
+    final File file = File('${args.dir}${Platform.pathSeparator}$name');
+    if (!await file.exists()) continue;
+    try {
+      final Object? decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map || decoded['cards'] is! List<Object?>) continue;
+      final List<StudyCard> parsed = <StudyCard>[];
+      for (final Object? item in decoded['cards'] as List<Object?>) {
+        if (item is! Map<String, Object?>) continue;
+        parsed.add(StudyCard.fromJson(item));
+      }
+      result[name] = parsed;
+    } catch (_) {
+      // 单个分片损坏时跳过，不影响其余资料。
+    }
+  }
+  return result;
+}
+
+class _ShardWriteArgs {
+  const _ShardWriteArgs(
+      {required this.dir, required this.name, required this.cards});
+
+  final String dir;
+  final String name;
+  final List<Map<String, Object?>> cards;
+}
+
+/// 后台 isolate：序列化并原子写出一个分片文件（最多 [HuanriStore.shardSize] 张卡）。
+Future<int> _writeShardInIsolate(_ShardWriteArgs args) async {
+  final Directory dir = Directory(args.dir);
+  await dir.create(recursive: true);
+  final File file = File('${dir.path}${Platform.pathSeparator}${args.name}');
+  await _writeFileAtomically(file, (IOSink sink) async {
+    sink.write('{"cards":[');
+    bool first = true;
+    for (final Map<String, Object?> card in args.cards) {
+      if (!first) sink.write(',');
+      first = false;
+      sink.write(jsonEncode(card));
+    }
+    sink.write(']}');
+  });
+  return args.cards.length;
+}
+
+class _ShardDeleteArgs {
+  const _ShardDeleteArgs({required this.dir, required this.names});
+
+  final String dir;
+  final List<String> names;
+}
+
+/// 后台 isolate：批量删除已经清空的分片文件（删 3 万条时会一次剩下上百个）。
+Future<int> _deleteShardsInIsolate(_ShardDeleteArgs args) async {
+  int deleted = 0;
+  for (final String name in args.names) {
+    final File file = File('${args.dir}${Platform.pathSeparator}$name');
+    try {
+      if (await file.exists()) {
+        await file.delete();
+        deleted++;
+      }
+    } catch (_) {
+      // 删不掉只留下一个空分片文件，下次重写会覆盖它，不影响数据正确性。
+    }
+  }
+  return deleted;
+}
+
+/// 先写 `<目标名>.tmp` 再 rename 覆盖：写到一半被杀不会留下 0 字节或半截文件
+/// （真机上监控配置曾被写成 0 字节，提醒服务因此读不到任何卡片）。
+Future<void> _writeFileAtomically(
+    File target, Future<void> Function(IOSink sink) write) async {
+  final File tmp = File('${target.path}.tmp');
+  final IOSink sink = tmp.openWrite();
+  try {
+    await write(sink);
+    await sink.flush();
+  } finally {
+    await sink.close();
+  }
+  await tmp.rename(target.path);
+}
+
+class _MigrationArgs {
+  const _MigrationArgs({this.raw, this.statePath, required this.cardsDir});
+
+  final String? raw;
+  final String? statePath;
+  final String cardsDir;
+}
+
+/// 在 isolate 里把旧版「一张大 JSON 装全部卡片」迁移成分片文件。
+/// 结果写回状态文件；只有非文件分支才把新状态返回给调用方。
+Future<String> _migrateLegacyState(_MigrationArgs args) async {
+  final String raw = args.raw ?? await File(args.statePath!).readAsString();
+  final Object? decoded = jsonDecode(raw);
+  if (decoded is! Map<String, Object?>) {
+    throw const FormatException('本地数据结构错误');
+  }
+  final Object? rawCards = decoded['cards'];
+  final List<Object?> source =
+      rawCards is List<Object?> ? rawCards : const <Object?>[];
+  final Directory dir = Directory(args.cardsDir);
+  await dir.create(recursive: true);
+  final List<String> shards = <String>[];
+  for (int start = 0; start < source.length; start += HuanriStore.shardSize) {
+    final int end = start + HuanriStore.shardSize < source.length
+        ? start + HuanriStore.shardSize
+        : source.length;
+    final String name =
+        'cards-${(shards.length + 1).toString().padLeft(8, '0')}.json';
+    await File('${dir.path}${Platform.pathSeparator}$name').writeAsString(
+      jsonEncode(<String, Object?>{'cards': source.sublist(start, end)}),
+      flush: true,
+    );
+    shards.add(name);
+  }
+  final Map<String, Object?> next = <String, Object?>{...decoded};
+  next['schemaVersion'] = HuanriStore.currentSchemaVersion;
+  next['cardShards'] = shards;
+  next['cardCount'] = source.length;
+  next['nextShardId'] = shards.length + 1;
+  next.remove('cards');
+  final String encoded = jsonEncode(next);
+  if (args.statePath != null) {
+    await File(args.statePath!).writeAsString(encoded, flush: true);
+    return '';
+  }
+  return encoded;
 }

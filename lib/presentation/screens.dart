@@ -10,8 +10,10 @@ import '../services/url_opener.dart';
 
 import 'assistant_page.dart';
 import 'content_pack_page.dart';
+import 'link_import_page.dart';
 import 'markdown_view.dart';
 import 'orca_input.dart';
+import 'permission_guide.dart';
 import 'quiz_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -25,6 +27,15 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   int selectedTab = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    // 首次进 App 且关键权限没给时弹一次引导；标记落本地，之后启动不再弹。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      maybeShowFirstRunPermissionGuide(context, bridge: AndroidBridge());
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -126,18 +137,28 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
   bool accessibilityFallback = false;
   bool monitoring = false;
   bool loaded = false;
+  bool _storeReadyChecked = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.store.addListener(_onStoreChanged);
     _refreshStatus();
   }
 
   @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// 首屏先渲染，store 后台加载完成后再刷新一次权限/服务状态（含自动拉起服务）。
+  void _onStoreChanged() {
+    if (_storeReadyChecked || !widget.store.loaded) return;
+    _storeReadyChecked = true;
+    _refreshStatus();
   }
 
   @override
@@ -185,20 +206,27 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
   Future<void> _toggleMonitoring() async {
     if (monitoring) {
       await bridge.stopMonitoring();
-    } else if (!overlayAccess) {
-      await bridge.openOverlaySettings();
-    } else if (!notificationAccess) {
-      await bridge.requestNotificationPermission();
-    } else if (!usageAccess && !accessibilityFallback) {
-      await bridge.openUsageSettings();
-    } else {
-      final String? readinessIssue = widget.store.monitorReadinessIssue;
-      if (readinessIssue != null) {
-        showInfo(context, '还差一点准备', readinessIssue);
-        return;
-      }
-      await widget.store.startMonitoring();
+      await _refreshStatus();
+      return;
     }
+    // 权限不全时先弹一页式引导，讲清「为什么需要 / 不开会怎样」，不再直接跳系统设置。
+    final PermissionSnapshot snapshot = PermissionSnapshot(
+      usageAccess: usageAccess,
+      accessibility: accessibilityFallback,
+      overlay: overlayAccess,
+      notification: notificationAccess,
+    );
+    if (snapshot.hasMissing) {
+      await showPermissionGuide(context, bridge: bridge, snapshot: snapshot);
+      await _refreshStatus();
+      return;
+    }
+    final String? readinessIssue = widget.store.monitorReadinessIssue;
+    if (readinessIssue != null) {
+      showInfo(context, '还差一点准备', readinessIssue);
+      return;
+    }
+    await widget.store.startMonitoring();
     await _refreshStatus();
   }
 
@@ -688,6 +716,13 @@ class _CardsPageState extends State<CardsPage> {
   String? activeTag;
   bool showFilters = false;
 
+  /// 3 万张卡时避免每次 rebuild 都全量扫描/排序：按版本号缓存筛选结果与标签。
+  List<StudyCard>? _cachedFiltered;
+  List<String>? _cachedTags;
+  int _cachedCardRevision = -1;
+  String _cachedQuery = '';
+  String? _cachedTag;
+
   HuanriStore get store => widget.store;
 
   /// 读取原生侧各卡片「已记住」后的 nextVisibleAt，用于卡片库展示下次出现时间。
@@ -733,21 +768,42 @@ class _CardsPageState extends State<CardsPage> {
     return '${(hours / 24).ceil()} 天';
   }
 
-  List<String> get allTags => store.cards
-      .map((StudyCard card) => card.tag)
-      .where((String tag) => tag.isNotEmpty)
-      .toSet()
-      .toList()
-    ..sort();
+  List<String> get allTags {
+    final int revision = store.cardRevision;
+    final List<String>? cached = _cachedTags;
+    if (cached != null && _cachedCardRevision == revision) return cached;
+    final List<String> tags = store.cards
+        .map((StudyCard card) => card.tag)
+        .where((String tag) => tag.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    _cachedTags = tags;
+    _cachedCardRevision = revision;
+    return tags;
+  }
 
   List<StudyCard> get filteredCards {
     final String query = searchQuery.trim().toLowerCase();
-    return store.cards.where((StudyCard card) {
+    final int revision = store.cardRevision;
+    final List<StudyCard>? cached = _cachedFiltered;
+    if (cached != null &&
+        _cachedCardRevision == revision &&
+        _cachedQuery == query &&
+        _cachedTag == activeTag) {
+      return cached;
+    }
+    final List<StudyCard> result = store.cards.where((StudyCard card) {
       if (activeTag != null && card.tag != activeTag) return false;
       if (query.isEmpty) return true;
       return card.front.toLowerCase().contains(query) ||
           card.tag.toLowerCase().contains(query);
-    }).toList();
+    }).toList(growable: false);
+    _cachedFiltered = result;
+    _cachedCardRevision = revision;
+    _cachedQuery = query;
+    _cachedTag = activeTag;
+    return result;
   }
 
   @override
@@ -1515,6 +1571,25 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
             const SizedBox(height: 8),
             Card(
               child: Column(children: <Widget>[
+                ListTile(
+                    leading: const Icon(Icons.tune_rounded,
+                        color: muted, size: 20),
+                    title: const Text('为什么要这些权限 / 开启步骤',
+                        style: TextStyle(fontSize: 14, color: ink)),
+                    subtitle: const Text(
+                        '外部安装的应用要先「允许受限设置」，按步骤来',
+                        style: TextStyle(fontSize: 12, color: muted)),
+                    trailing: const Icon(Icons.chevron_right_rounded,
+                        color: muted, size: 18),
+                    onTap: () async {
+                      final PermissionSnapshot snapshot =
+                          await PermissionSnapshot.read(bridge);
+                      if (!context.mounted) return;
+                      await showPermissionGuide(
+                          context, bridge: bridge, snapshot: snapshot);
+                      await _refreshStatus();
+                    }),
+                const Divider(height: 1, indent: 50, color: orcaBorder),
                 PermissionRow(
                     icon: Icons.query_stats_rounded,
                     label: '使用情况访问权限',
@@ -1673,7 +1748,12 @@ class _RuleFormPageState extends State<RuleFormPage> {
   List<InstalledApplication> installedApps = <InstalledApplication>[];
   String? appLoadError;
   bool loadingApps = false;
+  List<String>? _cachedCollections;
+  int _cachedCollectionsRevision = -1;
   List<String> get availableCollections {
+    final int revision = widget.store.cardRevision;
+    final List<String>? cached = _cachedCollections;
+    if (cached != null && _cachedCollectionsRevision == revision) return cached;
     final List<String> tags = widget.store.cards
         .map<String>((StudyCard card) => card.tag)
         .where((String tag) => tag.isNotEmpty)
@@ -1682,11 +1762,14 @@ class _RuleFormPageState extends State<RuleFormPage> {
       ..sort();
     final bool hasUntagged =
         widget.store.cards.any((StudyCard card) => card.tag.isEmpty);
-    return <String>[
+    final List<String> result = <String>[
       ...tags.map<String>((String tag) => '$tag集'),
       if (hasUntagged) '未分类',
       '全部卡片',
     ];
+    _cachedCollections = result;
+    _cachedCollectionsRevision = revision;
+    return result;
   }
 
   late String appName;
@@ -1775,7 +1858,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
         return '首飘 ${mode.intOf('delayMinSeconds', 60) ~/ 60}-'
             '${mode.intOf('delayMaxSeconds', 300) ~/ 60} 分钟 · '
             '每 ${mode.intOf('intervalMinutes', 20)} 分钟 · '
-            '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 个'}';
+            '每天 ${dailyLimit <= 0 ? '不限' : '$dailyLimit 个'} · '
+            '${_bubbleStyleLabel(_bubbleStyle(mode))}';
       case TriggerType.revive:
         return '连续用满 ${mode.intOf('minutes', 60)} 分钟 · '
             '${mode.closeSummary}';
@@ -1999,6 +2083,22 @@ class _RuleFormPageState extends State<RuleFormPage> {
               const Divider(height: 26, color: orcaBorder),
               closeSection,
             ],
+            if (type == TriggerType.floating)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  // 直接展开知识卡（等价悬浮气泡点击后 expandRedPacket），
+                  // 用来和「立即测试」配合验证三挂件的点击行为
+                  onPressed: () => bridge.expandFloatingCard(),
+                  icon: const Icon(Icons.article_outlined, size: 16),
+                  label: const Text('直接看知识卡'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: ink,
+                    visualDensity: VisualDensity.compact,
+                    textStyle: const TextStyle(fontSize: 13),
+                  ),
+                ),
+              ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
@@ -2353,8 +2453,52 @@ class _RuleFormPageState extends State<RuleFormPage> {
               ),
           ]),
           // 通知/悬浮现在固定展示真实资料内容，不再需要「直接显示资料」开关
+          if (isFloating) ...<Widget>[
+            label('气泡样式（收起时长什么样）'),
+            Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+              for (final MapEntry<String, String> entry in <String, String>{
+                'green': '绿色气泡',
+                'pill': '余额胶囊',
+                'orangeRound': '橙色计时球',
+                'random': '全部随机',
+              }.entries)
+                orcaChip(
+                  entry.value,
+                  selected: (_bubbleStyle(mode) == entry.key),
+                  onSelected: () => _updateMode(
+                      TriggerType.floating, <String, Object?>{'bubbleStyle': entry.key}),
+                ),
+            ]),
+            const SizedBox(height: 4),
+            Text(
+              _bubbleStyleHint(_bubbleStyle(mode)),
+              style: const TextStyle(fontSize: 11, color: muted),
+            ),
+          ],
         ]);
   }
+
+  /// floating 模式收起态样式：green（默认）/ pill / orangeRound / random。
+  String _bubbleStyle(RuleMode mode) {
+    final String value = '${mode.config['bubbleStyle'] ?? 'green'}';
+    return <String>{'green', 'pill', 'orangeRound', 'random'}.contains(value)
+        ? value
+        : 'green';
+  }
+
+  String _bubbleStyleLabel(String style) => switch (style) {
+        'pill' => '余额胶囊',
+        'orangeRound' => '橙色计时球',
+        'random' => '全部随机',
+        _ => '绿色气泡',
+      };
+
+  String _bubbleStyleHint(String style) => switch (style) {
+        'green' => '「滑1次 得余额」+「滑5次得」按钮，点气泡展开知识卡，点 ✕ 关闭',
+        'pill' => '「余额0.11元 >」浅黄胶囊，点胶囊展开知识卡',
+        'orangeRound' => '「看02:29 得8000」橙色圆，点圆展开知识卡',
+        _ => '每次弹出时从三种样式里随机一种',
+      };
 
   List<int> _cooldownOptions(TriggerType type) => switch (type) {
         TriggerType.notification => <int>[300, 600, 1800, 3600, 7200],
@@ -3019,6 +3163,7 @@ class _CardFormPageState extends State<CardFormPage> {
   late final TextEditingController contentController;
   late final FocusNode contentFocusNode;
   String tag = '';
+  /// 打开已有资料默认先看渲染效果；新建资料仍直接进入编辑。
   bool previewing = false;
 
   @override
@@ -3028,6 +3173,7 @@ class _CardFormPageState extends State<CardFormPage> {
         TextEditingController(text: widget.original?.front ?? '');
     contentFocusNode = FocusNode();
     tag = widget.original?.tag ?? '';
+    previewing = widget.original != null;
   }
 
   @override
@@ -3363,6 +3509,9 @@ class _CardFormPageState extends State<CardFormPage> {
       textInputAction: TextInputAction.newline,
       contentPadding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
       radius: orcaRadiusLg,
+      // 老板要求：编辑资料时正文输入区不要那个可见外框（普通/聚焦都不画），
+      // 内边距、编辑/预览切换、保存与底部工具条都保持原样。
+      showBorder: false,
       style: const TextStyle(fontSize: 15, height: 1.6, color: ink),
       hintStyle: const TextStyle(fontSize: 14, height: 1.6, color: orcaRing),
     );
@@ -3437,14 +3586,6 @@ class _CardFormPageState extends State<CardFormPage> {
                   _insertAnswerBlock),
               _toolButton(Icons.videocam_outlined, '视频', _pickVideo),
               _toolButton(Icons.audiotrack_rounded, '音频', _pickAudio),
-              _toolButton(
-                previewing
-                    ? Icons.edit_outlined
-                    : Icons.visibility_outlined,
-                previewing ? '编辑' : '预览',
-                () => setState(() => previewing = !previewing),
-                active: previewing,
-              ),
             ],
           ),
         ),
@@ -3463,6 +3604,14 @@ class _CardFormPageState extends State<CardFormPage> {
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context)),
         actions: <Widget>[
+          TextButton.icon(
+            onPressed: () => setState(() => previewing = !previewing),
+            icon: Icon(
+              previewing ? Icons.edit_outlined : Icons.visibility_outlined,
+              size: 17,
+            ),
+            label: Text(previewing ? '编辑' : '预览'),
+          ),
           TextButton(onPressed: _save, child: const Text('保存'))
         ],
       ),
@@ -3533,7 +3682,7 @@ class _CardFormPageState extends State<CardFormPage> {
               child: previewing ? _buildPreview() : _buildEditor(),
             ),
           ),
-          _buildToolbar(),
+          if (!previewing) _buildToolbar(),
         ],
       ),
     );
@@ -3652,6 +3801,12 @@ class _BatchImportPageState extends State<BatchImportPage> {
             icon: const Icon(Icons.arrow_back_rounded),
             onPressed: () => Navigator.pop(context)),
         actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                      builder: (BuildContext context) =>
+                          LinkImportPage(store: widget.store))),
+              child: const Text('从链接导入')),
           TextButton(
               onPressed: () => showInfo(context, '导入格式', formatHint),
               child: const Text('格式说明'))

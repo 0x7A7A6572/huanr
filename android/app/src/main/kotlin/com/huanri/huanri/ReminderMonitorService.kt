@@ -101,6 +101,16 @@ class ReminderMonitorService : Service() {
     private lateinit var usageStatsManager: UsageStatsManager
     private lateinit var windowManager: WindowManager
     private var configJson = ""
+    /** 配置字符串没变时复用已解析的卡片列表，避免每次触发都解析大 JSON。 */
+    private var cachedConfigRef: String? = null
+    private var cachedCards: List<JSONObject>? = null
+    /** 卡片正文所在的分片目录（配置 v2 的 cardsDir），配置更新时重置。 */
+    private var cachedCardsDir: String? = null
+    /** 最近读过的分片正文，最多 [SHARD_CACHE_SIZE] 个；键为分片名，值带失效标记。 */
+    private val shardCache = LinkedHashMap<String, ShardEntry>()
+    /** 规则同样按配置字符串引用缓存：monitorUsage 每次轮询都会调 readRules。 */
+    private var cachedRulesRef: String? = null
+    private var cachedRules: List<JSONObject>? = null
     private var lastEventTimestamp = 0L
     private var foregroundPackage = ""
     private var foregroundSince = 0L
@@ -127,6 +137,9 @@ class ReminderMonitorService : Service() {
     private var redPacketCircleView: View? = null
     private var redPacketParams: WindowManager.LayoutParams? = null
     private var redPacketCircleSize = 0
+    private var redPacketBubbleWidth = 0
+    private var redPacketBubbleHeight = 0
+    private var redPacketCloseButton: View? = null
     private var redPacketCardWidth = 0
     private var redPacketExpanded = false
     private var redPacketTuckTask: Runnable? = null
@@ -166,6 +179,12 @@ class ReminderMonitorService : Service() {
     private var reminderClosing = false
     /** 插屏小弹窗的面板 View（收起的缩放/淡出作用在它上面，遮罩单独淡出）。 */
     private var reminderPopupPanel: View? = null
+
+    /** 配置超过该大小时 readText() 会直接 OOM（3 万卡约 0.5GB），启动阶段跳过读取。 */
+    private val MAX_CONFIG_FILE_BYTES = 64L * 1024 * 1024
+
+    /** 一个已解析的分片文件内容，stamp 用「大小:修改时间」判定是否已被 Flutter 侧重写。 */
+    private class ShardEntry(val stamp: String, val cards: JSONArray)
 
     /** 某个广告展示层的关闭策略：手动 / 倒计时后自动 / 倒计时后可手动。 */
     private data class ClosePolicy(val method: String, val seconds: Int)
@@ -227,6 +246,7 @@ class ReminderMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val startMs = System.currentTimeMillis()
         createNotificationChannel()
         startAsForegroundService()
         val previousConfig = configJson
@@ -236,7 +256,19 @@ class ReminderMonitorService : Service() {
             // 配置走私有文件，避免超过 Binder 事务上限
             val file = java.io.File(requestedConfigPath)
             if (file.exists()) {
-                configJson = runCatching { file.readText() }.getOrDefault("")
+                if (file.length() > MAX_CONFIG_FILE_BYTES) {
+                    android.util.Log.w(
+                        "HuanriStartup",
+                        "config file too large ${file.length()}B, skip read to avoid OOM",
+                    )
+                } else {
+                    val readMs = System.currentTimeMillis()
+                    configJson = runCatching { file.readText() }.getOrDefault("")
+                    android.util.Log.d(
+                        "HuanriStartup",
+                        "config read ${System.currentTimeMillis() - readMs}ms bytes=${configJson.length}",
+                    )
+                }
             }
         } else if (!requestedConfig.isNullOrBlank()) {
             configJson = requestedConfig
@@ -248,7 +280,14 @@ class ReminderMonitorService : Service() {
             // 系统重启服务时 intent 为空：先读约定的私有配置文件，再回退 SharedPreferences
             val defaultConfigFile = java.io.File(filesDir, DEFAULT_CONFIG_FILE_NAME)
             if (defaultConfigFile.exists()) {
-                configJson = runCatching { defaultConfigFile.readText() }.getOrDefault("")
+                if (defaultConfigFile.length() > MAX_CONFIG_FILE_BYTES) {
+                    android.util.Log.w(
+                        "HuanriStartup",
+                        "default config too large ${defaultConfigFile.length()}B, skip read to avoid OOM",
+                    )
+                } else {
+                    configJson = runCatching { defaultConfigFile.readText() }.getOrDefault("")
+                }
             }
             if (configJson.isBlank()) {
                 configJson = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -256,6 +295,9 @@ class ReminderMonitorService : Service() {
                     .orEmpty()
             }
         }
+        // 配置换了：分片目录与正文缓存都要重来，否则会读到旧分片内容。
+        cachedCardsDir = null
+        shardCache.clear()
         val preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         monitorMode = preferences.getString(MODE_KEY, MODE_USAGE) ?: MODE_USAGE
         if (configJson.isBlank()) {
@@ -277,6 +319,10 @@ class ReminderMonitorService : Service() {
             val testConfig = intent.getStringExtra(EXTRA_TEST_CONFIG).orEmpty()
             handler.postDelayed({ runTestAdMode(testMode, testConfig) }, 600L)
         }
+        android.util.Log.d(
+            "HuanriStartup",
+            "service onStartCommand ${System.currentTimeMillis() - startMs}ms configBytes=${configJson.length}",
+        )
         return START_STICKY
     }
 
@@ -1067,9 +1113,30 @@ class ReminderMonitorService : Service() {
             } else {
                 null
             }
-            showRedPacket(ruleId, bubbleText)
+            val bubbleStyle = resolveBubbleStyle(rule)
+            showRedPacket(ruleId, bubbleText, bubbleStyle)
             return
         }
+    }
+
+    /**
+     * 悬浮气泡「收起态」的样式（老板 2026-12-17 拍板方案 B，贴近拼多多原文案）：
+     * 只决定收起态长什么样，触发/拖拽/吸边/自动缩边/展开知识卡/✕ 冷却全部沿用原逻辑。
+     * 配置在 floating 模式的 config.bubbleStyle：green / pill / orangeRound / random。
+     */
+    private fun resolveBubbleStyle(rule: JSONObject?): String {
+        val configured = if (rule != null) {
+            modeConfigString(rule, "floating", "bubbleStyle", "bubbleStyle", "green")
+        } else {
+            "green"
+        }
+        val style = when (configured) {
+            "pill" -> "pill"
+            "orangeRound" -> "orangeRound"
+            "random" -> listOf("green", "pill", "orangeRound").random()
+            else -> "green"
+        }
+        return style
     }
 
     /**
@@ -1077,7 +1144,11 @@ class ReminderMonitorService : Service() {
      * 收起态是半透明圆形红包（一半露在屏幕外），点击展开成圆角知识卡直接显示资料，
      * 再点收起。不点击不会消失。
      */
-    private fun showRedPacket(ruleId: String, bubbleOverride: String? = null): Boolean {
+    private fun showRedPacket(
+        ruleId: String,
+        bubbleOverride: String? = null,
+        bubbleStyle: String = "green",
+    ): Boolean {
         // 旧气泡还在时先清掉，保证测试/重新出现都能看到
         if (redPacketView != null) removeRedPacket()
         if (!Settings.canDrawOverlays(this)) {
@@ -1090,28 +1161,37 @@ class ReminderMonitorService : Service() {
         }
         return try {
             val metrics = resources.displayMetrics
-            val circleSize = dp(56)
-            val packetSize = dp(42)
-            // 收起态：无白色背景，直接展示图标（红包图或微信 logo，随机）
-            val useBadge = kotlin.random.Random.nextBoolean()
-            val circle = FrameLayout(this).apply {
-                background = null
-                addView(
-                    ImageView(this@ReminderMonitorService).apply {
-                        if (useBadge) {
-                            setImageResource(R.drawable.ic_wechat_logo)
-                        } else {
-                            setImageBitmap(bitmap)
-                        }
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                    },
-                    FrameLayout.LayoutParams(packetSize, packetSize, Gravity.CENTER),
-                )
+            // 收起态按 bubbleStyle 三选一（老板拍板方案 B，贴近参考图文案，数字为示例显示、不做真钱账）
+            val circle: View
+            val circleWidth: Int
+            val circleHeight: Int
+            when (bubbleStyle) {
+                "pill" -> {
+                    circle = buildPillBubble()
+                    circleWidth = dp(122)
+                    circleHeight = dp(34)
+                }
+                "orangeRound" -> {
+                    circle = buildOrangeRoundBubble()
+                    circleWidth = dp(80)
+                    circleHeight = dp(80)
+                }
+                else -> {
+                    circle = buildGreenBubble(bitmap, bubbleOverride)
+                    circleWidth = dp(84)
+                    circleHeight = dp(84)
+                }
             }
+            // 现有逻辑里 `circleSize` 是「吸附/收起/缩边」用的主宽度；胶囊是横向的，
+            // 宽度和高度分开记（redPacketBubbleWidth / Height），吸边定位按宽度算。
+            val circleSize = circleWidth
+            redPacketBubbleWidth = circleWidth
+            redPacketBubbleHeight = circleHeight
+            redPacketCloseButton = null
             // 展开态：圆角知识卡（标题行 + 资料内容）
             val cardWidth = (metrics.widthPixels * 0.82f).toInt().coerceAtMost(dp(430))
             val rule = readRules().firstOrNull { it.optInt("id").toString() == ruleId }
-            val card = if (rule != null) chooseCard(rule) else readCards().randomOrNull()
+            val card = if (rule != null) chooseCard(rule) else randomCard()
             val content = if (card == null) {
                 "暂无学习资料，去资料库添加一条吧"
             } else {
@@ -1176,13 +1256,13 @@ class ReminderMonitorService : Service() {
                 addView(web, LinearLayout.LayoutParams(-1, dp(230)))
             }
             val container = FrameLayout(this).apply {
-                addView(circle, FrameLayout.LayoutParams(circleSize, circleSize))
+                addView(circle, FrameLayout.LayoutParams(circleWidth, circleHeight))
                 addView(cardView, FrameLayout.LayoutParams(cardWidth, -2))
                 cardView.visibility = View.GONE
             }
             val params = WindowManager.LayoutParams(
-                circleSize,
-                circleSize,
+                circleWidth,
+                circleHeight,
                 overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -1205,14 +1285,20 @@ class ReminderMonitorService : Service() {
             redPacketPackage = foregroundPackage
             redPacketRuleId = ruleId
             // 收起态：拖拽换位置 + 轻点展开知识卡
+            // 绿色气泡右下角的 ✕ 是气泡内的子 View，自带点击事件（关闭并冷却），
+            // 这里用 hasClickableChild 让触摸优先落到 ✕ 上，其余区域仍走「拖拽 / 轻点」。
             val dragSlop = dp(8)
             var startX = 0
             var startY = 0
             var downRawX = 0f
             var downRawY = 0f
             var dragging = false
-            container.setOnTouchListener { _, event ->
+            container.setOnTouchListener { view, event ->
                 if (redPacketExpanded) return@setOnTouchListener false
+                if (event.actionMasked == MotionEvent.ACTION_DOWN && isTapOnCloseButton(event)) {
+                    // 命中 ✕：由 ✕ 自己的 OnClickListener 处理（关闭 + 冷却），不再展开/拖拽
+                    return@setOnTouchListener false
+                }
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downRawX = event.rawX
@@ -1269,6 +1355,187 @@ class ReminderMonitorService : Service() {
             android.util.Log.e("Huanri", "showRedPacket failed", error)
             false
         }
+    }
+
+    // ---------------- 悬浮气泡三种收起态外观（老板 2026-12-17 拍板方案 B：贴近拼多多原文案） ----------------
+
+    /**
+     * 绿色气泡：白底绿框圆角卡片「滑1次 / 得余额」+ 下方绿色圆角按钮「滑5次得」+ 内嵌小红包图标，右上角 ✕。
+     * 文案走方案 B 原样保留；点整块 = 展开知识卡（现有 expandRedPacket），点 ✕ = 关闭 + 冷却。
+     * [bubbleOverride] 为「直接显示资料」（showContent）时用于替换标题（真实卡片内容）。
+     */
+    private fun buildGreenBubble(
+        packetBitmap: android.graphics.Bitmap,
+        bubbleOverride: String? = null,
+    ): View {
+        val card = FrameLayout(this)
+        // 白底绿框圆角卡片
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = roundedBackground(0xFFFFFFFF.toInt(), dp(12).toFloat(), 0xFF22A06B.toInt())
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+        }
+        val titleLine1 = if (bubbleOverride != null && bubbleOverride.isNotBlank()) {
+            // 「直接显示资料」：标题换成真实卡片内容（限制 2 行）
+            bubbleOverride
+        } else {
+            "滑1次"
+        }
+        body.addView(TextView(this).apply {
+            text = titleLine1
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(0xFF1A1A1A.toInt())
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(-1, -2))
+        body.addView(TextView(this).apply {
+            text = "得余额"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(0xFF1A1A1A.toInt())
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(-1, -2))
+        // 底部绿色圆角按钮：内嵌小红包图标（复用 red_packet.png，YT 图）+「滑5次得」
+        val button = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBackground(0xFF22A06B.toInt(), dp(9).toFloat())
+            setPadding(dp(4), dp(3), dp(6), dp(3))
+        }
+        button.addView(ImageView(this).apply {
+            setImageBitmap(packetBitmap)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { rightMargin = dp(3) })
+        button.addView(TextView(this).apply {
+            text = "滑5次得"
+            textSize = 11f
+            setTextColor(0xFFFFFFFF.toInt())
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+        }, LinearLayout.LayoutParams(-2, -2))
+        body.addView(button, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        card.addView(body, FrameLayout.LayoutParams(-1, -1))
+
+        // 右上角 ✕：关闭并冷却（沿用现有 removeRedPacket：移除 + 计数/下次间隔照旧）
+        val close = TextView(this).apply {
+            text = "✕"
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            includeFontPadding = false
+            background = roundedBackground(0xFF9AA4A2.toInt(), dp(99).toFloat())
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            contentDescription = "关闭"
+            setOnClickListener { removeRedPacket() }
+        }
+        card.addView(
+            close,
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply {
+                topMargin = -dp(4)
+                rightMargin = -dp(4)
+            },
+        )
+        redPacketCloseButton = close
+        return card
+    }
+
+    /**
+     * 浅黄胶囊「余额0.11元 >」：浅黄底、橙红字、右侧 > 箭头。
+     * 点胶囊 → 展开知识卡（现有 expandRedPacket 复用 redPacketCardHtml）。
+     * 数字 0.11 为示例显示，不做真钱账（方案 B）。
+     */
+    private fun buildPillBubble(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBackground(0xFFFFF7CC.toInt(), dp(99).toFloat(), 0xFFFFD666.toInt())
+            setPadding(dp(12), 0, dp(8), 0)
+        }
+        row.addView(TextView(this).apply {
+            text = "余额0.11元"
+            textSize = 13f
+            setTextColor(0xFFFF5722.toInt())
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+        }, LinearLayout.LayoutParams(-2, -2))
+        row.addView(TextView(this).apply {
+            text = ">"
+            textSize = 15f
+            setTextColor(0xFFFF5722.toInt())
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(4), 0, 0, 0)
+        }, LinearLayout.LayoutParams(-2, -2))
+        return row
+    }
+
+    /**
+     * 橙色圆「看02:29 / 得8000」：橙圆 + 浅黄边 + 左上高光 + 右上红点徽标；
+     * 内两行：白字「看02:29」+ 米黄底橙字「得8000」。
+     * 「看02:29」先做静态显示（假倒计时，不做真倒计时）；右上红点显示一个红点。
+     * 点圆 → 展开知识卡（现有 expandRedPacket）。
+     */
+    private fun buildOrangeRoundBubble(): View {
+        val circle = FrameLayout(this)
+        // 橙色圆底 + 浅黄边
+        circle.background = roundedBackground(0xFFFF6A00.toInt(), dp(99).toFloat(), 0xFFFFE08A.toInt())
+        // 左上高光（小白色椭圆，透明度低）
+        circle.addView(View(this).apply {
+            background = roundedBackground(0x66FFFFFF.toInt(), dp(99).toFloat())
+        }, FrameLayout.LayoutParams(dp(26), dp(14), Gravity.TOP or Gravity.START).apply {
+            topMargin = dp(7)
+            leftMargin = dp(10)
+        })
+        // 两行文字：白字「看02:29」+ 米黄底橙字「得8000」
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        column.addView(TextView(this).apply {
+            text = "看02:29"
+            textSize = 11f
+            setTextColor(0xFFFFFFFF.toInt())
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }, LinearLayout.LayoutParams(-2, -2))
+        column.addView(TextView(this).apply {
+            text = "得8000"
+            textSize = 11f
+            setTextColor(0xFFE85A00.toInt())
+            includeFontPadding = false
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedBackground(0xFFFFF3D6.toInt(), dp(6).toFloat())
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+        circle.addView(column, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        // 右上红点徽标（画一个红点，不显示数字）
+        circle.addView(View(this).apply {
+            background = roundedBackground(0xFFFF3B30.toInt(), dp(99).toFloat())
+        }, FrameLayout.LayoutParams(dp(10), dp(10), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(4)
+            rightMargin = dp(4)
+        })
+        return circle
+    }
+
+    /** 收起态 ✕ 命中判断：只有按下点落在 ✕ 按钮的可见范围内才交给它自己的点击事件。 */
+    private fun isTapOnCloseButton(event: MotionEvent): Boolean {
+        val close = redPacketCloseButton ?: return false
+        if (!close.isShown) return false
+        val loc = IntArray(2)
+        close.getLocationOnScreen(loc)
+        val x = event.rawX
+        val y = event.rawY
+        return x >= loc[0] && x <= loc[0] + close.width &&
+            y >= loc[1] && y <= loc[1] + close.height
     }
 
     /** 松手后吸附到最近的左右边缘（防越界，带平移动画）。 */
@@ -1574,14 +1841,15 @@ class ReminderMonitorService : Service() {
 
     private fun snapRedPacketToEdge(view: View, params: WindowManager.LayoutParams) {
         val metrics = resources.displayMetrics
-        val size = redPacketCircleSize.coerceAtLeast(dp(48))
-        // 收起形态统一「一半露在屏幕外」：左边缘 -size/2，右边缘 width-size/2
-        val targetX = if (params.x + size / 2 < metrics.widthPixels / 2) {
-            -size / 2
+        // 气泡宽度（绿色/橙色圆是正方形，胶囊是横向的），半露出屏幕
+        val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
+        // 收起形态统一「一半露在屏幕外」：左边缘 -width/2，右边缘 widthPixels-width/2
+        val targetX = if (params.x + width / 2 < metrics.widthPixels / 2) {
+            -width / 2
         } else {
-            metrics.widthPixels - size / 2
+            metrics.widthPixels - width / 2
         }
-        params.y = params.y.coerceIn(dp(40), metrics.heightPixels - size - dp(120))
+        params.y = params.y.coerceIn(dp(40), metrics.heightPixels - redPacketBubbleHeight.coerceAtLeast(dp(48)) - dp(120))
         redPacketDragAnimator?.cancel()
         redPacketDragAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
             duration = 180
@@ -1620,8 +1888,7 @@ class ReminderMonitorService : Service() {
         val web = redPacketWebView ?: return
         val ruleId = redPacketRuleId
         val rule = readRules().firstOrNull { it.optInt("id").toString() == ruleId }
-        val card = (if (rule != null) chooseCard(rule) else readCards().randomOrNull())
-            ?: return
+        val card = (if (rule != null) chooseCard(rule) else randomCard()) ?: return
         web.loadDataWithBaseURL(
             null,
             redPacketCardHtml(redPacketCardContent(card)),
@@ -1637,7 +1904,8 @@ class ReminderMonitorService : Service() {
         val params = redPacketParams ?: return
         if (redPacketExpanded) return
         redPacketDragAnimator?.cancel()
-        redPacketDragAnimator = ValueAnimator.ofInt(params.x, -redPacketCircleSize / 2).apply {
+        val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
+        redPacketDragAnimator = ValueAnimator.ofInt(params.x, -width / 2).apply {
             duration = 320
             addUpdateListener { animator ->
                 params.x = animator.animatedValue as Int
@@ -1682,9 +1950,10 @@ class ReminderMonitorService : Service() {
         cardView.visibility = View.GONE
         circle.visibility = View.VISIBLE
         view.alpha = 0.72f
-        params.width = redPacketCircleSize
-        params.height = redPacketCircleSize
-        params.x = -redPacketCircleSize / 2
+        val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
+        params.width = width
+        params.height = redPacketBubbleHeight.coerceAtLeast(width)
+        params.x = -width / 2
         runCatching { windowManager.updateViewLayout(view, params) }
     }
 
@@ -1702,6 +1971,9 @@ class ReminderMonitorService : Service() {
         redPacketRuleId = null
         redPacketCardView = null
         redPacketCircleView = null
+        redPacketCloseButton = null
+        redPacketBubbleWidth = 0
+        redPacketBubbleHeight = 0
         redPacketParams = null
         redPacketExpanded = false
         val view = redPacketView ?: return
@@ -1821,9 +2093,16 @@ class ReminderMonitorService : Service() {
     }
 
     private fun readRules(): List<JSONObject> {
-        val root = JSONObject(configJson)
+        // 规则也按配置字符串引用缓存：几万张卡时 JSONObject(configJson) 很贵，不能每次轮询都全量解析。
+        val current = configJson
+        val cached = cachedRules
+        if (cached != null && cachedRulesRef === current) return cached
+        val root = JSONObject(current)
         val source = root.optJSONArray("rules") ?: JSONArray()
-        return List(source.length()) { index -> source.getJSONObject(index) }
+        val parsed = List(source.length()) { index -> source.getJSONObject(index) }
+        cachedRules = parsed
+        cachedRulesRef = current
+        return parsed
     }
 
     /** 规则的目标包名列表；兼容旧单值字段 packageNames 缺省。 */
@@ -1902,10 +2181,95 @@ class ReminderMonitorService : Service() {
         return if (legacy.isNotBlank()) listOf(legacy) else emptyList()
     }
 
+    /**
+     * 配置里的卡片条目：v2 配置是索引（id/tag/shard/i），旧配置是完整卡片正文。
+     * 两者都按配置字符串引用缓存，3 万条索引也只解析一次（约 2MB，不是 0.5GB）。
+     */
     private fun readCards(): List<JSONObject> {
-        val root = JSONObject(configJson)
-        val source = root.optJSONArray("cards") ?: JSONArray()
-        return List(source.length()) { index -> source.getJSONObject(index) }
+        val current = configJson
+        val cached = cachedCards
+        if (cached != null && cachedConfigRef === current) return cached
+        val root = runCatching { JSONObject(current) }.getOrNull()
+        val source = root?.optJSONArray("cardIndex")
+            ?: root?.optJSONArray("cards")
+            ?: JSONArray()
+        val parsed = ArrayList<JSONObject>(source.length())
+        for (index in 0 until source.length()) {
+            source.optJSONObject(index)?.let { parsed.add(it) }
+        }
+        cachedCards = parsed
+        cachedConfigRef = current
+        return parsed
+    }
+
+    /** 分片目录：优先用配置里的 cardsDir，没有就按约定的私有目录名兜底。 */
+    private fun cardsDir(): String {
+        cachedCardsDir?.let { return it }
+        val fromConfig = runCatching { JSONObject(configJson).optString("cardsDir") }
+            .getOrNull()
+        val dir = if (!fromConfig.isNullOrBlank()) {
+            fromConfig
+        } else {
+            java.io.File(filesDir, DEFAULT_CARDS_DIR_NAME).absolutePath
+        }
+        cachedCardsDir = dir
+        return dir
+    }
+
+    /** 读一个分片文件里的卡片数组，最多缓存 [SHARD_CACHE_SIZE] 个（约 15MB）。 */
+    private fun cachedShard(name: String): JSONArray? {
+        if (name.isBlank()) return null
+        val file = java.io.File(cardsDir(), name)
+        if (!file.exists()) {
+            shardCache.remove(name)
+            return null
+        }
+        val stamp = "${file.length()}:${file.lastModified()}"
+        val hit = shardCache[name]
+        if (hit != null && hit.stamp == stamp) return hit.cards
+        val parsed = runCatching { JSONObject(file.readText()).optJSONArray("cards") }
+            .getOrNull() ?: return null
+        shardCache[name] = ShardEntry(stamp, parsed)
+        while (shardCache.size > SHARD_CACHE_SIZE) {
+            val oldest = shardCache.keys.firstOrNull() ?: break
+            shardCache.remove(oldest)
+        }
+        return parsed
+    }
+
+    /**
+     * 索引条目 -> 完整卡片正文：按 i 直接定位，再用 id 校验；
+     * 分片被重写过导致位置漂移时退化成一次线性查找（≤300 条），
+     * 找不到（分片已删/卡片已删）返回 null，由调用方跳过。
+     */
+    private fun resolveCardBody(entry: JSONObject): JSONObject? {
+        if (entry.has("front")) return entry
+        val shard = entry.optString("shard")
+        if (shard.isBlank()) return null
+        val cards = cachedShard(shard) ?: return null
+        val id = entry.optInt("id", -1)
+        val hint = entry.optInt("i", -1)
+        if (hint in 0 until cards.length()) {
+            val candidate = cards.optJSONObject(hint)
+            if (candidate != null && candidate.optInt("id", -1) == id) return candidate
+        }
+        for (index in 0 until cards.length()) {
+            val candidate = cards.optJSONObject(index) ?: continue
+            if (candidate.optInt("id", -1) == id) return candidate
+        }
+        return null
+    }
+
+    /** 无规则时随机取一张能解析出正文的卡片（最多试 8 次）。 */
+    private fun randomCard(): JSONObject? {
+        val all = readCards()
+        if (all.isEmpty()) return null
+        val attempts = minOf(8, all.size)
+        repeat(attempts) {
+            val card = resolveCardBody(all.random()) ?: return@repeat
+            return card
+        }
+        return null
     }
 
     /**
@@ -2006,7 +2370,25 @@ class ReminderMonitorService : Service() {
             }
             else -> cards
         }
-        return candidates.shuffled().take(limit)
+        // 洗牌的是几 KB 的索引条目，不是几百 MB 正文；只有真要展示的这几张才去读分片。
+        val shuffled = candidates.shuffled()
+        val pool = if (limit > 1 && shardCache.isNotEmpty()) {
+            // 弹幕一次要好几张：先挑已缓存分片里的，避免一次弹卡读十几个 5MB 文件。
+            val head = shuffled.take(limit * 8)
+            val (hit, miss) = head.partition { shardCache.containsKey(it.optString("shard")) }
+            hit + miss + shuffled.drop(head.size)
+        } else {
+            shuffled
+        }
+        val resolved = ArrayList<JSONObject>(limit)
+        val maxAttempts = limit * 5 + 10
+        var attempts = 0
+        for (entry in pool) {
+            if (resolved.size >= limit || attempts >= maxAttempts) break
+            attempts++
+            resolveCardBody(entry)?.let { resolved.add(it) }
+        }
+        return resolved
     }
 
     /** 全局免打扰：config 里 quietHours 生效时，所有模式都静默。 */
@@ -2088,9 +2470,14 @@ class ReminderMonitorService : Service() {
         }
         // 通知里记录的那张卡若正处于「已记住」冷却期，则不再展示这张卡（不另抽一张顶替）
         val card = when {
-            pinned != null -> pinned.takeIf { isCardVisible(it, remembered, now) }
+            pinned != null -> pinned
+                .takeIf { isCardVisible(it, remembered, now) }
+                ?.let { resolveCardBody(it) }
             rule != null -> chooseCard(rule, remembered, now)
-            else -> readCards().filter { isCardVisible(it, remembered, now) }.randomOrNull()
+            else -> readCards()
+                .filter { isCardVisible(it, remembered, now) }
+                .shuffled()
+                .firstNotNullOfOrNull { resolveCardBody(it) }
         }
         if (card == null) return
         val displayRule = rule ?: JSONObject().apply {
@@ -2749,7 +3136,7 @@ class ReminderMonitorService : Service() {
                 } else {
                     null
                 }
-                showRedPacket(redPacketRuleId.orEmpty(), bubble)
+                showRedPacket(redPacketRuleId.orEmpty(), bubble, resolveBubbleStyle(rule))
             }
             "notification" -> postAdNotification(rule)
             "revive" -> showReviveCard(rule)
@@ -2892,6 +3279,12 @@ class ReminderMonitorService : Service() {
 
         /** 与 Flutter 侧约定的监控配置文件（同一私有目录）。 */
         const val DEFAULT_CONFIG_FILE_NAME = "huanri_monitor_config.json"
+
+        /** 与 Flutter 侧约定的卡片分片目录名（配置没给 cardsDir 时的兜底）。 */
+        const val DEFAULT_CARDS_DIR_NAME = "huanri_cards"
+
+        /** 同时缓存几个分片正文：一个约 5MB，够弹幕一次多张卡复用。 */
+        private const val SHARD_CACHE_SIZE = 3
 
         private const val NOTIFICATION_CHANNEL_ID = "huanri_monitor_silent"
         private const val LEGACY_CHANNEL_ID = "huanri_reminders"
@@ -3079,6 +3472,16 @@ class ReminderMonitorService : Service() {
             val service = activeInstance ?: return false
             service.handler.post { service.runTestAdMode(mode, configJson) }
             return true
+        }
+
+        /** 立即展开当前悬浮气泡的知识卡（等价点击气泡后的 expandRedPacket），用于测试。 */
+        fun expandFloatingCard(): Boolean {
+            val service = activeInstance ?: return false
+            return service.handler.post {
+                if (service.redPacketView != null && !service.redPacketExpanded) {
+                    service.expandRedPacket()
+                }
+            }
         }
 
         /** 服务没运行时：拉起服务并在启动后执行一次测试广告。 */
