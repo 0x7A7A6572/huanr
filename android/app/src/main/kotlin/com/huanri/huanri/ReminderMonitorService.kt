@@ -101,13 +101,19 @@ class ReminderMonitorService : Service() {
     private lateinit var usageStatsManager: UsageStatsManager
     private lateinit var windowManager: WindowManager
     private var configJson = ""
-    /** 配置字符串没变时复用已解析的卡片列表，避免每次触发都解析大 JSON。 */
-    private var cachedConfigRef: String? = null
-    private var cachedCards: List<JSONObject>? = null
-    /** 卡片正文所在的分片目录（配置 v2 的 cardsDir），配置更新时重置。 */
-    private var cachedCardsDir: String? = null
-    /** 最近读过的分片正文，最多 [SHARD_CACHE_SIZE] 个；键为分片名，值带失效标记。 */
-    private val shardCache = LinkedHashMap<String, ShardEntry>()
+    private var cardDatabase: CardDatabase? = null
+    private fun cardDb(): CardDatabase {
+        return cardDatabase ?: run {
+            val descriptor = runCatching { JSONObject(configJson).optJSONObject("db") }.getOrNull()
+            val expected = getDatabasePath("huanri.db").canonicalPath
+            val configured = descriptor?.optString("path")?.takeIf { it.isNotBlank() } ?: expected
+            val path = java.io.File(configured).canonicalPath
+            // Both clients must agree on the file and schema. Never open an
+            // arbitrary external file or let Android upgrade Flutter's schema.
+            val version = if (path == expected) descriptor?.optInt("schemaVersion", -1) ?: -1 else -1
+            CardDatabase(expected, version).also { cardDatabase = it }
+        }
+    }
     /** 规则同样按配置字符串引用缓存：monitorUsage 每次轮询都会调 readRules。 */
     private var cachedRulesRef: String? = null
     private var cachedRules: List<JSONObject>? = null
@@ -184,7 +190,6 @@ class ReminderMonitorService : Service() {
     private val MAX_CONFIG_FILE_BYTES = 64L * 1024 * 1024
 
     /** 一个已解析的分片文件内容，stamp 用「大小:修改时间」判定是否已被 Flutter 侧重写。 */
-    private class ShardEntry(val stamp: String, val cards: JSONArray)
 
     /** 某个广告展示层的关闭策略：手动 / 倒计时后自动 / 倒计时后可手动。 */
     private data class ClosePolicy(val method: String, val seconds: Int)
@@ -295,9 +300,9 @@ class ReminderMonitorService : Service() {
                     .orEmpty()
             }
         }
-        // 配置换了：分片目录与正文缓存都要重来，否则会读到旧分片内容。
-        cachedCardsDir = null
-        shardCache.clear()
+        // 配置更新后重新校验数据库路径与版本。
+        cardDatabase?.close()
+        cardDatabase = null
         val preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         monitorMode = preferences.getString(MODE_KEY, MODE_USAGE) ?: MODE_USAGE
         if (configJson.isBlank()) {
@@ -357,6 +362,8 @@ class ReminderMonitorService : Service() {
         handler.removeCallbacks(monitorTask)
         closeReminder()
         removeRedPacket()
+        cardDatabase?.close()
+        cardDatabase = null
         if (activeInstance === this) activeInstance = null
         isRunning = false
         super.onDestroy()
@@ -861,7 +868,7 @@ class ReminderMonitorService : Service() {
         // 通知展现时就是知识本身：标题取正面，正文取答案摘要
         val contentCard = chooseCard(rule)
         // 规则里还有卡片但都在「已记住」冷却期：这次不推送，避免点开没有可展示的卡
-        if (contentCard == null && readCards().isNotEmpty()) return false
+        if (contentCard == null && cardDb().count() > 0) return false
         return try {
             ensureAdChannel()
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -2181,215 +2188,24 @@ class ReminderMonitorService : Service() {
         return if (legacy.isNotBlank()) listOf(legacy) else emptyList()
     }
 
-    /**
-     * 配置里的卡片条目：v2 配置是索引（id/tag/shard/i），旧配置是完整卡片正文。
-     * 两者都按配置字符串引用缓存，3 万条索引也只解析一次（约 2MB，不是 0.5GB）。
-     */
-    private fun readCards(): List<JSONObject> {
-        val current = configJson
-        val cached = cachedCards
-        if (cached != null && cachedConfigRef === current) return cached
-        val root = runCatching { JSONObject(current) }.getOrNull()
-        val source = root?.optJSONArray("cardIndex")
-            ?: root?.optJSONArray("cards")
-            ?: JSONArray()
-        val parsed = ArrayList<JSONObject>(source.length())
-        for (index in 0 until source.length()) {
-            source.optJSONObject(index)?.let { parsed.add(it) }
-        }
-        cachedCards = parsed
-        cachedConfigRef = current
-        return parsed
-    }
+    private fun randomCard(): JSONObject? = cardDb().draw(null, 1, System.currentTimeMillis()).firstOrNull()
 
-    /** 分片目录：优先用配置里的 cardsDir，没有就按约定的私有目录名兜底。 */
-    private fun cardsDir(): String {
-        cachedCardsDir?.let { return it }
-        val fromConfig = runCatching { JSONObject(configJson).optString("cardsDir") }
-            .getOrNull()
-        val dir = if (!fromConfig.isNullOrBlank()) {
-            fromConfig
-        } else {
-            java.io.File(filesDir, DEFAULT_CARDS_DIR_NAME).absolutePath
-        }
-        cachedCardsDir = dir
-        return dir
-    }
-
-    /** 读一个分片文件里的卡片数组，最多缓存 [SHARD_CACHE_SIZE] 个（约 15MB）。 */
-    private fun cachedShard(name: String): JSONArray? {
-        if (name.isBlank()) return null
-        val file = java.io.File(cardsDir(), name)
-        if (!file.exists()) {
-            shardCache.remove(name)
-            return null
-        }
-        val stamp = "${file.length()}:${file.lastModified()}"
-        val hit = shardCache[name]
-        if (hit != null && hit.stamp == stamp) return hit.cards
-        val parsed = runCatching { JSONObject(file.readText()).optJSONArray("cards") }
-            .getOrNull() ?: return null
-        shardCache[name] = ShardEntry(stamp, parsed)
-        while (shardCache.size > SHARD_CACHE_SIZE) {
-            val oldest = shardCache.keys.firstOrNull() ?: break
-            shardCache.remove(oldest)
-        }
-        return parsed
-    }
-
-    /**
-     * 索引条目 -> 完整卡片正文：按 i 直接定位，再用 id 校验；
-     * 分片被重写过导致位置漂移时退化成一次线性查找（≤300 条），
-     * 找不到（分片已删/卡片已删）返回 null，由调用方跳过。
-     */
-    private fun resolveCardBody(entry: JSONObject): JSONObject? {
-        if (entry.has("front")) return entry
-        val shard = entry.optString("shard")
-        if (shard.isBlank()) return null
-        val cards = cachedShard(shard) ?: return null
-        val id = entry.optInt("id", -1)
-        val hint = entry.optInt("i", -1)
-        if (hint in 0 until cards.length()) {
-            val candidate = cards.optJSONObject(hint)
-            if (candidate != null && candidate.optInt("id", -1) == id) return candidate
-        }
-        for (index in 0 until cards.length()) {
-            val candidate = cards.optJSONObject(index) ?: continue
-            if (candidate.optInt("id", -1) == id) return candidate
-        }
-        return null
-    }
-
-    /** 无规则时随机取一张能解析出正文的卡片（最多试 8 次）。 */
-    private fun randomCard(): JSONObject? {
-        val all = readCards()
-        if (all.isEmpty()) return null
-        val attempts = minOf(8, all.size)
-        repeat(attempts) {
-            val card = resolveCardBody(all.random()) ?: return@repeat
-            return card
-        }
-        return null
-    }
-
-    /**
-     * 读取各卡片的「已记住」复习记录：
-     * JSON: cardId -> {reviewCount, lastRememberedAt, intervalMs, nextVisibleAt}。
-     * 兼容旧格式（cardId -> 时间戳）：自动迁移为 reviewCount=1 并写回，不丢数据。
-     */
-    private fun readRememberedCards(): JSONObject {
-        val raw = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
-            .getString(PREF_REMEMBERED_CARDS, "") ?: ""
-        if (raw.isBlank()) return JSONObject()
-        val (normalized, changed) = normalizeRememberedJson(raw, cardCooldownRule)
-        if (changed) saveRememberedCards(normalized)
-        return normalized
-    }
-
-    private fun saveRememberedCards(remembered: JSONObject) {
-        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
-            .edit()
-            .putString(PREF_REMEMBERED_CARDS, remembered.toString())
-            .apply()
-    }
-
-    /**
-     * 把卡片标记为「已记住」：累计 reviewCount，并按 [cardCooldownRule]（默认艾宾浩斯）
-     * 算出新的 intervalMs / nextVisibleAt 后写回。
-     */
+    // Retain the parameter shape for existing presentation callers; cooling is
+    // now evaluated in SQL, never by loading all records or all card bodies.
+    private fun readRememberedCards(): JSONObject = JSONObject()
     private fun markCardRemembered(cardId: Int, now: Long = System.currentTimeMillis()) {
         if (cardId < 0) return
-        val remembered = readRememberedCards()
-        val key = cardId.toString()
-        val previous = parseRememberedEntry(remembered.opt(key), cardCooldownRule)
-        val reviewCount = (previous?.reviewCount ?: 0) + 1
-        val nextVisibleAt = cardCooldownRule.nextVisibleAt(JSONObject(), now, reviewCount)
-        val record = CardReviewRecord(
-            reviewCount = reviewCount,
-            lastRememberedAt = now,
-            intervalMs = (nextVisibleAt - now).coerceAtLeast(1L),
-            nextVisibleAt = nextVisibleAt,
-        )
-        remembered.put(key, record.toJson())
-        saveRememberedCards(remembered)
+        cardDb().remember(cardId, now) { count ->
+            cardCooldownRule.nextVisibleAt(JSONObject(), now, count)
+        }
     }
-
-    /**
-     * 卡片当前是否允许再次出现：没有「已记住」记录，或已到 [CardReviewRecord.nextVisibleAt]
-     * （记住时由 [cardCooldownRule] 算出；旧格式记录按 reviewCount=1 迁移）。
-     */
     private fun isCardVisible(card: JSONObject, remembered: JSONObject, now: Long): Boolean {
-        val cardId = card.optInt("id", -1)
-        if (cardId < 0) return true
-        val entry = remembered.opt(cardId.toString()) ?: return true
-        val record = parseRememberedEntry(entry, cardCooldownRule, card) ?: return true
-        return now >= record.nextVisibleAt
+        return now >= (cardDb().record(card.optInt("id", -1))?.optLong("nextVisibleAt") ?: 0L)
     }
-
-    private fun chooseCard(
-        rule: JSONObject,
-        remembered: JSONObject = readRememberedCards(),
-        now: Long = System.currentTimeMillis(),
-    ): JSONObject? = chooseCards(rule, 1, remembered, now).firstOrNull()
-
-    /**
-     * 按规则数据源抽最多 [limit] 张卡片（不重复），统一遵守「已记住」冷却规则。
-     * 单张抽取走 [chooseCard]，弹幕一次多张也复用同一入口，避免再绕过冷却。
-     */
-    private fun chooseCards(
-        rule: JSONObject,
-        limit: Int,
-        remembered: JSONObject = readRememberedCards(),
-        now: Long = System.currentTimeMillis(),
-    ): List<JSONObject> {
-        if (limit <= 0) return emptyList()
-        val allCards = readCards()
-        if (allCards.isEmpty()) return emptyList()
-        // 「已记住」的卡片在冷却时间内不再参与抽取；全部冷却中时本轮不展示卡片
-        val cards = allCards.filter { isCardVisible(it, remembered, now) }
-        if (cards.isEmpty()) return emptyList()
-        val candidates = when (rule.optString("source")) {
-            "fixed" -> cards.filter { it.optInt("id") == rule.optInt("fixedCardId", -1) }
-            "collection" -> {
-                val collections = ruleCollections(rule)
-                if (collections.any { it == "全部卡片" }) {
-                    cards
-                } else {
-                    cards.filter { card ->
-                        val tag = card.optString("tag")
-                        collections.any { collection ->
-                            when {
-                                // 「未分类」= 没有标签的卡片
-                                collection == "未分类" -> tag.isBlank()
-                                tag.isBlank() -> false
-                                else -> collection.contains(tag) || tag.contains(collection)
-                            }
-                        }
-                    }
-                }
-            }
-            else -> cards
-        }
-        // 洗牌的是几 KB 的索引条目，不是几百 MB 正文；只有真要展示的这几张才去读分片。
-        val shuffled = candidates.shuffled()
-        val pool = if (limit > 1 && shardCache.isNotEmpty()) {
-            // 弹幕一次要好几张：先挑已缓存分片里的，避免一次弹卡读十几个 5MB 文件。
-            val head = shuffled.take(limit * 8)
-            val (hit, miss) = head.partition { shardCache.containsKey(it.optString("shard")) }
-            hit + miss + shuffled.drop(head.size)
-        } else {
-            shuffled
-        }
-        val resolved = ArrayList<JSONObject>(limit)
-        val maxAttempts = limit * 5 + 10
-        var attempts = 0
-        for (entry in pool) {
-            if (resolved.size >= limit || attempts >= maxAttempts) break
-            attempts++
-            resolveCardBody(entry)?.let { resolved.add(it) }
-        }
-        return resolved
-    }
+    private fun chooseCard(rule: JSONObject, remembered: JSONObject = JSONObject(), now: Long = System.currentTimeMillis()): JSONObject? =
+        cardDb().draw(rule, 1, now).firstOrNull()
+    private fun chooseCards(rule: JSONObject, limit: Int, remembered: JSONObject = JSONObject(), now: Long = System.currentTimeMillis()): List<JSONObject> =
+        cardDb().draw(rule, limit, now)
 
     /** 全局免打扰：config 里 quietHours 生效时，所有模式都静默。 */
     private fun isQuietHours(now: Long): Boolean {
@@ -2464,7 +2280,7 @@ class ReminderMonitorService : Service() {
         val remembered = readRememberedCards()
         val now = System.currentTimeMillis()
         val pinned = if (cardId >= 0) {
-            readCards().firstOrNull { it.optInt("id") == cardId }
+            cardDb().byId(cardId)
         } else {
             null
         }
@@ -2472,12 +2288,9 @@ class ReminderMonitorService : Service() {
         val card = when {
             pinned != null -> pinned
                 .takeIf { isCardVisible(it, remembered, now) }
-                ?.let { resolveCardBody(it) }
+
             rule != null -> chooseCard(rule, remembered, now)
-            else -> readCards()
-                .filter { isCardVisible(it, remembered, now) }
-                .shuffled()
-                .firstNotNullOfOrNull { resolveCardBody(it) }
+            else -> cardDb().draw(null, 1, now).firstOrNull()
         }
         if (card == null) return
         val displayRule = rule ?: JSONObject().apply {
@@ -3210,6 +3023,7 @@ class ReminderMonitorService : Service() {
     private fun completeReview(rememberCard: Boolean = false) {
         val cardId = reminderCard?.optInt("id", -1) ?: -1
         if (rememberCard && cardId >= 0) markCardRemembered(cardId)
+        cardDb().recordStudy(cardId)
         sendBroadcast(
             Intent(ACTION_REVIEWED).setPackage(packageName).putExtra("cardId", cardId)
         )
@@ -3396,13 +3210,8 @@ class ReminderMonitorService : Service() {
             val prefs = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
             val raw = prefs.getString(PREF_REMEMBERED_CARDS, "") ?: ""
             if (raw.isBlank()) return "{}"
-            val (normalized, changed) =
+            val (normalized, _) =
                 normalizeRememberedJson(raw, EbbinghausCooldownRule())
-            if (changed) {
-                prefs.edit()
-                    .putString(PREF_REMEMBERED_CARDS, normalized.toString())
-                    .apply()
-            }
             return normalized.toString()
         }
 

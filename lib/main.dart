@@ -11,7 +11,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final HuanriStore store = HuanriStore();
   AndroidBridge.registerReviewHandler(
-      (int? cardId) => store.markReviewed(cardId: cardId));
+      (int? cardId) => store.refreshNativeReview());
   // 首帧不再等待几万张卡片解析：先渲染首页壳，首帧完成后再开始后台加载。
   runApp(HuanriApp(store: store));
   if (kDebugMode) debugPrint('[huanri-startup] runApp called');

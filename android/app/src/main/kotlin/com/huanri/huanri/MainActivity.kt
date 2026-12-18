@@ -136,7 +136,21 @@ class MainActivity : FlutterActivity() {
                     "isServiceRunning" -> result.success(ReminderMonitorService.isRunning)
                     "readAppState" -> result.success(readAppState())
                     "writeAppState" -> writeAppState(call.argument<String>("value"), result)
-                    "getAppStatePath" -> result.success(appStateFile().absolutePath)
+                    "getAppStatePath" -> {
+                        // Keep the oldest SharedPreferences source intact and
+                        // materialize it on the native side, outside Binder.
+                        val file = appStateFile()
+                        if (!file.exists()) {
+                            val legacy = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
+                                .getString(APP_STATE_KEY, null)
+                            if (legacy != null) {
+                                val temporary = File(file.absolutePath + ".migration.tmp")
+                                temporary.writeText(legacy)
+                                if (!temporary.renameTo(file)) error("旧数据迁移文件写入失败")
+                            }
+                        }
+                        result.success(file.absolutePath)
+                    }
                     "getMonitorConfigPath" -> result.success(monitorConfigFile().absolutePath)
                     "startMonitoringFromFile" ->
                         startMonitoringFromFile(call.argument<String>("path"), result)

@@ -41,13 +41,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
     final LinkImportResult? result = _result;
     if (result == null) return const <LinkMarkdownCard>[];
     if (!_skipExisting) return result.cards;
-    final Set<String> existing = widget.store.cards
-        .map((StudyCard card) => cardDedupeKey(card.front))
-        .toSet();
-    return result.cards
-        .where((LinkMarkdownCard card) =>
-            !existing.contains(cardDedupeKey(card.content)))
-        .toList(growable: false);
+    return result.cards;
   }
 
   Future<void> _parse() async {
@@ -79,17 +73,24 @@ class _LinkImportPageState extends State<LinkImportPage> {
     if (pending.isEmpty || _importing) return;
     setState(() => _importing = true);
     try {
-      final List<StudyCard> cards = pending
-          .map((LinkMarkdownCard card) => StudyCard(
-                id: widget.store.nextId(),
-                front: card.content,
-                tag: card.tag,
-              ))
-          .toList(growable: false);
-      await widget.store.saveCards(cards);
+      final List<StudyCard> cards = [];
+      int imported = 0;
+      for (final card in pending) {
+        if (_skipExisting && await widget.store.containsFront(card.content)) {
+          continue;
+        }
+        cards.add(StudyCard(
+            id: widget.store.nextId(), front: card.content, tag: card.tag));
+        imported++;
+        if (cards.length == 100) {
+          await widget.store.saveCards(cards);
+          cards.clear();
+        }
+      }
+      if (cards.isNotEmpty) await widget.store.saveCards(cards);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已导入 ${cards.length} 张资料到资料库')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已导入 $imported 张资料到资料库')));
       Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;
@@ -207,8 +208,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
                     const Padding(
                       padding: EdgeInsets.only(top: 6),
                       child: Text('仓库文件较多，仅解析前 60 个 Markdown 文件。',
-                          style:
-                              TextStyle(fontSize: 12, color: orcaWarning)),
+                          style: TextStyle(fontSize: 12, color: orcaWarning)),
                     ),
                   if (result.cards.isEmpty)
                     const Padding(

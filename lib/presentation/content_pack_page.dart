@@ -94,8 +94,8 @@ class _ContentPackPageState extends State<ContentPackPage> {
       ),
       body: error != null
           ? Center(
-              child: Text('资料包加载失败：$error',
-                  style: const TextStyle(color: muted)))
+              child:
+                  Text('资料包加载失败：$error', style: const TextStyle(color: muted)))
           : packs == null
               ? const Center(child: CircularProgressIndicator())
               : ListView.separated(
@@ -146,9 +146,7 @@ class _ContentPackPageState extends State<ContentPackPage> {
                               const SizedBox(height: 4),
                               Text(pack.description,
                                   style: const TextStyle(
-                                      fontSize: 13,
-                                      height: 1.5,
-                                      color: muted)),
+                                      fontSize: 13, height: 1.5, color: muted)),
                               const SizedBox(height: 8),
                               Text('来源：${pack.source} · ${pack.license}',
                                   style: TextStyle(
@@ -209,20 +207,15 @@ class _PackDetailPageState extends State<_PackDetailPage> {
   List<PackCard> get selectedCards {
     if (group == '全部') return pack.cards;
     return pack.cards
-        .where((PackCard card) => ContentPack.groupOf(card.front).contains(group))
+        .where(
+            (PackCard card) => ContentPack.groupOf(card.front).contains(group))
         .toList(growable: false);
   }
 
   List<PackCard> get toImport {
     final List<PackCard> cards = selectedCards;
     if (!skipExisting) return cards;
-    // 去重键按去掉答案区后的正文比较，避免资料库里的卡片带 `::: answer` 区块时对不上。
-    final Set<String> existing = widget.store.cards
-        .map((StudyCard card) => cardDedupeKey(card.front))
-        .toSet();
-    return cards
-        .where((PackCard card) => !existing.contains(cardDedupeKey(card.content)))
-        .toList(growable: false);
+    return cards;
   }
 
   Future<void> _import() async {
@@ -232,6 +225,9 @@ class _PackDetailPageState extends State<_PackDetailPage> {
     try {
       final List<StudyCard> studyCards = <StudyCard>[];
       for (final PackCard card in cards) {
+        if (skipExisting && await widget.store.containsFront(card.content)) {
+          continue;
+        }
         studyCards.add(StudyCard(
           id: widget.store.nextId(),
           front: card.content,
@@ -274,7 +270,7 @@ class _PackDetailPageState extends State<_PackDetailPage> {
             tag: '法律·${card.category}',
           ));
         }
-        widget.store.appendCardsWithoutPersist(studyCards);
+        await widget.store.appendCardsWithoutPersist(studyCards);
         if (!mounted) return;
         setState(() => importedCount += studyCards.length);
         await Future<void>.delayed(Duration.zero);

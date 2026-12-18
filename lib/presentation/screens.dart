@@ -84,11 +84,14 @@ class _HomePageState extends State<HomePage> {
         child: SizedBox(
           height: 58,
           child: Row(children: <Widget>[
-            _tabItem(0, Icons.fact_check_outlined, Icons.fact_check_rounded, '规则'),
-            _tabItem(1, Icons.library_books_outlined, Icons.library_books_rounded,
-                '资料'),
-            _tabItem(2, Icons.smart_toy_outlined, Icons.smart_toy_rounded, '助手'),
-            _tabItem(3, Icons.person_outline_rounded, Icons.person_rounded, '我的'),
+            _tabItem(
+                0, Icons.fact_check_outlined, Icons.fact_check_rounded, '规则'),
+            _tabItem(1, Icons.library_books_outlined,
+                Icons.library_books_rounded, '资料'),
+            _tabItem(
+                2, Icons.smart_toy_outlined, Icons.smart_toy_rounded, '助手'),
+            _tabItem(
+                3, Icons.person_outline_rounded, Icons.person_rounded, '我的'),
           ]),
         ),
       ),
@@ -105,8 +108,7 @@ class _HomePageState extends State<HomePage> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             Icon(active ? activeIcon : icon,
-                size: 22,
-                color: active ? orcaForeground : orcaMutedForeground),
+                size: 22, color: active ? orcaForeground : orcaMutedForeground),
             const SizedBox(height: 3),
             Text(label,
                 style: TextStyle(
@@ -121,7 +123,8 @@ class _HomePageState extends State<HomePage> {
 }
 
 /// 学习主页：开始/暂停提醒服务为主入口，下方保留规则管理列表。
-class StudyPage extends StatefulWidget {  const StudyPage({required this.store, super.key});
+class StudyPage extends StatefulWidget {
+  const StudyPage({required this.store, super.key});
 
   final HuanriStore store;
 
@@ -243,7 +246,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
       animation: widget.store,
       builder: (BuildContext context, Widget? child) {
         final HuanriStore store = widget.store;
-        final int total = store.cards.length;
+        final int total = store.cardCount;
         final int mastered = store.masteredCount;
         return ListView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
@@ -259,8 +262,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                           color: ink,
                           letterSpacing: -0.3)),
                 ),
-                Text('广告学习法',
-                    style: TextStyle(fontSize: 12, color: muted)),
+                Text('广告学习法', style: TextStyle(fontSize: 12, color: muted)),
               ],
             ),
             const SizedBox(height: 16),
@@ -326,8 +328,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                                 height: 6,
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color:
-                                      monitoring ? orcaSuccess : orcaRing,
+                                  color: monitoring ? orcaSuccess : orcaRing,
                                 ),
                               ),
                               const SizedBox(width: 5),
@@ -457,8 +458,7 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
     );
   }
 
-  Future<bool> _confirmDeleteRule(
-      BuildContext context, StudyRule rule) async {
+  Future<bool> _confirmDeleteRule(BuildContext context, StudyRule rule) async {
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
@@ -537,8 +537,8 @@ class _StudyPageState extends State<StudyPage> with WidgetsBindingObserver {
                     const SizedBox(width: 6),
                     Expanded(
                         child: Text('提醒内容 · ${rule.sourceLabel}',
-                            style: const TextStyle(
-                                fontSize: 12, color: muted))),
+                            style:
+                                const TextStyle(fontSize: 12, color: muted))),
                     const Icon(Icons.chevron_right_rounded,
                         size: 18, color: muted),
                   ],
@@ -673,7 +673,8 @@ class _SwipeRevealCardState extends State<_SwipeRevealCard>
           ),
           AnimatedBuilder(
             animation: _controller,
-            builder: (BuildContext context, Widget? child) => Transform.translate(
+            builder: (BuildContext context, Widget? child) =>
+                Transform.translate(
               offset: Offset(-_controller.value * _actionWidth, 0),
               child: child,
             ),
@@ -707,8 +708,8 @@ class CardsPage extends StatefulWidget {
 
 class _CardsPageState extends State<CardsPage> {
   final Set<int> selectedCardIds = <int>{};
+  bool _selectAllMatching = false;
   final TextEditingController searchController = TextEditingController();
-  final AndroidBridge _bridge = AndroidBridge();
   Map<String, Map<String, Object?>> _reviewRecords =
       <String, Map<String, Object?>>{};
   int _lastReviewedToday = -1;
@@ -722,13 +723,54 @@ class _CardsPageState extends State<CardsPage> {
   int _cachedCardRevision = -1;
   String _cachedQuery = '';
   String? _cachedTag;
+  int _pageOffset = 0;
+  int _matchedCount = 0;
+  bool _loadingPage = false;
+  int _requestId = 0;
+
+  Future<void> _loadPage() async {
+    final request = ++_requestId;
+    _loadingPage = true;
+    try {
+      final rows = await store.page(
+          search: searchQuery.trim(), tag: activeTag, offset: _pageOffset);
+      final count = await store.repository
+          .count(search: searchQuery.trim(), tag: activeTag);
+      if (!mounted || request != _requestId) return;
+      setState(() {
+        _cachedFiltered = rows;
+        _matchedCount = count;
+        _loadingPage = false;
+      });
+      await _loadReviewRecords();
+    } catch (_) {
+      if (mounted && request == _requestId) {
+        setState(() => _loadingPage = false);
+      }
+      rethrow;
+    }
+  }
 
   HuanriStore get store => widget.store;
 
   /// 读取原生侧各卡片「已记住」后的 nextVisibleAt，用于卡片库展示下次出现时间。
   Future<void> _loadReviewRecords() async {
     try {
-      final Map<String, Object?> raw = await _bridge.getRememberedCardRecords();
+      final rows = await store.repository.db.query('review_records',
+          limit: 60,
+          where: (_cachedFiltered?.isNotEmpty ?? false)
+              ? 'card_id IN (${List.filled(_cachedFiltered!.length, '?').join(',')})'
+              : '0',
+          whereArgs: _cachedFiltered?.map((c) => c.id).toList() ?? []);
+      final Map<String, Object?> raw = {
+        for (final row in rows)
+          '${row['card_id']}': <String, Object?>{
+            'reviewCount': row['review_count'],
+            'lastRememberedAt': row['last_remembered_at'],
+            'intervalMs': row['interval_ms'],
+            'nextVisibleAt': row['next_visible_at']
+          }
+      };
       final Map<String, Map<String, Object?>> parsed =
           <String, Map<String, Object?>>{};
       raw.forEach((String key, Object? value) {
@@ -752,7 +794,8 @@ class _CardsPageState extends State<CardsPage> {
     if (record == null) return null;
     final Object? rawNext = record['nextVisibleAt'];
     if (rawNext is! num) return null;
-    final int remainMs = rawNext.toInt() - DateTime.now().millisecondsSinceEpoch;
+    final int remainMs =
+        rawNext.toInt() - DateTime.now().millisecondsSinceEpoch;
     if (remainMs <= 0) return null;
     final Object? rawCount = record['reviewCount'];
     final int reviewCount = rawCount is num ? rawCount.toInt() : 1;
@@ -772,14 +815,8 @@ class _CardsPageState extends State<CardsPage> {
     final int revision = store.cardRevision;
     final List<String>? cached = _cachedTags;
     if (cached != null && _cachedCardRevision == revision) return cached;
-    final List<String> tags = store.cards
-        .map((StudyCard card) => card.tag)
-        .where((String tag) => tag.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
+    final List<String> tags = store.tags;
     _cachedTags = tags;
-    _cachedCardRevision = revision;
     return tags;
   }
 
@@ -793,17 +830,18 @@ class _CardsPageState extends State<CardsPage> {
         _cachedTag == activeTag) {
       return cached;
     }
-    final List<StudyCard> result = store.cards.where((StudyCard card) {
-      if (activeTag != null && card.tag != activeTag) return false;
-      if (query.isEmpty) return true;
-      return card.front.toLowerCase().contains(query) ||
-          card.tag.toLowerCase().contains(query);
-    }).toList(growable: false);
-    _cachedFiltered = result;
+    if (_cachedQuery != query || _cachedTag != activeTag) {
+      _pageOffset = 0;
+      _selectAllMatching = false;
+      selectedCardIds.clear();
+    }
     _cachedCardRevision = revision;
     _cachedQuery = query;
     _cachedTag = activeTag;
-    return result;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadPage();
+    });
+    return _cachedFiltered ?? const <StudyCard>[];
   }
 
   @override
@@ -813,12 +851,13 @@ class _CardsPageState extends State<CardsPage> {
   }
 
   Future<void> _deleteSelected() async {
-    if (selectedCardIds.isEmpty) return;
+    if (selectedCardIds.isEmpty && !_selectAllMatching) return;
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('删除所选卡片？'),
-        content: Text('将删除 ${selectedCardIds.length} 张卡片。受影响的固定卡片规则会改为随机抽取。'),
+        content: Text(
+            '将删除 ${_selectAllMatching ? _matchedCount : selectedCardIds.length} 张卡片。受影响的固定卡片规则会改为随机抽取。'),
         actions: <Widget>[
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -830,8 +869,17 @@ class _CardsPageState extends State<CardsPage> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await store.removeCards(selectedCardIds);
-    if (mounted) setState(selectedCardIds.clear);
+    if (_selectAllMatching) {
+      await store.deleteMatching(search: searchQuery.trim(), tag: activeTag);
+    } else {
+      await store.removeCards(selectedCardIds);
+    }
+    if (mounted) {
+      setState(() {
+        selectedCardIds.clear();
+        _selectAllMatching = false;
+      });
+    }
   }
 
   Future<void> _editCard(BuildContext context, [StudyCard? card]) async {
@@ -844,8 +892,7 @@ class _CardsPageState extends State<CardsPage> {
   /// 视频刷题入口：全屏沉浸式刷资料，正常返回资料页。
   Future<void> _openVideoFeed() async {
     await Navigator.of(context).push<void>(MaterialPageRoute<void>(
-      builder: (BuildContext context) =>
-          QuizPage(store: store, showBack: true),
+      builder: (BuildContext context) => QuizPage(store: store, showBack: true),
     ));
   }
 
@@ -874,14 +921,21 @@ class _CardsPageState extends State<CardsPage> {
   }
 
   Widget _buildCardItem(BuildContext context, StudyCard card) {
-    final bool selected = selectedCardIds.contains(card.id);
-    final bool selecting = selectedCardIds.isNotEmpty;
+    final bool selected =
+        _selectAllMatching || selectedCardIds.contains(card.id);
+    final bool selecting = _selectAllMatching || selectedCardIds.isNotEmpty;
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(orcaRadiusLg),
         onTap: () {
           if (selecting) {
             setState(() {
+              if (_selectAllMatching) {
+                _selectAllMatching = false;
+                selectedCardIds
+                  ..clear()
+                  ..addAll((_cachedFiltered ?? []).map((c) => c.id));
+              }
               if (!selectedCardIds.add(card.id)) {
                 selectedCardIds.remove(card.id);
               }
@@ -952,13 +1006,11 @@ class _CardsPageState extends State<CardsPage> {
                 const SizedBox(height: 6),
                 Row(
                   children: <Widget>[
-                    const Icon(Icons.schedule_rounded,
-                        size: 13, color: muted),
+                    const Icon(Icons.schedule_rounded, size: 13, color: muted),
                     const SizedBox(width: 5),
                     Expanded(
                       child: Text(reviewLabel,
-                          style:
-                              const TextStyle(fontSize: 12, color: muted)),
+                          style: const TextStyle(fontSize: 12, color: muted)),
                     ),
                   ],
                 ),
@@ -982,8 +1034,9 @@ class _CardsPageState extends State<CardsPage> {
           });
         }
         final List<StudyCard> cards = filteredCards;
-        final int total = store.cards.length;
-        final bool filtering = searchQuery.trim().isNotEmpty || activeTag != null;
+        final int total = store.cardCount;
+        final bool filtering =
+            searchQuery.trim().isNotEmpty || activeTag != null;
         return Column(
           children: <Widget>[
             // 顶部栏
@@ -1026,14 +1079,16 @@ class _CardsPageState extends State<CardsPage> {
                                 letterSpacing: -0.2)),
                         const SizedBox(height: 2),
                         Text('$total 条资料 · 今日已复习 ${store.reviewedToday} 条',
-                            style:
-                                const TextStyle(fontSize: 12, color: muted)),
+                            style: const TextStyle(fontSize: 12, color: muted)),
                       ],
                     ),
                   ),
                   if (selectedCardIds.isNotEmpty)
                     TextButton(
-                      onPressed: () => setState(selectedCardIds.clear),
+                      onPressed: () => setState(() {
+                        selectedCardIds.clear();
+                        _selectAllMatching = false;
+                      }),
                       child: const Text('取消'),
                     )
                   else ...<Widget>[
@@ -1066,8 +1121,7 @@ class _CardsPageState extends State<CardsPage> {
                         maximumSize: const Size(34, 34),
                         padding: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(orcaRadiusSm)),
+                            borderRadius: BorderRadius.circular(orcaRadiusSm)),
                       ),
                     ),
                   ],
@@ -1110,8 +1164,7 @@ class _CardsPageState extends State<CardsPage> {
                               SizedBox(height: 2),
                               Text('全屏沉浸式刷资料 · 上滑切换 · 收藏 / 笔记',
                                   style: TextStyle(
-                                      fontSize: 11,
-                                      color: Colors.white70)),
+                                      fontSize: 11, color: Colors.white70)),
                             ],
                           ),
                         ),
@@ -1213,6 +1266,27 @@ class _CardsPageState extends State<CardsPage> {
                 ),
               ),
             const SizedBox(height: 4),
+            if (_loadingPage) const LinearProgressIndicator(),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton(
+                  onPressed: _pageOffset > 0 && !_loadingPage
+                      ? () {
+                          setState(() => _pageOffset =
+                              (_pageOffset - 30).clamp(0, _matchedCount));
+                          _loadPage();
+                        }
+                      : null,
+                  icon: const Icon(Icons.chevron_left)),
+              Text('共 $_matchedCount 条 · 第 ${_pageOffset ~/ 30 + 1} 页'),
+              IconButton(
+                  onPressed: _pageOffset + 30 < _matchedCount && !_loadingPage
+                      ? () {
+                          setState(() => _pageOffset += 30);
+                          _loadPage();
+                        }
+                      : null,
+                  icon: const Icon(Icons.chevron_right)),
+            ]),
             Expanded(
               child: total == 0
                   ? EmptyState(
@@ -1239,8 +1313,8 @@ class _CardsPageState extends State<CardsPage> {
                                         color: ink)),
                                 SizedBox(height: 4),
                                 Text('换个关键词或标签试试',
-                                    style: TextStyle(
-                                        fontSize: 12, color: muted)),
+                                    style:
+                                        TextStyle(fontSize: 12, color: muted)),
                               ],
                             ),
                           ),
@@ -1248,9 +1322,8 @@ class _CardsPageState extends State<CardsPage> {
                       : ListView.separated(
                           padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
                           itemCount: cards.length,
-                          separatorBuilder:
-                              (BuildContext context, int index) =>
-                                  const SizedBox(height: 10),
+                          separatorBuilder: (BuildContext context, int index) =>
+                              const SizedBox(height: 10),
                           itemBuilder: (BuildContext context, int index) =>
                               _buildCardItem(context, cards[index]),
                         ),
@@ -1268,26 +1341,25 @@ class _CardsPageState extends State<CardsPage> {
                     child: Row(children: <Widget>[
                       TextButton(
                         onPressed: () => setState(() {
-                          if (selectedCardIds.length == store.cards.length) {
+                          if (_selectAllMatching) {
                             selectedCardIds.clear();
+                            _selectAllMatching = false;
                           } else {
+                            _selectAllMatching = true;
                             selectedCardIds
                               ..clear()
-                              ..addAll(store.cards
-                                  .map((StudyCard card) => card.id));
+                              ..addAll(cards.map((StudyCard card) => card.id));
                           }
                         }),
-                        child: Text(
-                            selectedCardIds.length == store.cards.length
-                                ? '取消全选'
-                                : '全选'),
+                        child: Text(_selectAllMatching ? '取消全选' : '全选筛选结果'),
                       ),
                       const Spacer(),
                       FilledButton.icon(
                         onPressed: _deleteSelected,
-                        icon: const Icon(Icons.delete_outline_rounded,
-                            size: 18),
-                        label: Text('删除所选 (${selectedCardIds.length})'),
+                        icon:
+                            const Icon(Icons.delete_outline_rounded, size: 18),
+                        label: Text(
+                            '删除所选 (${_selectAllMatching ? _matchedCount : selectedCardIds.length})'),
                       ),
                     ]),
                   ),
@@ -1364,15 +1436,13 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   Future<void> _openGitHub() async {
     final bool opened = await confirmAndOpenUrl(context, huanriGitHubUrl);
     if (!opened && mounted) {
-      showInfo(context, '无法打开浏览器',
-          '请手动在浏览器访问：\n$huanriGitHubUrl');
+      showInfo(context, '无法打开浏览器', '请手动在浏览器访问：\n$huanriGitHubUrl');
     }
   }
 
   Future<void> _pickQuietHour({required bool isStart}) async {
-    final int current = isStart
-        ? widget.store.quietStartHour
-        : widget.store.quietEndHour;
+    final int current =
+        isStart ? widget.store.quietStartHour : widget.store.quietEndHour;
     final int? picked = await showDialog<int>(
       context: context,
       builder: (BuildContext context) => SimpleDialog(
@@ -1393,8 +1463,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     );
     if (picked == null) return;
     await widget.store.setQuietHours(
-        startHour: isStart ? picked : null,
-        endHour: isStart ? null : picked);
+        startHour: isStart ? picked : null, endHour: isStart ? null : picked);
   }
 
   Future<void> _enableAccessibilityFallback() async {
@@ -1430,7 +1499,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: widget.store,
       builder: (BuildContext context, Widget? child) {
-        final int total = widget.store.cards.length;
+        final int total = widget.store.cardCount;
         final int mastered = widget.store.masteredCount;
         return ListView(
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 32),
@@ -1494,7 +1563,11 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                         _statDivider(),
                         _statItem('${widget.store.streakDays}', '连续天数'),
                         _statDivider(),
-                        _statItem(total == 0 ? '0%' : '${(mastered * 100 / total).round()}%', '已掌握'),
+                        _statItem(
+                            total == 0
+                                ? '0%'
+                                : '${(mastered * 100 / total).round()}%',
+                            '已掌握'),
                       ],
                     ),
                     const SizedBox(height: 14),
@@ -1525,7 +1598,9 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                       widget.store.setQuietHours(enabled: value),
                   title: const Text('开启免打扰时段',
                       style: TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w500, color: ink)),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: ink)),
                   subtitle: const Text('该时段内不弹任何广告，也不推送通知',
                       style: TextStyle(fontSize: 12, color: muted)),
                   contentPadding:
@@ -1572,12 +1647,11 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
             Card(
               child: Column(children: <Widget>[
                 ListTile(
-                    leading: const Icon(Icons.tune_rounded,
-                        color: muted, size: 20),
+                    leading:
+                        const Icon(Icons.tune_rounded, color: muted, size: 20),
                     title: const Text('为什么要这些权限 / 开启步骤',
                         style: TextStyle(fontSize: 14, color: ink)),
-                    subtitle: const Text(
-                        '外部安装的应用要先「允许受限设置」，按步骤来',
+                    subtitle: const Text('外部安装的应用要先「允许受限设置」，按步骤来',
                         style: TextStyle(fontSize: 12, color: muted)),
                     trailing: const Icon(Icons.chevron_right_rounded,
                         color: muted, size: 18),
@@ -1585,8 +1659,8 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                       final PermissionSnapshot snapshot =
                           await PermissionSnapshot.read(bridge);
                       if (!context.mounted) return;
-                      await showPermissionGuide(
-                          context, bridge: bridge, snapshot: snapshot);
+                      await showPermissionGuide(context,
+                          bridge: bridge, snapshot: snapshot);
                       await _refreshStatus();
                     }),
                 const Divider(height: 1, indent: 50, color: orcaBorder),
@@ -1648,15 +1722,15 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                         '把广告抓注意力的手法用在学习上：你打开 App 的那一刻，就是学习的一刻。')),
                 const Divider(height: 1, indent: 50, color: orcaBorder),
                 ListTile(
-                    leading: const Icon(Icons.code_rounded,
-                        color: muted, size: 20),
-                    title: const Text('GitHub 开源仓库',
-                        style: TextStyle(fontSize: 14, color: ink)),
-                    subtitle: const Text('查看源码与更新日志，用浏览器打开',
-                        style: TextStyle(fontSize: 12, color: muted)),
-                    trailing: const Icon(Icons.open_in_new_rounded,
-                        color: muted, size: 18),
-                    onTap: _openGitHub,
+                  leading:
+                      const Icon(Icons.code_rounded, color: muted, size: 20),
+                  title: const Text('GitHub 开源仓库',
+                      style: TextStyle(fontSize: 14, color: ink)),
+                  subtitle: const Text('查看源码与更新日志，用浏览器打开',
+                      style: TextStyle(fontSize: 12, color: muted)),
+                  trailing: const Icon(Icons.open_in_new_rounded,
+                      color: muted, size: 18),
+                  onTap: _openGitHub,
                 ),
                 const Divider(height: 1, indent: 50, color: orcaBorder),
                 ListTile(
@@ -1712,9 +1786,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       dense: true,
       enabled: enabled,
       title: Text(title,
-          style: TextStyle(
-              fontSize: 14,
-              color: enabled ? ink : muted)),
+          style: TextStyle(fontSize: 14, color: enabled ? ink : muted)),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -1754,14 +1826,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
     final int revision = widget.store.cardRevision;
     final List<String>? cached = _cachedCollections;
     if (cached != null && _cachedCollectionsRevision == revision) return cached;
-    final List<String> tags = widget.store.cards
-        .map<String>((StudyCard card) => card.tag)
-        .where((String tag) => tag.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
-    final bool hasUntagged =
-        widget.store.cards.any((StudyCard card) => card.tag.isEmpty);
+    final List<String> tags = widget.store.tags;
+    final bool hasUntagged = widget.store.tagCounts.containsKey('');
     final List<String> result = <String>[
       ...tags.map<String>((String tag) => '$tag集'),
       if (hasUntagged) '未分类',
@@ -1797,22 +1863,24 @@ class _RuleFormPageState extends State<RuleFormPage> {
         ? <RuleMode>[RuleMode(type: TriggerType.onOpen)]
         : List<RuleMode>.of(rule.modes);
     source = rule?.source ?? ContentSource.random;
-    final String firstTag = widget.store.cards
-        .map<String>((StudyCard card) => card.tag)
-        .firstWhere((String tag) => tag.isNotEmpty, orElse: () => '');
+    final String firstTag = widget.store.tags.firstOrNull ?? '';
     collectionName =
         rule?.collectionName ?? (firstTag.isEmpty ? '全部卡片' : '$firstTag集');
-    selectedCollections = List<String>.of(rule?.effectiveCollections ??
-        <String>[collectionName]);
+    selectedCollections =
+        List<String>.of(rule?.effectiveCollections ?? <String>[collectionName]);
     fixedCardId = rule?.fixedCardId;
+    if (fixedCardId != null) {
+      widget.store.cardById(fixedCardId!).then((card) {
+        if (mounted) setState(() => _selectedFixedCard = card);
+      });
+    }
     // 应用列表改为懒加载：进入编辑页不再预拉取（会卡顿），
     // 只在用户点「选择」时加载，并全局缓存供下次秒开。
   }
 
   void _toggleMode(TriggerType type) {
     setState(() {
-      final int index =
-          modes.indexWhere((RuleMode mode) => mode.type == type);
+      final int index = modes.indexWhere((RuleMode mode) => mode.type == type);
       if (index >= 0) {
         modes.removeAt(index);
       } else {
@@ -1826,11 +1894,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
 
   void _updateMode(TriggerType type, Map<String, Object?> patch) {
     setState(() {
-      final int index =
-          modes.indexWhere((RuleMode mode) => mode.type == type);
+      final int index = modes.indexWhere((RuleMode mode) => mode.type == type);
       if (index < 0) return;
-      modes[index] =
-          modes[index].withConfig(<String, Object?>{...modes[index].config, ...patch});
+      modes[index] = modes[index]
+          .withConfig(<String, Object?>{...modes[index].config, ...patch});
     });
     _sheetRefresh?.call();
   }
@@ -1902,73 +1969,73 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
                   child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Center(
-                      child: Container(
-                        width: 36,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: orcaBorder,
-                          borderRadius: BorderRadius.circular(2),
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: orcaBorder,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    Row(children: <Widget>[
-                      Icon(type.icon, size: 20, color: ink),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(type.label,
-                            style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
-                                color: ink)),
+                      const SizedBox(height: 14),
+                      Row(children: <Widget>[
+                        Icon(type.icon, size: 20, color: ink),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(type.label,
+                              style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: ink)),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(sheetContext),
+                          icon: const Icon(Icons.close_rounded,
+                              size: 20, color: muted),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(),
+                        ),
+                      ]),
+                      const SizedBox(height: 2),
+                      Text(type.description,
+                          style: const TextStyle(fontSize: 12, color: muted)),
+                      const SizedBox(height: 6),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: mode != null,
+                        onChanged: (bool value) {
+                          _toggleMode(type);
+                          setSheetState(() {});
+                        },
+                        title: Text(mode != null ? '已启用' : '未启用',
+                            style: const TextStyle(fontSize: 14, color: ink)),
+                        subtitle: const Text('启用后该模式会参与提醒投放',
+                            style: TextStyle(fontSize: 12, color: muted)),
                       ),
-                      IconButton(
-                        onPressed: () => Navigator.pop(sheetContext),
-                        icon: const Icon(Icons.close_rounded,
-                            size: 20, color: muted),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
+                      if (mode != null) ...<Widget>[
+                        const Divider(height: 20, color: orcaBorder),
+                        _buildModeConfig(type, mode),
+                      ],
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 44,
+                        child: FilledButton(
+                          onPressed: () => Navigator.pop(sheetContext),
+                          child: const Text('完成'),
+                        ),
                       ),
-                    ]),
-                    const SizedBox(height: 2),
-                    Text(type.description,
-                        style: const TextStyle(fontSize: 12, color: muted)),
-                    const SizedBox(height: 6),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: mode != null,
-                      onChanged: (bool value) {
-                        _toggleMode(type);
-                        setSheetState(() {});
-                      },
-                      title: Text(mode != null ? '已启用' : '未启用',
-                          style: const TextStyle(fontSize: 14, color: ink)),
-                      subtitle: const Text('启用后该模式会参与提醒投放',
-                          style: TextStyle(fontSize: 12, color: muted)),
-                    ),
-                    if (mode != null) ...<Widget>[
-                      const Divider(height: 20, color: orcaBorder),
-                      _buildModeConfig(type, mode),
                     ],
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 44,
-                      child: FilledButton(
-                        onPressed: () => Navigator.pop(sheetContext),
-                        child: const Text('完成'),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
-          ),
-        );
+          );
         },
       ),
     );
@@ -2024,15 +2091,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: const Text('开发中',
-                                  style: TextStyle(
-                                      fontSize: 10, color: muted)),
+                                  style: TextStyle(fontSize: 10, color: muted)),
                             ),
                           ],
                         ]),
                         const SizedBox(height: 2),
                         Text(type.description,
-                            style: const TextStyle(
-                                fontSize: 12, color: muted)),
+                            style: const TextStyle(fontSize: 12, color: muted)),
                       ]),
                 ),
                 Icon(
@@ -2054,8 +2119,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
                   child: Text(_modeSummary(mode),
                       style: const TextStyle(fontSize: 12, color: muted)),
                 ),
-                const Icon(Icons.chevron_right_rounded,
-                    size: 16, color: muted),
+                const Icon(Icons.chevron_right_rounded, size: 16, color: muted),
               ]),
             ),
         ]),
@@ -2065,14 +2129,16 @@ class _RuleFormPageState extends State<RuleFormPage> {
 
   Widget _buildModeConfig(TriggerType type, RuleMode mode) {
     final Widget body = switch (type) {
-      TriggerType.notification || TriggerType.floating =>
+      TriggerType.notification ||
+      TriggerType.floating =>
         _buildNotificationConfig(type, mode),
       TriggerType.revive => _buildReviveConfig(mode),
       TriggerType.danmaku => _buildDanmakuConfig(mode),
       _ => _buildBasicModeConfig(type, mode),
     };
-    final Widget closeSection =
-        type.supportsCloseMethod ? _buildCloseConfig(type, mode) : const SizedBox.shrink();
+    final Widget closeSection = type.supportsCloseMethod
+        ? _buildCloseConfig(type, mode)
+        : const SizedBox.shrink();
     // 「立即测试」放在模式配置里，方便就地验证（绕过延迟与免打扰）
     if (type.available) {
       return Column(
@@ -2166,8 +2232,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
           max: 30,
           divisions: 9,
           label: '$fontSize sp',
-          onChanged: (double value) => _updateMode(
-              TriggerType.danmaku, <String, Object?>{'fontSize': value.round()}),
+          onChanged: (double value) => _updateMode(TriggerType.danmaku,
+              <String, Object?>{'fontSize': value.round()}),
         ),
         label('弹幕速度'),
         Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
@@ -2182,9 +2248,11 @@ class _RuleFormPageState extends State<RuleFormPage> {
         ]),
         label('显示位置'),
         Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
-          for (final MapEntry<String, String> entry
-              in <String, String>{'full': '全屏', 'top': '顶部', 'bottom': '底部'}
-                  .entries)
+          for (final MapEntry<String, String> entry in <String, String>{
+            'full': '全屏',
+            'top': '顶部',
+            'bottom': '底部'
+          }.entries)
             orcaChip(
               entry.value,
               selected: position == entry.key,
@@ -2202,8 +2270,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
         children: <Widget>[
           if (type == TriggerType.afterMinutes) ...<Widget>[
             Row(children: <Widget>[
-              const Text('使用满',
-                  style: TextStyle(fontSize: 13, color: ink)),
+              const Text('使用满', style: TextStyle(fontSize: 13, color: ink)),
               const SizedBox(width: 8),
               SizedBox(
                 width: 72,
@@ -2216,8 +2283,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
                   onChanged: (String value) {
                     final int? parsed = int.tryParse(value.trim());
                     if (parsed != null && parsed > 0) {
-                      _updateMode(
-                          type, <String, Object?>{'minutes': parsed});
+                      _updateMode(type, <String, Object?>{'minutes': parsed});
                     }
                   },
                 ),
@@ -2227,8 +2293,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
             ]),
             const SizedBox(height: 10),
           ],
-          const Text('再次触发间隔',
-              style: TextStyle(fontSize: 12, color: muted)),
+          const Text('再次触发间隔', style: TextStyle(fontSize: 12, color: muted)),
           const SizedBox(height: 6),
           Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
             for (final int seconds in _cooldownOptions(type))
@@ -2248,8 +2313,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
               contentPadding: EdgeInsets.zero,
               dense: true,
               value: mode.config['showContent'] == true,
-              onChanged: (bool value) => _updateMode(
-                  type, <String, Object?>{'showContent': value}),
+              onChanged: (bool value) =>
+                  _updateMode(type, <String, Object?>{'showContent': value}),
               title: const Text('直接显示资料',
                   style: TextStyle(fontSize: 13, color: ink)),
               subtitle: const Text(
@@ -2257,7 +2322,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 style: TextStyle(fontSize: 12, color: muted),
               ),
             ),
-          if (type == TriggerType.onOpen || type == TriggerType.afterMinutes) ...[
+          if (type == TriggerType.onOpen ||
+              type == TriggerType.afterMinutes) ...[
             const SizedBox(height: 4),
             _buildRestoreAnswerSwitch(type, mode),
           ],
@@ -2271,10 +2337,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
       contentPadding: EdgeInsets.zero,
       dense: true,
       value: mode.restoreAnswerArea,
-      onChanged: (bool value) => _updateMode(
-          type, <String, Object?>{'restoreAnswerArea': value}),
-      title: const Text('还原答案区',
-          style: TextStyle(fontSize: 13, color: ink)),
+      onChanged: (bool value) =>
+          _updateMode(type, <String, Object?>{'restoreAnswerArea': value}),
+      title: const Text('还原答案区', style: TextStyle(fontSize: 13, color: ink)),
       subtitle: const Text(
         '关闭时答案区默认模糊遮住、点击查看；开启后答案区按普通正文直接展示，不模糊、无遮罩、无切换',
         style: TextStyle(fontSize: 12, color: muted),
@@ -2285,31 +2350,33 @@ class _RuleFormPageState extends State<RuleFormPage> {
   /// 使用时长统计方式选择：今日累计 / 本次连续。
   Widget _usageStylePicker(TriggerType type, RuleMode mode) {
     final String style = '${mode.config['usageStyle'] ?? 'cumulative'}';
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-      const Text('统计方式', style: TextStyle(fontSize: 12, color: muted)),
-      const SizedBox(height: 6),
-      Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
-        orcaChip(
-          '今日累计',
-          selected: style != 'continuous',
-          onSelected: () => _updateMode(
-              type, <String, Object?>{'usageStyle': 'cumulative'}),
-        ),
-        orcaChip(
-          '本次连续',
-          selected: style == 'continuous',
-          onSelected: () => _updateMode(
-              type, <String, Object?>{'usageStyle': 'continuous'}),
-        ),
-      ]),
-      const Padding(
-        padding: EdgeInsets.only(top: 6),
-        child: Text(
-          '今日累计：一天内累计用满就提醒（每天一次）；本次连续：这次打开后连续用满才提醒，切走重算。',
-          style: TextStyle(fontSize: 12, color: muted),
-        ),
-      ),
-    ]);
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Text('统计方式', style: TextStyle(fontSize: 12, color: muted)),
+          const SizedBox(height: 6),
+          Wrap(spacing: 8, runSpacing: 8, children: <Widget>[
+            orcaChip(
+              '今日累计',
+              selected: style != 'continuous',
+              onSelected: () => _updateMode(
+                  type, <String, Object?>{'usageStyle': 'cumulative'}),
+            ),
+            orcaChip(
+              '本次连续',
+              selected: style == 'continuous',
+              onSelected: () => _updateMode(
+                  type, <String, Object?>{'usageStyle': 'continuous'}),
+            ),
+          ]),
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              '今日累计：一天内累计用满就提醒（每天一次）；本次连续：这次打开后连续用满才提醒，切走重算。',
+              style: TextStyle(fontSize: 12, color: muted),
+            ),
+          ),
+        ]);
   }
 
   /// 全屏广告：用满 X 分钟后锁定，再按该模式的关闭方式解锁。
@@ -2318,8 +2385,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(children: <Widget>[
-            const Text('连续使用满',
-                style: TextStyle(fontSize: 13, color: ink)),
+            const Text('连续使用满', style: TextStyle(fontSize: 13, color: ink)),
             const SizedBox(width: 8),
             SizedBox(
               width: 72,
@@ -2332,8 +2398,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 onChanged: (String value) {
                   final int? parsed = int.tryParse(value.trim());
                   if (parsed != null && parsed > 0) {
-                    _updateMode(
-                        TriggerType.revive, <String, Object?>{'minutes': parsed});
+                    _updateMode(TriggerType.revive,
+                        <String, Object?>{'minutes': parsed});
                   }
                 },
               ),
@@ -2448,8 +2514,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
               orcaChip(
                 limit == 0 ? '不限' : '$limit 条',
                 selected: dailyLimit == limit,
-                onSelected: () => _updateMode(
-                    type, <String, Object?>{'dailyLimit': limit}),
+                onSelected: () =>
+                    _updateMode(type, <String, Object?>{'dailyLimit': limit}),
               ),
           ]),
           // 通知/悬浮现在固定展示真实资料内容，不再需要「直接显示资料」开关
@@ -2465,8 +2531,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 orcaChip(
                   entry.value,
                   selected: (_bubbleStyle(mode) == entry.key),
-                  onSelected: () => _updateMode(
-                      TriggerType.floating, <String, Object?>{'bubbleStyle': entry.key}),
+                  onSelected: () => _updateMode(TriggerType.floating,
+                      <String, Object?>{'bubbleStyle': entry.key}),
                 ),
             ]),
             const SizedBox(height: 4),
@@ -2563,7 +2629,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
     }
   }
 
-  Future<void> _chooseApp() async {    // 首次点击「选择」时才读取应用列表（懒加载），之后走缓存
+  Future<void> _chooseApp() async {
+    // 首次点击「选择」时才读取应用列表（懒加载），之后走缓存
     if (installedApps.isEmpty) {
       setState(() => loadingApps = true);
       await _loadInstalledApps();
@@ -2573,9 +2640,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
         List<InstalledApplication>.of(installedApps);
     for (int i = 0; i < appPackageNames.length; i++) {
       final String pkg = appPackageNames[i];
-      final String label = i < appDisplayNames.length
-          ? appDisplayNames[i]
-          : pkg;
+      final String label =
+          i < appDisplayNames.length ? appDisplayNames[i] : pkg;
       if (!apps.any((InstalledApplication app) => app.packageName == pkg)) {
         apps.insert(0, InstalledApplication(packageName: pkg, label: label));
       }
@@ -2598,8 +2664,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
     );
     if (selected != null && selected.isNotEmpty) {
       setState(() {
-        appPackageNames =
-            selected.map((app) => app.packageName).toList();
+        appPackageNames = selected.map((app) => app.packageName).toList();
         appDisplayNames = selected.map((app) => app.label).toList();
         appName = appDisplayNames.first;
         appPackageName = appPackageNames.first;
@@ -2618,8 +2683,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
       context: context,
       backgroundColor: orcaBackground,
       isScrollControlled: true,
-      builder: (BuildContext context) =>
-          _MultiSelectSheet(title: '选择卡片集（可多选）', options: ordered, initialSelected: selectedCollections),
+      builder: (BuildContext context) => _MultiSelectSheet(
+          title: '选择卡片集（可多选）',
+          options: ordered,
+          initialSelected: selectedCollections),
     );
     if (selected != null && selected.isNotEmpty) {
       setState(() {
@@ -2631,7 +2698,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
   }
 
   Future<void> _chooseFixedCard() async {
-    if (widget.store.cards.isEmpty) {
+    if (widget.store.cardCount == 0) {
       showInfo(context, '资料库还是空的', '先创建一条资料，再把它设为固定提醒内容。');
       return;
     }
@@ -2639,25 +2706,22 @@ class _RuleFormPageState extends State<RuleFormPage> {
       context: context,
       isScrollControlled: true,
       builder: (BuildContext context) => _FixedCardPickerSheet(
-        cards: widget.store.cards,
+        store: widget.store,
         selectedId: fixedCardId,
       ),
     );
     if (selected != null) {
       setState(() {
         fixedCardId = selected.id;
+        _selectedFixedCard = selected;
         source = ContentSource.fixed;
       });
     }
   }
 
-  StudyCard? _cardById(int? id) {
-    if (id == null) return null;
-    for (final StudyCard card in widget.store.cards) {
-      if (card.id == id) return card;
-    }
-    return null;
-  }
+  StudyCard? _selectedFixedCard;
+  StudyCard? _cardById(int? id) =>
+      _selectedFixedCard?.id == id ? _selectedFixedCard : null;
 
   Future<void> _save() async {
     if (appPackageNames.isEmpty) {
@@ -2684,12 +2748,13 @@ class _RuleFormPageState extends State<RuleFormPage> {
       appNames: appDisplayNames,
       modes: modes,
       source: source,
-      collectionName: source == ContentSource.collection &&
-              selectedCollections.isNotEmpty
-          ? selectedCollections.first
-          : collectionName,
-      collectionNames:
-          source == ContentSource.collection ? selectedCollections : const <String>[],
+      collectionName:
+          source == ContentSource.collection && selectedCollections.isNotEmpty
+              ? selectedCollections.first
+              : collectionName,
+      collectionNames: source == ContentSource.collection
+          ? selectedCollections
+          : const <String>[],
       fixedCardId: fixedCardId,
     );
     await widget.store.saveRule(widget.original, updated);
@@ -2831,9 +2896,7 @@ class AppPickerSheet extends StatefulWidget {
 
 class _AppPickerSheetState extends State<AppPickerSheet> {
   final TextEditingController searchController = TextEditingController();
-  late final Set<String> selected = <String>{
-    ...widget.selectedPackageNames
-  };
+  late final Set<String> selected = <String>{...widget.selectedPackageNames};
   String query = '';
 
   @override
@@ -2953,9 +3016,9 @@ class _AppPickerSheetState extends State<AppPickerSheet> {
 
 /// 「选择一张固定卡片」底部弹层：带搜索框，按正文 / 标签实时过滤可选卡片。
 class _FixedCardPickerSheet extends StatefulWidget {
-  const _FixedCardPickerSheet({required this.cards, this.selectedId});
+  const _FixedCardPickerSheet({required this.store, this.selectedId});
 
-  final List<StudyCard> cards;
+  final HuanriStore store;
   final int? selectedId;
 
   @override
@@ -2964,6 +3027,28 @@ class _FixedCardPickerSheet extends StatefulWidget {
 
 class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
   final TextEditingController queryController = TextEditingController();
+  List<StudyCard> visible = [];
+  int offset = 0;
+  int total = 0;
+  int request = 0;
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final id = ++request;
+    final query = queryController.text.trim();
+    final rows = await widget.store.page(search: query, offset: offset);
+    final count = await widget.store.repository.count(search: query);
+    if (mounted && id == request) {
+      setState(() {
+        visible = rows;
+        total = count;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -2974,13 +3059,6 @@ class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final String query = queryController.text.trim().toLowerCase();
-    final List<StudyCard> visible = query.isEmpty
-        ? widget.cards
-        : widget.cards
-            .where((StudyCard card) =>
-                card.front.toLowerCase().contains(query) ||
-                card.tag.toLowerCase().contains(query))
-            .toList(growable: false);
     return SafeArea(
       child: SizedBox(
         height: MediaQuery.sizeOf(context).height * 0.65,
@@ -2991,14 +3069,18 @@ class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text('选择一张固定卡片',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: OrcaInput(
                 controller: queryController,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) {
+                  offset = 0;
+                  _load();
+                },
                 hintText: '搜索资料内容或标签',
                 prefixIcon: const Icon(Icons.search_rounded, size: 19),
                 suffixIcon: query.isEmpty
@@ -3007,11 +3089,31 @@ class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
                         icon: const Icon(Icons.close_rounded, size: 18),
                         onPressed: () {
                           queryController.clear();
-                          setState(() {});
+                          offset = 0;
+                          _load();
                         },
                       ),
               ),
             ),
+            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton(
+                  onPressed: offset > 0
+                      ? () {
+                          offset -= 30;
+                          _load();
+                        }
+                      : null,
+                  icon: const Icon(Icons.chevron_left)),
+              Text('共 $total 条 · 第 ${offset ~/ 30 + 1} 页'),
+              IconButton(
+                  onPressed: offset + 30 < total
+                      ? () {
+                          offset += 30;
+                          _load();
+                        }
+                      : null,
+                  icon: const Icon(Icons.chevron_right)),
+            ]),
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
@@ -3044,7 +3146,8 @@ class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
 }
 
 /// 通用多选底部弹层：返回选中的选项列表。
-class _MultiSelectSheet extends StatefulWidget {  const _MultiSelectSheet({
+class _MultiSelectSheet extends StatefulWidget {
+  const _MultiSelectSheet({
     required this.title,
     required this.options,
     required this.initialSelected,
@@ -3083,8 +3186,8 @@ class _MultiSelectSheetState extends State<_MultiSelectSheet> {
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
             child: Text(widget.title,
-                style: const TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.w600)),
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 0, 18, 8),
@@ -3108,8 +3211,7 @@ class _MultiSelectSheetState extends State<_MultiSelectSheet> {
                   ),
                 for (final String option in visible)
                   ListTile(
-                    title: Text(option,
-                        style: const TextStyle(fontSize: 14)),
+                    title: Text(option, style: const TextStyle(fontSize: 14)),
                     trailing: selected.contains(option)
                         ? const Icon(Icons.check_circle_rounded,
                             color: ink, size: 20)
@@ -3163,6 +3265,7 @@ class _CardFormPageState extends State<CardFormPage> {
   late final TextEditingController contentController;
   late final FocusNode contentFocusNode;
   String tag = '';
+
   /// 打开已有资料默认先看渲染效果；新建资料仍直接进入编辑。
   bool previewing = false;
 
@@ -3291,8 +3394,7 @@ class _CardFormPageState extends State<CardFormPage> {
     final String updated = value.replaceRange(insertAt, insertAt, prefix);
     contentController.value = TextEditingValue(
       text: updated,
-      selection:
-          TextSelection.collapsed(offset: insertAt + prefix.length),
+      selection: TextSelection.collapsed(offset: insertAt + prefix.length),
     );
     if (previewing) setState(() => previewing = false);
     WidgetsBinding.instance.addPostFrameCallback((Duration _) {
@@ -3306,8 +3408,7 @@ class _CardFormPageState extends State<CardFormPage> {
     final TextSelection selection = contentController.selection;
     final int start = selection.start < 0 ? value.length : selection.start;
     final int end = selection.end < 0 ? value.length : selection.end;
-    final String prefix =
-        start > 0 && value[start - 1] != '\n' ? '\n' : '';
+    final String prefix = start > 0 && value[start - 1] != '\n' ? '\n' : '';
     final String suffix = end < value.length && value[end] != '\n' ? '\n' : '';
     final String insertion = '$prefix$body$suffix';
     final int cs = prefix.length + (caretStart ?? body.length);
@@ -3546,16 +3647,13 @@ class _CardFormPageState extends State<CardFormPage> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Icon(icon,
-                size: 20,
-                color: active ? orcaForeground : orcaMutedForeground),
+                size: 20, color: active ? orcaForeground : orcaMutedForeground),
             const SizedBox(height: 3),
             Text(label,
                 style: TextStyle(
                     fontSize: 10,
-                    fontWeight:
-                        active ? FontWeight.w600 : FontWeight.w500,
-                    color:
-                        active ? orcaForeground : orcaMutedForeground)),
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? orcaForeground : orcaMutedForeground)),
           ],
         ),
       ),
@@ -3578,12 +3676,10 @@ class _CardFormPageState extends State<CardFormPage> {
             children: <Widget>[
               _toolButton(Icons.image_outlined, '图片', _pickImage),
               _toolButton(Icons.checklist_rounded, '清单', _insertTask),
+              _toolButton(Icons.text_fields_rounded, '格式', _openFormatSheet),
+              _toolButton(Icons.horizontal_rule_rounded, '分割线', _insertDivider),
               _toolButton(
-                  Icons.text_fields_rounded, '格式', _openFormatSheet),
-              _toolButton(Icons.horizontal_rule_rounded, '分割线',
-                  _insertDivider),
-              _toolButton(Icons.visibility_off_outlined, '隐藏答案',
-                  _insertAnswerBlock),
+                  Icons.visibility_off_outlined, '隐藏答案', _insertAnswerBlock),
               _toolButton(Icons.videocam_outlined, '视频', _pickVideo),
               _toolButton(Icons.audiotrack_rounded, '音频', _pickAudio),
             ],
@@ -3714,14 +3810,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
 
   /// 去掉与资料库已有卡片重复的条目（按去掉答案区后的正文比较，忽略大小写）。
   List<StudyCard> get _pendingCards {
-    if (!skipExisting) return previewCards;
-    final Set<String> existing = widget.store.cards
-        .map((StudyCard card) => cardDedupeKey(card.front))
-        .toSet();
-    return previewCards
-        .where((StudyCard card) =>
-            !existing.contains(cardDedupeKey(card.front)))
-        .toList(growable: false);
+    return previewCards;
   }
 
   void _parseInput(String value) {
@@ -3766,19 +3855,22 @@ class _BatchImportPageState extends State<BatchImportPage> {
           context,
           '没有可导入的卡片',
           parseError ??
-              (previewCards.isEmpty
-                  ? '先粘贴符合格式的卡片内容。'
-                  : '这些卡片都已存在于资料库中。'));
+              (previewCards.isEmpty ? '先粘贴符合格式的卡片内容。' : '这些卡片都已存在于资料库中。'));
       return;
     }
-    final List<StudyCard> cards = pending
-        .map<StudyCard>((StudyCard card) => StudyCard(
-              id: widget.store.nextId(),
-              front: card.front,
-              tag: card.tag,
-            ))
-        .toList(growable: false);
-    await widget.store.saveCards(cards);
+    final List<StudyCard> cards = [];
+    for (final card in pending) {
+      if (skipExisting && await widget.store.containsFront(card.front)) {
+        continue;
+      }
+      cards.add(StudyCard(
+          id: widget.store.nextId(), front: card.front, tag: card.tag));
+      if (cards.length == 100) {
+        await widget.store.saveCards(cards);
+        cards.clear();
+      }
+    }
+    if (cards.isNotEmpty) await widget.store.saveCards(cards);
     if (!mounted) return;
     Navigator.pop(context);
   }
@@ -3821,8 +3913,8 @@ class _BatchImportPageState extends State<BatchImportPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   const Text(formatHint,
-                      style: TextStyle(
-                          fontSize: 12, height: 1.5, color: muted)),
+                      style:
+                          TextStyle(fontSize: 12, height: 1.5, color: muted)),
                   const SizedBox(height: 12),
                   OrcaInput(
                     controller: textController,
@@ -3862,9 +3954,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
                               '${skipped > 0 ? '（跳过 $skipped 张已存在）' : ''}',
                       style: TextStyle(
                           fontSize: 13,
-                          color: parseError == null
-                              ? muted
-                              : orcaDestructive)),
+                          color: parseError == null ? muted : orcaDestructive)),
                   if (previewCard != null) ...<Widget>[
                     const SizedBox(height: 10),
                     Text(stripAnswerBlocks(previewCard.front),
@@ -3881,8 +3971,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
                             size: 12, color: muted),
                         SizedBox(width: 4),
                         Text('答案已默认隐藏',
-                            style:
-                                TextStyle(fontSize: 12, color: muted)),
+                            style: TextStyle(fontSize: 12, color: muted)),
                       ]),
                     ],
                   ],

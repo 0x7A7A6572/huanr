@@ -1,0 +1,284 @@
+import 'dart:collection';
+import 'package:sqflite/sqflite.dart';
+import '../domain/models.dart';
+
+/// Only bounded pages cross the platform channel. No collection of all bodies.
+class CardRepository {
+  CardRepository(this.db);
+  final Database db;
+  static const schemaVersion = 1;
+  static const maxPageSize = 60;
+  static const cacheByteLimit = 2 * 1024 * 1024;
+  final LinkedHashMap<int, StudyCard> _cache = LinkedHashMap();
+  int _cacheBytes = 0;
+  int get cachedBytes => _cacheBytes;
+  int get cachedCount => _cache.length;
+
+  static Future<CardRepository> open(String path,
+      {DatabaseFactory? factory}) async {
+    final db = await (factory ?? databaseFactory).openDatabase(path,
+        options: OpenDatabaseOptions(
+            version: schemaVersion,
+            onConfigure: (db) async {
+              await db.execute('PRAGMA journal_mode=WAL');
+              await db.execute('PRAGMA busy_timeout=5000');
+              await db.execute('PRAGMA cache_size=-4096');
+              await db.execute('PRAGMA foreign_keys=ON');
+            },
+            onCreate: (db, _) async {
+              for (final sql in _schema) {
+                await db.execute(sql);
+              }
+            },
+            onDowngrade: (db, old, version) async {
+              throw StateError('数据库版本 $old 高于当前支持版本 $version');
+            }));
+    return CardRepository(db);
+  }
+
+  static const _schema = <String>[
+    'CREATE TABLE cards(id INTEGER PRIMARY KEY, front TEXT NOT NULL, tag TEXT NOT NULL DEFAULT "", hits INTEGER NOT NULL DEFAULT 0, sort_index INTEGER NOT NULL, dedupe_key TEXT NOT NULL)',
+    'CREATE INDEX cards_sort ON cards(sort_index,id)',
+    'CREATE INDEX cards_tag_sort ON cards(tag,sort_index,id)',
+    'CREATE INDEX cards_hits ON cards(hits)',
+    'CREATE INDEX cards_dedupe ON cards(dedupe_key)',
+    'CREATE TABLE favorites(card_id INTEGER PRIMARY KEY)',
+    'CREATE TABLE notes(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL)',
+    'CREATE INDEX notes_card ON notes(card_id,created_at DESC)',
+    'CREATE TABLE review_records(card_id INTEGER PRIMARY KEY, review_count INTEGER NOT NULL, last_remembered_at INTEGER NOT NULL, interval_ms INTEGER NOT NULL, next_visible_at INTEGER NOT NULL)',
+    'CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)',
+    'CREATE TABLE migration_units(name TEXT PRIMARY KEY)',
+  ];
+  void invalidate() {
+    _cache.clear();
+    _cacheBytes = 0;
+  }
+
+  void _remember(StudyCard card) {
+    final old = _cache.remove(card.id);
+    if (old != null) _cacheBytes -= old.front.length * 2;
+    final bytes = card.front.length * 2;
+    if (bytes > cacheByteLimit) return;
+    _cache[card.id] = card;
+    _cacheBytes += bytes;
+    while (_cache.length > 64 || _cacheBytes > cacheByteLimit) {
+      final removed = _cache.remove(_cache.keys.first)!;
+      _cacheBytes -= removed.front.length * 2;
+    }
+  }
+
+  Future<StudyCard?> byId(int id) async {
+    final cached = _cache.remove(id);
+    if (cached != null) {
+      _cache[id] = cached;
+      return cached;
+    }
+    final rows =
+        await db.query('cards', where: 'id=?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    final card = StudyCard.fromJson(rows.first);
+    _remember(card);
+    return card;
+  }
+
+  Future<String?> meta(String key) async {
+    final rows = await db.query('meta',
+        columns: ['value'], where: 'key=?', whereArgs: [key]);
+    return rows.isEmpty ? null : rows.first['value'] as String;
+  }
+
+  Future<void> putMeta(String key, String value,
+      {DatabaseExecutor? executor}) async {
+    await (executor ?? db).insert('meta', {'key': key, 'value': value},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  String where({String search = '', String? tag, bool favoritesOnly = false}) =>
+      [
+        if (search.isNotEmpty)
+          "(front LIKE ? ESCAPE '\\' COLLATE NOCASE OR tag LIKE ? ESCAPE '\\' COLLATE NOCASE)",
+        if (tag != null) 'tag=?',
+        if (favoritesOnly) 'id IN (SELECT card_id FROM favorites)',
+      ].join(' AND ');
+  List<Object?> args({String search = '', String? tag}) => [
+        if (search.isNotEmpty)
+          '%${search.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%',
+        if (search.isNotEmpty)
+          '%${search.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_')}%',
+        if (tag != null) tag,
+      ];
+  Future<List<StudyCard>> page(
+      {String search = '',
+      String? tag,
+      bool favoritesOnly = false,
+      int offset = 0,
+      int limit = 30}) async {
+    final clause =
+        where(search: search, tag: tag, favoritesOnly: favoritesOnly);
+    final rows = await db.query('cards',
+        where: clause.isEmpty ? null : clause,
+        whereArgs: args(search: search, tag: tag),
+        orderBy: 'sort_index,id',
+        offset: offset,
+        limit: limit.clamp(1, maxPageSize));
+    return rows.map(StudyCard.fromJson).toList();
+  }
+
+  Future<int> count(
+      {String search = '',
+      String? tag,
+      bool favoritesOnly = false,
+      bool mastered = false}) async {
+    final parts = [
+      where(search: search, tag: tag, favoritesOnly: favoritesOnly),
+      if (mastered) 'hits>=3'
+    ].where((s) => s.isNotEmpty).join(' AND ');
+    return Sqflite.firstIntValue(await db.rawQuery(
+            'SELECT COUNT(*) FROM cards${parts.isEmpty ? '' : ' WHERE $parts'}',
+            args(search: search, tag: tag))) ??
+        0;
+  }
+
+  Future<Map<String, int>> tags() async => {
+        for (final row in await db
+            .rawQuery('SELECT tag,COUNT(*) n FROM cards GROUP BY tag'))
+          row['tag'] as String: row['n'] as int
+      };
+  Future<List<StudyCard>> random(
+      {String? tag, bool favoritesOnly = false, int limit = 20}) async {
+    final clause = where(tag: tag, favoritesOnly: favoritesOnly);
+    final rows = await db.rawQuery(
+        'SELECT id,front,tag,hits FROM cards WHERE id IN (SELECT id FROM cards${clause.isEmpty ? '' : ' WHERE $clause'} ORDER BY RANDOM() LIMIT ?)',
+        [...args(tag: tag), limit.clamp(1, maxPageSize)]);
+    return rows.map(StudyCard.fromJson).toList();
+  }
+
+  static String normalizedFront(String front) =>
+      stripAnswerBlocks(front).trim().toLowerCase();
+  // Two compact fingerprints keep the index small. A fingerprint is only a
+  // candidate lookup: equality is always checked against the original text.
+  static String dedupe(String front) {
+    final text = normalizedFront(front);
+    var first = 2166136261;
+    var second = 5381;
+    for (final unit in text.codeUnits) {
+      first = ((first ^ unit) * 16777619) & 0xffffffff;
+      second = ((second * 33) ^ unit) & 0xffffffff;
+    }
+    return '${text.length}:${first.toRadixString(16)}:${second.toRadixString(16)}';
+  }
+
+  Future<bool> containsFront(String front) async {
+    final normalized = normalizedFront(front);
+    var afterId = -1;
+    while (true) {
+      final candidates = await db.query('cards',
+          columns: ['id', 'front'],
+          where: 'dedupe_key=? AND id>?',
+          whereArgs: [dedupe(front), afterId],
+          orderBy: 'id',
+          limit: 1);
+      if (candidates.isEmpty) return false;
+      final candidate = candidates.single;
+      if (normalizedFront(candidate['front'] as String) == normalized) {
+        return true;
+      }
+      afterId = candidate['id'] as int;
+    }
+  }
+
+  Future<void> insertBatch(List<StudyCard> cards,
+      {bool prepend = true, String? migrationUnit}) async {
+    if (cards.length > 300) throw ArgumentError('每批最多300张卡片');
+    await db.transaction((txn) async {
+      if (migrationUnit != null &&
+          (await txn.query('migration_units',
+                  where: 'name=?', whereArgs: [migrationUnit]))
+              .isNotEmpty) {
+        return;
+      }
+      final rows = await txn.rawQuery(
+          'SELECT COALESCE(${prepend ? 'MIN' : 'MAX'}(sort_index),0) n FROM cards');
+      int order = rows.first['n'] as int;
+      if (prepend) order -= cards.length;
+      final batch = txn.batch();
+      for (final card in cards) {
+        batch.insert(
+            'cards',
+            {
+              ...card.toJson(),
+              'sort_index': order++,
+              'dedupe_key': dedupe(card.front)
+            },
+            conflictAlgorithm: migrationUnit == null
+                ? ConflictAlgorithm.abort
+                : ConflictAlgorithm.ignore);
+      }
+      if (migrationUnit != null) {
+        batch.insert('migration_units', {'name': migrationUnit});
+      }
+      await batch.commit(noResult: true);
+    });
+    invalidate();
+  }
+
+  Future<void> update(StudyCard card) async {
+    final n = await db.update(
+        'cards', {...card.toJson(), 'dedupe_key': dedupe(card.front)},
+        where: 'id=?', whereArgs: [card.id]);
+    if (n == 0) throw StateError('卡片已不存在');
+    invalidate();
+  }
+
+  Future<void> deleteIds(Set<int> ids) async {
+    final values = ids.toList();
+    await db.transaction((txn) async {
+      for (var start = 0; start < values.length; start += 300) {
+        final chunk = values.skip(start).take(300).toList();
+        final marks = List.filled(chunk.length, '?').join(',');
+        for (final table in ['favorites', 'notes', 'review_records', 'cards']) {
+          await txn.delete(table,
+              where: '${table == 'cards' ? 'id' : 'card_id'} IN ($marks)',
+              whereArgs: chunk);
+        }
+      }
+    });
+    invalidate();
+  }
+
+  Future<void> deleteMatching({String search = '', String? tag}) async {
+    final clause = where(search: search, tag: tag);
+    final selection =
+        'SELECT id FROM cards${clause.isEmpty ? '' : ' WHERE $clause'}';
+    final values = args(search: search, tag: tag);
+    await db.transaction((txn) async {
+      for (final table in ['favorites', 'notes', 'review_records']) {
+        await txn.rawDelete(
+            'DELETE FROM $table WHERE card_id IN ($selection)', values);
+      }
+      await txn.rawDelete(
+          'DELETE FROM cards${clause.isEmpty ? '' : ' WHERE $clause'}', values);
+    });
+    invalidate();
+  }
+
+  Future<void> hit(int id) async {
+    await db
+        .rawUpdate('UPDATE cards SET hits=hits+1 WHERE id=? AND hits<3', [id]);
+    invalidate();
+  }
+
+  Future<List<CardNote>> notes(int id, {int offset = 0}) async => (await db.query('notes',
+          where: 'card_id=?',
+          whereArgs: [id],
+          orderBy: 'created_at DESC',
+          offset: offset, limit: 30))
+      .map((r) => CardNote.fromJson({
+            'id': r['id'],
+            'cardId': r['card_id'],
+            'text': r['text'],
+            'createdAt': r['created_at']
+          }))
+      .toList();
+  Future<void> close() => db.close();
+}

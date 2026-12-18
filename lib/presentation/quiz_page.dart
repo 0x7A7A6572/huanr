@@ -65,11 +65,6 @@ class _QuizPageState extends State<QuizPage> {
   /// 3 万张卡时按版本号缓存标签与抽卡池，避免每次切页/刷新都全量过滤。
   List<String>? _cachedTags;
   int _cachedTagsRevision = -1;
-  List<StudyCard>? _cachedPool;
-  int _cachedPoolRevision = -1;
-  int _cachedPoolFavRevision = -1;
-  String? _cachedPoolTag;
-  bool? _cachedPoolFavoritesOnly;
 
   /// 正在播放心跳动画的卡片 id。
   final Set<int> bursting = <int>{};
@@ -80,12 +75,7 @@ class _QuizPageState extends State<QuizPage> {
     final int revision = store.cardRevision;
     final List<String>? cached = _cachedTags;
     if (cached != null && _cachedTagsRevision == revision) return cached;
-    final List<String> result = store.cards
-        .map((StudyCard card) => card.tag)
-        .where((String value) => value.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
+    final List<String> result = store.tags;
     _cachedTags = result;
     _cachedTagsRevision = revision;
     return result;
@@ -104,49 +94,63 @@ class _QuizPageState extends State<QuizPage> {
     super.dispose();
   }
 
-  /// 当前范围下可刷的卡片。收藏页只放收藏过的。
-  List<StudyCard> _sourcePool() {
-    final int revision = store.cardRevision;
-    final int favRevision = store.favoritesRevision;
-    final List<StudyCard>? cached = _cachedPool;
-    if (cached != null &&
-        _cachedPoolRevision == revision &&
-        _cachedPoolFavRevision == favRevision &&
-        _cachedPoolTag == tag &&
-        _cachedPoolFavoritesOnly == favoritesOnly) {
-      return cached;
+  int _queueRequest = 0;
+  int _sequentialOffset = 0;
+  bool _fetching = false;
+  Future<List<StudyCard>> _fetchWindow() async {
+    if (shuffle) {
+      return store.randomCards(tag: tag, favoritesOnly: favoritesOnly);
     }
-    final List<StudyCard> result = favoritesOnly
-        ? store.cards
-            .where((StudyCard card) => store.isFavorite(card.id))
-            .toList(growable: false)
-        : store.cards
-            .where((StudyCard card) => tag == null || card.tag == tag)
-            .toList(growable: false);
-    _cachedPool = result;
-    _cachedPoolRevision = revision;
-    _cachedPoolFavRevision = favRevision;
-    _cachedPoolTag = tag;
-    _cachedPoolFavoritesOnly = favoritesOnly;
-    return result;
+    var rows = await store.page(
+        tag: tag,
+        favoritesOnly: favoritesOnly,
+        offset: _sequentialOffset,
+        limit: 20);
+    if (rows.isEmpty && _sequentialOffset > 0) {
+      _sequentialOffset = 0;
+      rows =
+          await store.page(tag: tag, favoritesOnly: favoritesOnly, limit: 20);
+    }
+    _sequentialOffset += rows.length;
+    return rows;
   }
 
-  void _buildQueue() {
-    final List<StudyCard> pool = _sourcePool();
-    if (shuffle) pool.shuffle(random);
-    queue = List<StudyCard>.of(pool);
-    current = 0;
-    if (controller.hasClients) {
-      controller.jumpToPage(0);
-    }
+  Future<void> _buildQueue() async {
+    final request = ++_queueRequest;
+    _sequentialOffset = 0;
+    final pool = await _fetchWindow();
+    if (!mounted || request != _queueRequest) return;
+    setState(() {
+      queue = pool;
+      current = 0;
+    });
+    if (controller.hasClients) controller.jumpToPage(0);
   }
 
-  /// 滑到队尾前再补一轮，做出「刷不完」的信息流。
-  void _appendMore() {
-    final List<StudyCard> pool = _sourcePool();
-    if (pool.isEmpty) return;
-    if (shuffle) pool.shuffle(random);
-    queue.addAll(pool);
+  Future<void> _appendMore() async {
+    if (_fetching) return;
+    _fetching = true;
+    final request = _queueRequest;
+    try {
+      final pool = await _fetchWindow();
+      if (!mounted || request != _queueRequest) return;
+      setState(() {
+        // Retain at most the current window and one following window.
+        if (current > 20) {
+          final remove = current - 5;
+          queue.removeRange(0, remove);
+          current -= remove;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && controller.hasClients) {
+              controller.jumpToPage(current);
+            }
+          });
+        }
+        queue.addAll(pool);
+      });
+    } finally {
+      _fetching = false;
+    }
   }
 
   /// 点赞 = 记住这张卡：计入今日复习，并推进「砍一刀」进度。
@@ -156,7 +160,15 @@ class _QuizPageState extends State<QuizPage> {
     setState(() => bursting.add(card.id));
     await store.markReviewed(cardId: card.id);
     if (!mounted) return;
-    setState(() {});
+    final live = await store.cardById(card.id);
+    if (!mounted) return;
+    setState(() {
+      if (live != null) {
+        for (var i = 0; i < queue.length; i++) {
+          if (queue[i].id == card.id) queue[i] = live;
+        }
+      }
+    });
     Timer(const Duration(milliseconds: 620), () {
       if (!mounted) return;
       setState(() => bursting.remove(card.id));
@@ -182,8 +194,7 @@ class _QuizPageState extends State<QuizPage> {
     final String? selected = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (BuildContext context) =>
-          _RangeSheet(tags: tags, selected: tag),
+      builder: (BuildContext context) => _RangeSheet(tags: tags, selected: tag),
     );
     if (selected == null || !mounted) return;
     setState(() {
@@ -198,8 +209,7 @@ class _QuizPageState extends State<QuizPage> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       barrierColor: Colors.black.withValues(alpha: 0.55),
-      builder: (BuildContext context) =>
-          _NoteSheet(store: store, card: card),
+      builder: (BuildContext context) => _NoteSheet(store: store, card: card),
     );
     if (mounted) setState(() {});
   }
@@ -347,9 +357,8 @@ class _QuizPageState extends State<QuizPage> {
             style: TextStyle(
               fontSize: active ? 17 : 16,
               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              color: active
-                  ? Colors.white
-                  : Colors.white.withValues(alpha: 0.55),
+              color:
+                  active ? Colors.white : Colors.white.withValues(alpha: 0.55),
               shadows: const <Shadow>[
                 Shadow(color: Color(0x80000000), blurRadius: 10),
               ],
@@ -387,8 +396,7 @@ class _QuizPageState extends State<QuizPage> {
   }
 
   Widget _backdrop(StudyCard card) {
-    final List<Color> colors =
-        _reelGradients[card.id % _reelGradients.length];
+    final List<Color> colors = _reelGradients[card.id % _reelGradients.length];
     return DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
@@ -448,8 +456,7 @@ class _QuizPageState extends State<QuizPage> {
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
-                          _pill(card.hasAnswers ? '含答案' : '资料',
-                              _reelAccent),
+                          _pill(card.hasAnswers ? '含答案' : '资料', _reelAccent),
                           const SizedBox(width: 6),
                           _pill(
                             '第 ${current + 1} 题',
@@ -628,10 +635,7 @@ class _QuizPageState extends State<QuizPage> {
 
   Widget _rail(StudyCard card) {
     // queue 里存的是快照，点赞后会生成新的卡片对象，这里取实时数据。
-    final StudyCard live = store.cards.firstWhere(
-      (StudyCard item) => item.id == card.id,
-      orElse: () => card,
-    );
+    final StudyCard live = card;
     final bool favorite = store.isFavorite(card.id);
     final int likes = live.hits;
     final int noteCount = store.noteCountOf(card.id);
@@ -707,7 +711,9 @@ class _QuizPageState extends State<QuizPage> {
           ),
           const SizedBox(height: 12),
           _railAction(
-            icon: likes > 0 ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+            icon: likes > 0
+                ? Icons.favorite_rounded
+                : Icons.favorite_border_rounded,
             color: likes > 0 ? _likeRed : Colors.white,
             label: likes > 0 ? '$likes' : '点赞',
             onTap: () => _like(card),
@@ -798,7 +804,9 @@ class _QuizPageState extends State<QuizPage> {
               Icons.favorite_rounded,
               size: 128,
               color: _likeRed,
-              shadows: <Shadow>[Shadow(color: Color(0x99000000), blurRadius: 26)],
+              shadows: <Shadow>[
+                Shadow(color: Color(0x99000000), blurRadius: 26)
+              ],
             ),
           ),
         ),
@@ -807,7 +815,11 @@ class _QuizPageState extends State<QuizPage> {
   }
 
   Widget _progressBar() {
-    final int total = math.max(_sourcePool().length, 1);
+    final int total = math.max(
+        favoritesOnly
+            ? store.favoritesCount
+            : (tag == null ? store.cardCount : store.tagCounts[tag] ?? 0),
+        1);
     final double value =
         (((current % total) + 1) / total).clamp(0.04, 1.0).toDouble();
     return Positioned(
@@ -898,6 +910,7 @@ class _NoteSheet extends StatefulWidget {
 class _NoteSheetState extends State<_NoteSheet> {
   final TextEditingController input = TextEditingController();
   bool canSend = false;
+  int notesOffset = 0;
 
   @override
   void initState() {
@@ -923,6 +936,7 @@ class _NoteSheetState extends State<_NoteSheet> {
     input.clear();
     FocusScope.of(context).unfocus();
     await widget.store.addNote(widget.card.id, text);
+    if (mounted) setState(() => notesOffset = 0);
   }
 
   @override
@@ -946,14 +960,18 @@ class _NoteSheetState extends State<_NoteSheet> {
             color: _sheetBg,
             borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
           ),
-          child: AnimatedBuilder(
-            animation: widget.store,
-            builder: (BuildContext context, Widget? child) {
-              final List<CardNote> notes =
-                  widget.store.notesOf(widget.card.id);
+          child: FutureBuilder<List<CardNote>>(
+            future: widget.store.notesOf(widget.card.id, offset: notesOffset),
+            builder: (context, snapshot) {
+              final notes = snapshot.data ?? const <CardNote>[];
               return Column(
                 children: <Widget>[
                   _header(notes.length),
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    IconButton(onPressed: notesOffset > 0 ? () => setState(() => notesOffset -= 30) : null, icon: const Icon(Icons.chevron_left)),
+                    Text('第 ${notesOffset ~/ 30 + 1} 页', style: const TextStyle(color: Colors.white)),
+                    IconButton(onPressed: notes.length == 30 ? () => setState(() => notesOffset += 30) : null, icon: const Icon(Icons.chevron_right)),
+                  ]),
                   const Divider(height: 1, color: Color(0xFF2C3333)),
                   Expanded(
                     child: notes.isEmpty
@@ -1034,8 +1052,7 @@ class _NoteSheetState extends State<_NoteSheet> {
           Text(
             '边刷边记，比只看一遍记得牢',
             style: TextStyle(
-                fontSize: 12,
-                color: Colors.white.withValues(alpha: 0.45)),
+                fontSize: 12, color: Colors.white.withValues(alpha: 0.45)),
           ),
         ],
       ),
@@ -1083,7 +1100,10 @@ class _NoteSheetState extends State<_NoteSheet> {
             ),
           ),
           IconButton(
-            onPressed: () => widget.store.removeNote(note.id),
+            onPressed: () async {
+              await widget.store.removeNote(note.id);
+              if (mounted) setState(() {});
+            },
             icon: Icon(Icons.delete_outline_rounded,
                 size: 18, color: Colors.white.withValues(alpha: 0.32)),
             tooltip: '删除笔记',
@@ -1133,8 +1153,7 @@ class _NoteSheetState extends State<_NoteSheet> {
               cursorColor: _reelAccent,
               style: const TextStyle(fontSize: 14, color: _onDark),
               hintStyle: TextStyle(
-                  fontSize: 14,
-                  color: Colors.white.withValues(alpha: 0.34)),
+                  fontSize: 14, color: Colors.white.withValues(alpha: 0.34)),
               radius: 20,
               backgroundColor: _sheetInput,
               borderColor: const Color(0xFF2C3333),
@@ -1151,7 +1170,8 @@ class _NoteSheetState extends State<_NoteSheet> {
               duration: const Duration(milliseconds: 140),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               decoration: BoxDecoration(
-                color: canSend ? _likeRed : Colors.white.withValues(alpha: 0.07),
+                color:
+                    canSend ? _likeRed : Colors.white.withValues(alpha: 0.07),
                 borderRadius: BorderRadius.circular(18),
               ),
               child: Text(
@@ -1236,8 +1256,7 @@ class _ShareSheet extends StatelessWidget {
           children: <Widget>[
             Icon(icon, size: 20, color: _reelAccent),
             const SizedBox(width: 12),
-            Text(label,
-                style: const TextStyle(fontSize: 14, color: _onDark)),
+            Text(label, style: const TextStyle(fontSize: 14, color: _onDark)),
           ],
         ),
       ),
@@ -1276,9 +1295,7 @@ class _RangeSheet extends StatelessWidget {
             ),
             const Text('刷题范围',
                 style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: _onDark)),
+                    fontSize: 15, fontWeight: FontWeight.w600, color: _onDark)),
             const SizedBox(height: 2),
             Text('只影响「推荐」里抽到的题',
                 style: TextStyle(
@@ -1320,7 +1337,8 @@ class _RangeSheet extends StatelessWidget {
                 ),
               ),
             ),
-            if (active) const Icon(Icons.check_rounded, size: 18, color: _reelAccent),
+            if (active)
+              const Icon(Icons.check_rounded, size: 18, color: _reelAccent),
           ],
         ),
       ),

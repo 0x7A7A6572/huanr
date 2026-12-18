@@ -70,8 +70,7 @@ class _AssistantPageState extends State<AssistantPage> {
     if (position.pixels >= position.maxScrollExtent - 240 &&
         visibleCount < messages.length) {
       setState(() {
-        visibleCount =
-            math.min(messages.length, visibleCount + _pageSize);
+        visibleCount = math.min(messages.length, visibleCount + _pageSize);
       });
     }
   }
@@ -133,7 +132,8 @@ class _AssistantPageState extends State<AssistantPage> {
     final StringBuffer oldText = StringBuffer();
     if (summary.isNotEmpty) oldText.writeln('（更早摘要）$summary');
     for (final LlmMessage message in older) {
-      oldText.writeln('${message.role == 'user' ? '用户' : '助手'}：${message.content}');
+      oldText.writeln(
+          '${message.role == 'user' ? '用户' : '助手'}：${message.content}');
     }
     try {
       final LlmService compressor = LlmService(config);
@@ -249,7 +249,8 @@ class _AssistantPageState extends State<AssistantPage> {
           'type': 'function',
           'function': <String, Object?>{
             'name': 'batch_add_cards',
-            'description': '批量新增学习资料（一次最多 50 条）。cards 数组每项含 front/tag（答案用 ::: answer ... ::: 围栏写在 front 里），校验规则同 add_card。',
+            'description':
+                '批量新增学习资料（一次最多 50 条）。cards 数组每项含 front/tag（答案用 ::: answer ... ::: 围栏写在 front 里），校验规则同 add_card。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
@@ -390,7 +391,9 @@ class _AssistantPageState extends State<AssistantPage> {
   Future<String> _executeTool(String name, String argumentsJson) async {
     Object? decoded;
     try {
-      decoded = argumentsJson.isEmpty ? <String, Object?>{} : jsonDecode(argumentsJson);
+      decoded = argumentsJson.isEmpty
+          ? <String, Object?>{}
+          : jsonDecode(argumentsJson);
     } catch (_) {
       return '参数不是合法 JSON：$argumentsJson';
     }
@@ -436,8 +439,9 @@ class _AssistantPageState extends State<AssistantPage> {
         return jsonEncode(<String, Object?>{
           'query': query,
           'provider': 'deepseek',
-          'results':
-              results.map((DeepSeekSearchResult item) => item.toJson()).toList(),
+          'results': results
+              .map((DeepSeekSearchResult item) => item.toJson())
+              .toList(),
         });
       } catch (error) {
         // DeepSeek 搜索不可用时退回网页抓取
@@ -483,28 +487,21 @@ class _AssistantPageState extends State<AssistantPage> {
   }
 
   String _libraryStats() {
-    final Map<String, int> tagCounts = <String, int>{};
-    for (final StudyCard card in store.cards) {
-      final String tag = card.tag.isEmpty ? '（未分类）' : card.tag;
-      tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
-    }
+    final Map<String, int> tagCounts = store.tagCounts;
     final String tags = tagCounts.entries
         .map((MapEntry<String, int> entry) => '${entry.key} ${entry.value}条')
         .join('，');
-    return '资料总数 ${store.cards.length} 条；标签分布：$tags；'
+    return '资料总数 ${store.cardCount} 条；标签分布：$tags；'
         '今日已复习 ${store.reviewedToday} 条；连续学习 ${store.streakDays} 天。';
   }
 
-  String _searchLibrary(Map<String, Object?> args) {
+  Future<String> _searchLibrary(Map<String, Object?> args) async {
     final String query = (args['query'] as String? ?? '').trim().toLowerCase();
     if (query.isEmpty) return '缺少 query 参数。';
     final String? tag = (args['tag'] as String?)?.trim();
     final int limit = (args['limit'] as num?)?.toInt() ?? 20;
-    final List<StudyCard> matched = store.cards.where((StudyCard card) {
-      if (tag != null && tag.isNotEmpty && card.tag != tag) return false;
-      return card.front.toLowerCase().contains(query) ||
-          card.tag.toLowerCase().contains(query);
-    }).toList();
+    final List<StudyCard> matched = await store.page(
+        search: query, tag: tag == '' ? null : tag, limit: limit);
     if (matched.isEmpty) return '没有匹配「$query」的资料。';
     final List<String> lines = <String>[
       '共 ${matched.length} 条匹配${matched.length > limit ? '，显示前 $limit 条' : ''}：',
@@ -573,24 +570,19 @@ class _AssistantPageState extends State<AssistantPage> {
     return report.toString();
   }
 
-  String _getCard(Map<String, Object?> args) {
+  Future<String> _getCard(Map<String, Object?> args) async {
     final int? id = (args['id'] as num?)?.toInt();
     if (id == null) return '缺少 id 参数。';
-    for (final StudyCard card in store.cards) {
-      if (card.id == id) {
-        return '#$id [${card.tag}]\n正文：${card.front}';
-      }
-    }
+    final card = await store.cardById(id);
+    if (card != null) return '#$id [${card.tag}]\n正文：${card.front}';
     return 'id 为 $id 的资料不存在。';
   }
 
   Future<String> _updateCard(Map<String, Object?> args) async {
     final int? id = (args['id'] as num?)?.toInt();
     if (id == null) return '缺少 id 参数。';
-    final int index =
-        store.cards.indexWhere((StudyCard card) => card.id == id);
-    if (index < 0) return 'id 为 $id 的资料不存在。';
-    final StudyCard original = store.cards[index];
+    final StudyCard? original = await store.cardById(id);
+    if (original == null) return 'id 为 $id 的资料不存在。';
     final String front = (args['front'] as String?)?.trim() ?? original.front;
     final String tag = (args['tag'] as String?)?.trim() ?? original.tag;
     if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
@@ -616,13 +608,11 @@ class _AssistantPageState extends State<AssistantPage> {
     int changed = 0;
     final List<int> missing = <int>[];
     for (final int id in ids) {
-      final int index =
-          store.cards.indexWhere((StudyCard card) => card.id == id);
-      if (index < 0) {
+      final StudyCard? card = await store.cardById(id);
+      if (card == null) {
         missing.add(id);
         continue;
       }
-      final StudyCard card = store.cards[index];
       if (card.tag == tag) continue;
       await store.saveCard(
           card,
@@ -649,10 +639,7 @@ class _AssistantPageState extends State<AssistantPage> {
     final List<String> summaries = <String>[];
     final List<int> missing = <int>[];
     for (final int id in ids) {
-      final StudyCard? card = store.cards
-          .cast<StudyCard?>()
-          .firstWhere((StudyCard? card) => card?.id == id,
-              orElse: () => null);
+      final StudyCard? card = await store.cardById(id);
       if (card == null) {
         missing.add(id);
       } else {
@@ -667,7 +654,7 @@ class _AssistantPageState extends State<AssistantPage> {
     await store.removeCards(existing.toSet());
     return '已删除 ${existing.length} 条资料：\n${summaries.join('\n')}'
         '${missing.isEmpty ? '' : '\n另有 ${missing.length} 条 id 不存在：${missing.take(10).join(', ')}'}'
-        '\n资料库剩余 ${store.cards.length} 条。';
+        '\n资料库剩余 ${store.cardCount} 条。';
   }
 
   String _clip(String text, int max) {
@@ -906,9 +893,7 @@ class _AssistantPageState extends State<AssistantPage> {
               children: <Widget>[
                 Text('我是你的学习助手',
                     style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: ink)),
+                        fontSize: 15, fontWeight: FontWeight.w600, color: ink)),
                 SizedBox(height: 2),
                 Text('能统计、检索、增删改你的资料库，也能按你的要求生成学习卡片',
                     style: TextStyle(fontSize: 12, height: 1.4, color: muted)),
@@ -969,8 +954,7 @@ class _AssistantPageState extends State<AssistantPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 const Row(children: <Widget>[
-                  Icon(Icons.tips_and_updates_outlined,
-                      size: 16, color: muted),
+                  Icon(Icons.tips_and_updates_outlined, size: 16, color: muted),
                   SizedBox(width: 6),
                   Text('怎么让 AI 帮你造资料',
                       style: TextStyle(
@@ -1007,15 +991,13 @@ class _AssistantPageState extends State<AssistantPage> {
                 color: orcaSecondary, borderRadius: BorderRadius.circular(5)),
             child: Text(index,
                 style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: ink)),
+                    fontSize: 10, fontWeight: FontWeight.w600, color: ink)),
           ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(text,
-                style: const TextStyle(
-                    fontSize: 12.5, height: 1.5, color: muted)),
+                style:
+                    const TextStyle(fontSize: 12.5, height: 1.5, color: muted)),
           ),
         ],
       ),
@@ -1101,9 +1083,7 @@ class _AssistantPageState extends State<AssistantPage> {
           decoration: BoxDecoration(
             color: entry.isUser ? orcaSecondary : orcaBackground,
             borderRadius: BorderRadius.circular(orcaRadiusLg),
-            border: entry.isUser
-                ? null
-                : Border.all(color: orcaBorder),
+            border: entry.isUser ? null : Border.all(color: orcaBorder),
           ),
           child: entry.isUser
               ? Text(entry.content,
@@ -1146,8 +1126,7 @@ class _AssistantPageState extends State<AssistantPage> {
                       ),
                       const SizedBox(width: 8),
                       Text('正在调用 $toolStatus…',
-                          style:
-                              const TextStyle(fontSize: 12, color: muted)),
+                          style: const TextStyle(fontSize: 12, color: muted)),
                     ],
                   ),
                 ),
