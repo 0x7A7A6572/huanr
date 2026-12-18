@@ -23,7 +23,7 @@ class CardRepository {
             version: schemaVersion,
             onConfigure: (db) async {
               await db.execute('PRAGMA journal_mode=WAL');
-              await db.execute('PRAGMA busy_timeout=5000');
+              await db.rawQuery('PRAGMA busy_timeout=5000');
               await db.execute('PRAGMA cache_size=-4096');
               await db.execute('PRAGMA foreign_keys=ON');
             },
@@ -288,7 +288,10 @@ class CardRepository {
     invalidate();
   }
 
-  Future<void> deleteMatching({String search = '', String? tag}) async {
+  Future<void> deleteMatching(
+      {String search = '',
+      String? tag,
+      Future<void> Function(Transaction txn)? afterDelete}) async {
     final clause = where(search: search, tag: tag);
     final selection =
         'SELECT id FROM cards${clause.isEmpty ? '' : ' WHERE $clause'}';
@@ -300,6 +303,7 @@ class CardRepository {
       }
       await txn.rawDelete(
           'DELETE FROM cards${clause.isEmpty ? '' : ' WHERE $clause'}', values);
+      if (afterDelete != null) await afterDelete(txn);
     });
     invalidate();
   }

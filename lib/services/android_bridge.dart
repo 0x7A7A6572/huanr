@@ -58,14 +58,6 @@ class AndroidBridge {
   /// 提醒服务是否真的在运行（区别于「用户是否开启过」的偏好状态）。
   Future<bool> isServiceRunning() async => _readBool('isServiceRunning');
 
-  Future<String?> readAppState() =>
-      _channel.invokeMethod<String>('readAppState');
-
-  Future<void> writeAppState(String value) => _channel.invokeMethod<void>(
-        'writeAppState',
-        <String, Object?>{'value': value},
-      );
-
   /// 应用状态文件路径（应用私有目录）：大 JSON 直接走文件，绕开 Binder 1MB 上限。
   Future<String> appStatePath() async {
     final String? path = await _channel.invokeMethod<String>('getAppStatePath');
@@ -113,6 +105,8 @@ class AndroidBridge {
   /// 立即测试某个广告模式（floating / notification / revive / onOpen / afterMinutes），
   /// 用界面上当前的配置覆盖规则配置，绕过免打扰与随机延迟。
   Future<bool> testAdMode(String mode, Map<String, Object?> config) async {
+    final issue = await _channel.invokeMethod<String>('checkCardDatabase');
+    if (issue != null) throw StateError(issue);
     final bool? ok = await _channel.invokeMethod<bool>(
       'testAdMode',
       <String, Object?>{
@@ -168,18 +162,6 @@ class AndroidBridge {
   /// 打开本应用详情页（右上角 ⋮ 里可「允许受限设置 / 解除授权限制」）。
   Future<void> openAppDetailsSettings() =>
       _channel.invokeMethod<void>('openAppDetailsSettings');
-
-  Future<void> startMonitoring(String configJson) =>
-      _channel.invokeMethod<void>(
-        'startMonitoring',
-        <String, Object?>{'configJson': configJson},
-      );
-
-  Future<void> updateMonitoringConfig(String configJson) =>
-      _channel.invokeMethod<void>(
-        'updateMonitoringConfig',
-        <String, Object?>{'configJson': configJson},
-      );
 
   Future<void> stopMonitoring() =>
       _channel.invokeMethod<void>('stopMonitoring');

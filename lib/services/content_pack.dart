@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
-import '../domain/models.dart';
 import 'law_pack.dart';
 
 /// 内置资料包（bundled 在 assets/packs/*.json）。
@@ -62,12 +61,12 @@ class PackCard {
 
   final String front;
 
-  /// 旧资料包 JSON 里的 back 字段，仅作兼容输入，导入时包进答案区，不落盘旧字段。
+  /// 资料包释义，作为可见正文保留。
   final String back;
   final String tag;
 
-  /// 迁移到新卡片格式后的正文（含答案区）。
-  String get content => composeAnswerContent(front, answer: back);
+  /// 导入普通资料，不自动生成隐藏答案区。
+  String get content => back.trim().isEmpty ? front : '$front\n\n$back';
 }
 
 class ContentPackLoader {

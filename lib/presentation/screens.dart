@@ -728,12 +728,31 @@ class _CardsPageState extends State<CardsPage> {
   bool _loadingPage = false;
   String? _pageError;
   int _requestId = 0;
+  final ScrollController _cardsScroll = ScrollController();
+  final Map<int, List<StudyCard>> _scrollPages = {};
+  final Set<int> _pendingPages = {};
+  int _visibleRows = 0;
+  int _queryGeneration = 0;
+  bool _hasMore = true;
+  @override
+  void initState() {
+    super.initState();
+    _cardsScroll.addListener(() {
+      if (_cardsScroll.position.extentAfter < 600 &&
+          !_loadingPage &&
+          _hasMore) {
+        _pageOffset = _visibleRows;
+        _loadPage(append: true);
+      }
+    });
+  }
 
-  Future<void> _loadPage() async {
+  Future<void> _loadPage({bool append = false}) async {
     final request = ++_requestId;
+    final generation = _queryGeneration;
     final query = searchQuery.trim();
     final tag = activeTag;
-    final offset = _pageOffset;
+    final offset = append ? _pageOffset : 0;
     setState(() {
       _loadingPage = true;
       _pageError = null;
@@ -741,10 +760,19 @@ class _CardsPageState extends State<CardsPage> {
     try {
       final rows = await store.page(search: query, tag: tag, offset: offset);
       final count = await store.repository.count(search: query, tag: tag);
-      if (!mounted || request != _requestId) return;
+      if (!mounted || request != _requestId || generation != _queryGeneration) {
+        return;
+      }
       setState(() {
+        if (!append) _scrollPages.clear();
+        _scrollPages[offset ~/ 30] = rows;
+        while (_scrollPages.length > 3) {
+          _scrollPages.remove(_scrollPages.keys.first);
+        }
         _cachedFiltered = rows;
         _matchedCount = count;
+        _visibleRows = offset + rows.length;
+        _hasMore = _visibleRows < count;
         _loadingPage = false;
       });
       await _loadReviewRecords();
@@ -757,6 +785,52 @@ class _CardsPageState extends State<CardsPage> {
         });
       }
     }
+  }
+
+  Future<void> _reloadScrollPage(int page) async {
+    if (!_pendingPages.add(page)) return;
+    final generation = _queryGeneration;
+    final query = searchQuery.trim();
+    final tag = activeTag;
+    try {
+      final rows = await store.page(search: query, tag: tag, offset: page * 30);
+      if (!mounted || generation != _queryGeneration) return;
+      setState(() {
+        _scrollPages[page] = rows;
+        while (_scrollPages.length > 3) {
+          final victim = _scrollPages.keys.firstWhere((key) => key != page);
+          _scrollPages.remove(victim);
+        }
+      });
+    } catch (error) {
+      if (mounted && generation == _queryGeneration) {
+        setState(() => _pageError = '读取资料失败：$error');
+      }
+    } finally {
+      if (generation == _queryGeneration) _pendingPages.remove(page);
+    }
+  }
+
+  Widget _scrollCard(BuildContext context, int index) {
+    if (index == _visibleRows) {
+      return Center(
+          child: Text(_loadingPage
+              ? '正在加载…'
+              : _hasMore
+                  ? '继续滑动加载更多'
+                  : '没有更多资料'));
+    }
+    final page = index ~/ 30;
+    final rows = _scrollPages[page];
+    final item = index % 30;
+    if (rows != null && item < rows.length) {
+      return _buildCardItem(context, rows[item]);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_scrollPages.containsKey(page)) _reloadScrollPage(page);
+    });
+    return const SizedBox(
+        height: 180, child: Center(child: CircularProgressIndicator()));
   }
 
   HuanriStore get store => widget.store;
@@ -824,7 +898,10 @@ class _CardsPageState extends State<CardsPage> {
     final int revision = store.cardRevision;
     final List<String>? cached = _cachedTags;
     if (cached != null && _cachedCardRevision == revision) return cached;
-    final List<String> tags = store.tags;
+    final List<String> tags = [
+      ...store.tags,
+      if (store.tagCounts.containsKey('')) ''
+    ];
     _cachedTags = tags;
     return tags;
   }
@@ -853,6 +930,11 @@ class _CardsPageState extends State<CardsPage> {
     _cachedCardRevision = revision;
     _cachedQuery = query;
     _cachedTag = activeTag;
+    _queryGeneration++;
+    _pendingPages.clear();
+    _scrollPages.clear();
+    _visibleRows = 0;
+    _hasMore = true;
     _cachedFiltered = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadPage();
@@ -862,8 +944,40 @@ class _CardsPageState extends State<CardsPage> {
 
   @override
   void dispose() {
+    _cardsScroll.dispose();
     searchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _deleteCategory() async {
+    final tag = activeTag;
+    if (tag == null) return;
+    final count = await store.repository.count(tag: tag);
+    if (!mounted) return;
+    final label = tag.isEmpty ? '未分类' : tag;
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+                title: Text('删除整个分类“$label”？'),
+                content: Text(
+                    '将永久删除此分类的全部 $count 条资料及其收藏、笔记和学习记录，包含尚未加载的资料。每条资料只有一个分类，名称中的分隔符不拆成多个分类；固定卡和空集合规则将改为随机取卡。此操作不能撤销。'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('取消')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: Text('确认删除 $count 条'))
+                ]));
+    if (confirmed != true || !mounted) return;
+    await store.deleteMatching(tag: tag);
+    if (mounted) {
+      setState(() {
+        activeTag = null;
+        selectedCardIds.clear();
+        _selectAllMatching = false;
+      });
+    }
   }
 
   Future<void> _deleteSelected() async {
@@ -1272,7 +1386,7 @@ class _CardsPageState extends State<CardsPage> {
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: orcaChip(
-                          tag,
+                          tag.isEmpty ? '未分类' : tag,
                           selected: activeTag == tag,
                           onSelected: () => setState(
                               () => activeTag = activeTag == tag ? null : tag),
@@ -1283,6 +1397,11 @@ class _CardsPageState extends State<CardsPage> {
               ),
             const SizedBox(height: 4),
             if (_loadingPage) const LinearProgressIndicator(),
+            if (activeTag != null)
+              TextButton.icon(
+                  onPressed: _deleteCategory,
+                  icon: const Icon(Icons.delete_outline),
+                  label: Text('删除整个分类（${store.tagCounts[activeTag] ?? 0} 条）')),
             if (_pageError != null)
               TextButton(
                   onPressed: _loadPage, child: Text('$_pageError · 点击重试')),
@@ -1291,26 +1410,6 @@ class _CardsPageState extends State<CardsPage> {
                   padding: EdgeInsets.symmetric(horizontal: 16),
                   child: Text('按正文或标签原文匹配；英文忽略大小写，不做分词或繁简转换。',
                       style: TextStyle(fontSize: 12, color: muted))),
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-              IconButton(
-                  onPressed: _pageOffset > 0 && !_loadingPage
-                      ? () {
-                          setState(() => _pageOffset =
-                              (_pageOffset - 30).clamp(0, _matchedCount));
-                          _loadPage();
-                        }
-                      : null,
-                  icon: const Icon(Icons.chevron_left)),
-              Text('共 $_matchedCount 条 · 第 ${_pageOffset ~/ 30 + 1} 页'),
-              IconButton(
-                  onPressed: _pageOffset + 30 < _matchedCount && !_loadingPage
-                      ? () {
-                          setState(() => _pageOffset += 30);
-                          _loadPage();
-                        }
-                      : null,
-                  icon: const Icon(Icons.chevron_right)),
-            ]),
             Expanded(
               child: total == 0
                   ? EmptyState(
@@ -1344,12 +1443,12 @@ class _CardsPageState extends State<CardsPage> {
                           ),
                         )
                       : ListView.separated(
+                          controller: _cardsScroll,
                           padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                          itemCount: cards.length,
+                          itemCount: _visibleRows + 1,
                           separatorBuilder: (BuildContext context, int index) =>
                               const SizedBox(height: 10),
-                          itemBuilder: (BuildContext context, int index) =>
-                              _buildCardItem(context, cards[index]),
+                          itemBuilder: _scrollCard,
                         ),
             ),
             if (selectedCardIds.isNotEmpty)
@@ -2646,10 +2745,27 @@ class _RuleFormPageState extends State<RuleFormPage> {
 
   /// 就地测试某个广告模式（用当前界面配置，绕过随机延迟与免打扰）。
   Future<void> _testAd(String mode, Map<String, Object?> config) async {
-    final bool ok = await bridge.testAdMode(mode, config);
-    if (!mounted) return;
-    if (!ok) {
-      showInfo(context, '测试失败', '请先在「学习」页开启提醒服务，并确认悬浮窗权限已开启。');
+    try {
+      await widget.store.startMonitoring();
+      final testRule = StudyRule(
+          id: widget.original?.id ?? -1,
+          appName: appName,
+          packageName: appPackageName,
+          packageNames: appPackageNames,
+          appNames: appDisplayNames,
+          modes: modes,
+          source: source,
+          collectionName: collectionName,
+          collectionNames: selectedCollections,
+          fixedCardId: fixedCardId);
+      final bool ok = await bridge
+          .testAdMode(mode, {...config, '_testRule': testRule.toJson()});
+      if (!mounted) return;
+      if (!ok) {
+        showInfo(context, '测试失败', '请先在「学习」页开启提醒服务，并确认悬浮窗权限已开启。');
+      }
+    } catch (error) {
+      if (mounted) showInfo(context, '测试失败', '$error');
     }
   }
 

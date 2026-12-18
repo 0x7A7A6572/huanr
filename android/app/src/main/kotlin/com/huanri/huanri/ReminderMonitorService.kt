@@ -102,6 +102,9 @@ class ReminderMonitorService : Service() {
     private lateinit var windowManager: WindowManager
     private var configJson = ""
     private var cardDatabase: CardDatabase? = null
+    private var manualCardPreview = false
+    private var previewCards: List<JSONObject> = emptyList()
+    private var previewRequest = 0
     private fun cardDb(): CardDatabase {
         return cardDatabase ?: run {
             val descriptor = runCatching { JSONObject(configJson).optJSONObject("db") }.getOrNull()
@@ -256,7 +259,6 @@ class ReminderMonitorService : Service() {
         startAsForegroundService()
         val previousConfig = configJson
         val requestedConfigPath = intent?.getStringExtra(EXTRA_CONFIG_PATH)
-        val requestedConfig = intent?.getStringExtra(EXTRA_CONFIG_JSON)
         if (!requestedConfigPath.isNullOrBlank()) {
             // 配置走私有文件，避免超过 Binder 事务上限
             val file = java.io.File(requestedConfigPath)
@@ -275,14 +277,8 @@ class ReminderMonitorService : Service() {
                     )
                 }
             }
-        } else if (!requestedConfig.isNullOrBlank()) {
-            configJson = requestedConfig
-            getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(CONFIG_KEY, configJson)
-                .apply()
         } else if (configJson.isBlank()) {
-            // 系统重启服务时 intent 为空：先读约定的私有配置文件，再回退 SharedPreferences
+            // 系统重启服务只读约定的轻量配置文件。
             val defaultConfigFile = java.io.File(filesDir, DEFAULT_CONFIG_FILE_NAME)
             if (defaultConfigFile.exists()) {
                 if (defaultConfigFile.length() > MAX_CONFIG_FILE_BYTES) {
@@ -293,11 +289,6 @@ class ReminderMonitorService : Service() {
                 } else {
                     configJson = runCatching { defaultConfigFile.readText() }.getOrDefault("")
                 }
-            }
-            if (configJson.isBlank()) {
-                configJson = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-                    .getString(CONFIG_KEY, "")
-                    .orEmpty()
             }
         }
         // 配置更新后重新校验数据库路径与版本。
@@ -2190,22 +2181,21 @@ class ReminderMonitorService : Service() {
 
     private fun randomCard(): JSONObject? = cardDb().draw(null, 1, System.currentTimeMillis()).firstOrNull()
 
-    // Retain the parameter shape for existing presentation callers; cooling is
-    // now evaluated in SQL, never by loading all records or all card bodies.
-    private fun readRememberedCards(): JSONObject = JSONObject()
     private fun markCardRemembered(cardId: Int, now: Long = System.currentTimeMillis()) {
         if (cardId < 0) return
         cardDb().remember(cardId, now) { count ->
             cardCooldownRule.nextVisibleAt(JSONObject(), now, count)
         }
     }
-    private fun isCardVisible(card: JSONObject, remembered: JSONObject, now: Long): Boolean {
+    private fun isCardVisible(card: JSONObject, now: Long): Boolean {
         return now >= (cardDb().record(card.optInt("id", -1))?.optLong("nextVisibleAt") ?: 0L)
     }
-    private fun chooseCard(rule: JSONObject, remembered: JSONObject = JSONObject(), now: Long = System.currentTimeMillis()): JSONObject? =
-        cardDb().draw(rule, 1, now).firstOrNull()
-    private fun chooseCards(rule: JSONObject, limit: Int, remembered: JSONObject = JSONObject(), now: Long = System.currentTimeMillis()): List<JSONObject> =
-        cardDb().draw(rule, limit, now)
+    private fun chooseCard(rule: JSONObject, now: Long = System.currentTimeMillis()): JSONObject? =
+        if (manualCardPreview) previewCards.firstOrNull()
+        else cardDb().draw(rule, 1, now).firstOrNull()
+    private fun chooseCards(rule: JSONObject, limit: Int, now: Long = System.currentTimeMillis()): List<JSONObject> =
+        if (manualCardPreview) previewCards.take(limit.coerceAtLeast(0))
+        else cardDb().draw(rule, limit, now)
 
     /** 全局免打扰：config 里 quietHours 生效时，所有模式都静默。 */
     private fun isQuietHours(now: Long): Boolean {
@@ -2277,7 +2267,6 @@ class ReminderMonitorService : Service() {
     fun showAdCard(ruleId: Int, cardId: Int = -1, restoreAnswerArea: Boolean? = null) {
         val rules = readRules()
         val rule = if (ruleId >= 0) rules.firstOrNull { it.optInt("id") == ruleId } else null
-        val remembered = readRememberedCards()
         val now = System.currentTimeMillis()
         val pinned = if (cardId >= 0) {
             cardDb().byId(cardId)
@@ -2287,9 +2276,9 @@ class ReminderMonitorService : Service() {
         // 通知里记录的那张卡若正处于「已记住」冷却期，则不再展示这张卡（不另抽一张顶替）
         val card = when {
             pinned != null -> pinned
-                .takeIf { isCardVisible(it, remembered, now) }
+                .takeIf { isCardVisible(it, now) }
 
-            rule != null -> chooseCard(rule, remembered, now)
+            rule != null -> chooseCard(rule, now)
             else -> cardDb().draw(null, 1, now).firstOrNull()
         }
         if (card == null) return
@@ -2913,16 +2902,64 @@ class ReminderMonitorService : Service() {
 
     /** 「立即测试」：直接展示对应模式的广告，用传入的当前配置覆盖规则配置。 */
     private fun runTestAdMode(mode: String, configJson: String) {
+        val request = ++previewRequest
+        val override = runCatching { JSONObject(configJson) }.getOrNull()
+        val rule = override?.optJSONObject("_testRule")
+            ?: readRules().firstOrNull { ruleHasTrigger(it, mode) }
+            ?: readRules().firstOrNull()
+        if (rule == null) {
+            Toast.makeText(this, "测试失败：请先配置学习规则", Toast.LENGTH_LONG).show()
+            return
+        }
+        val descriptor = runCatching { JSONObject(this.configJson).optJSONObject("db") }.getOrNull()
+        val expectedPath = getDatabasePath("huanri.db").canonicalPath
+        val configuredPath = descriptor?.optString("path").orEmpty()
+        val schema = descriptor?.optInt("schemaVersion", -1) ?: -1
+        val ruleSnapshot = JSONObject(rule.toString())
+        Thread {
+            var issue: String? = null
+            val cards = runCatching {
+                check(configuredPath.isNotBlank() && java.io.File(configuredPath).canonicalPath == expectedPath) {
+                    "监控配置数据库路径不匹配"
+                }
+                CardDatabase(expectedPath, schema).use { database ->
+                    issue = database.readinessIssue()
+                    if (issue == null) database.draw(ruleSnapshot, 24, System.currentTimeMillis(), includeCooling = true)
+                    else emptyList()
+                }
+            }.getOrElse { issue = "测试读取失败：${it.message}"; emptyList() }
+            handler.post {
+                if (request != previewRequest || activeInstance !== this) return@post
+                if (issue != null || cards.isEmpty()) {
+                    val message = issue ?: "测试失败：当前规则没有匹配资料，请检查固定卡或分类"
+                    android.util.Log.w("HuanriSQLite", message)
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                } else {
+                    previewCards = cards
+                    showPreparedTestAdMode(mode, configJson)
+                }
+            }
+        }.start()
+    }
+
+    private fun showPreparedTestAdMode(mode: String, configJson: String) {
+        manualCardPreview = true
+        try {
         // 清掉残留的提醒卡，保证测试能看到新卡片
         if (reminderView != null) closeReminder()
         val override = runCatching { JSONObject(configJson) }.getOrNull()
-        val baseRule = readRules().firstOrNull { ruleHasTrigger(it, mode) }
+        val baseRule = override?.optJSONObject("_testRule") ?: readRules().firstOrNull { ruleHasTrigger(it, mode) }
             ?: readRules().firstOrNull()
         if (baseRule == null) {
             Toast.makeText(this, "测试失败：还没有规则，先建一条规则", Toast.LENGTH_LONG).show()
             return
         }
         val rule = JSONObject(baseRule.toString())
+        if (chooseCard(rule) == null) {
+            Toast.makeText(this, "测试失败：当前规则没有匹配资料，请检查固定卡或分类", Toast.LENGTH_LONG).show()
+            android.util.Log.w("HuanriSQLite", "manual test has no matching card source=${rule.optString("source")}")
+            return
+        }
         val modes = rule.optJSONArray("modes")
         if (modes != null && override != null) {
             for (index in 0 until modes.length()) {
@@ -2932,7 +2969,7 @@ class ReminderMonitorService : Service() {
                 val keys = override.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
-                    config.put(key, override.get(key))
+                    if (key != "_testRule") config.put(key, override.get(key))
                 }
                 modeJson.put("config", config)
             }
@@ -2969,6 +3006,10 @@ class ReminderMonitorService : Service() {
                 triggerDanmakuRule(rule, bypassGates = true)
             }
             else -> Unit
+        }
+        } finally {
+            manualCardPreview = false
+            previewCards = emptyList()
         }
     }
 
@@ -3086,19 +3127,12 @@ class ReminderMonitorService : Service() {
         const val ACTION_START = "cn.huanri.app.action.START_MONITOR"
         const val ACTION_UPDATE = "cn.huanri.app.action.UPDATE_MONITOR"
         const val ACTION_REVIEWED = "cn.huanri.app.action.REVIEWED"
-        const val EXTRA_CONFIG_JSON = "configJson"
         const val EXTRA_CONFIG_PATH = "configPath"
         const val EXTRA_TEST_MODE = "testMode"
         const val EXTRA_TEST_CONFIG = "testConfig"
 
         /** 与 Flutter 侧约定的监控配置文件（同一私有目录）。 */
         const val DEFAULT_CONFIG_FILE_NAME = "huanri_monitor_config.json"
-
-        /** 与 Flutter 侧约定的卡片分片目录名（配置没给 cardsDir 时的兜底）。 */
-        const val DEFAULT_CARDS_DIR_NAME = "huanri_cards"
-
-        /** 同时缓存几个分片正文：一个约 5MB，够弹幕一次多张卡复用。 */
-        private const val SHARD_CACHE_SIZE = 3
 
         private const val NOTIFICATION_CHANNEL_ID = "huanri_monitor_silent"
         private const val LEGACY_CHANNEL_ID = "huanri_reminders"
@@ -3109,7 +3143,6 @@ class ReminderMonitorService : Service() {
         const val MODE_USAGE = "usage"
         const val MODE_ACCESSIBILITY = "accessibility"
         const val MODE_BOTH = "both"
-        private const val CONFIG_KEY = "config"
         private const val ACCESSIBILITY_DATE_KEY = "accessibilityUsageDate"
         private const val ACCESSIBILITY_USAGE_KEY = "accessibilityUsage"
         private const val ACCESSIBILITY_FIRED_RULES_KEY = "accessibilityFiredRules"

@@ -8,6 +8,12 @@ import org.json.JSONObject
  * upgrades it: Flutter owns the schema and the migration completion marker. */
 class CardDatabase(private val path: String, private val expectedVersion: Int = SCHEMA_VERSION) : AutoCloseable {
     private var connection: SQLiteDatabase? = null
+    private var lastIssue: String? = null
+    fun readinessIssue(): String? {
+        if (expectedVersion != SCHEMA_VERSION) return "监控配置数据库版本不匹配：$expectedVersion"
+        database() ?: return lastIssue ?: "学习数据库暂不可用"
+        return if (count() == 0L) "资料库没有可展示的资料" else null
+    }
     private fun database(): SQLiteDatabase? {
         if (expectedVersion != SCHEMA_VERSION) return null
         connection?.let { if (it.isOpen) return it }
@@ -22,11 +28,14 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
                 it.moveToFirst() && it.getString(0) == "1"
             }
             if (!migrated) { db.close(); error("Waiting for card migration") }
-            db.execSQL("PRAGMA busy_timeout=5000")
+            db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() }
             db.execSQL("PRAGMA cache_size=-4096")
             connection = db
             db
-        }.onFailure { Log.w("HuanriSQLite", "Card database unavailable", it) }.getOrNull()
+        }.onFailure {
+            lastIssue = "学习数据库读取失败：${it.message}"
+            Log.w("HuanriSQLite", "Card database unavailable", it)
+        }.getOrNull()
     }
     fun count(): Long = runCatching {
         database()?.rawQuery("SELECT COUNT(*) FROM cards", null)?.use {
@@ -34,10 +43,14 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
         } ?: 0L
     }.getOrDefault(0L)
     fun byId(id: Int): JSONObject? = query("id=?", listOf(id.toString()), 1, false).firstOrNull()
-    fun draw(rule: JSONObject?, limit: Int, now: Long): List<JSONObject> {
+    fun draw(rule: JSONObject?, limit: Int, now: Long, includeCooling: Boolean = false): List<JSONObject> {
         if (limit <= 0) return emptyList()
-        val clauses = mutableListOf("id NOT IN (SELECT card_id FROM review_records WHERE next_visible_at>?)")
-        val args = mutableListOf(now.toString())
+        val clauses = mutableListOf("1=1")
+        val args = mutableListOf<String>()
+        if (!includeCooling) {
+            clauses.add("id NOT IN (SELECT card_id FROM review_records WHERE next_visible_at>?)")
+            args.add(now.toString())
+        }
         when (rule?.optString("source")) {
             "fixed" -> { clauses.add("id=?"); args.add(rule.optInt("fixedCardId", -1).toString()) }
             "collection" -> {

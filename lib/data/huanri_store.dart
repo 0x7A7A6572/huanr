@@ -235,25 +235,53 @@ class HuanriStore extends ChangeNotifier {
   }
 
   Future<void> deleteMatching({String search = '', String? tag}) async {
-    await repository.deleteMatching(search: search, tag: tag);
+    final updatedRules = List<StudyRule>.of(rules);
+    await repository.deleteMatching(
+        search: search,
+        tag: tag,
+        afterDelete: (txn) async {
+          final remainingTags =
+              (await txn.rawQuery('SELECT DISTINCT tag FROM cards'))
+                  .map((row) => row['tag'] as String)
+                  .toList();
+          for (var i = 0; i < updatedRules.length; i++) {
+            final rule = updatedRules[i];
+            if (rule.source == ContentSource.fixed &&
+                (await txn.query('cards',
+                        columns: ['id'],
+                        where: 'id=?',
+                        whereArgs: [rule.fixedCardId ?? -1],
+                        limit: 1))
+                    .isEmpty) {
+              updatedRules[i] = rule.copyWith(
+                  source: ContentSource.random, clearFixedCardId: true);
+            } else if (rule.source == ContentSource.collection &&
+                !rule.effectiveCollections.contains('全部卡片')) {
+              final surviving = rule.effectiveCollections
+                  .where((name) => remainingTags.any((value) => name == '未分类'
+                      ? value.isEmpty
+                      : value.isNotEmpty &&
+                          (name.contains(value) || value.contains(name))))
+                  .toList();
+              updatedRules[i] = surviving.isEmpty
+                  ? rule.copyWith(
+                      source: ContentSource.random,
+                      collectionName: '全部卡片',
+                      collectionNames: [])
+                  : rule.copyWith(
+                      collectionName: surviving.first,
+                      collectionNames: surviving);
+            }
+          }
+          await repository.putMeta('rules',
+              jsonEncode(updatedRules.map((rule) => rule.toJson()).toList()),
+              executor: txn);
+        });
+    rules
+      ..clear()
+      ..addAll(updatedRules);
     favoritesRevision++;
-    await refreshCounts();
-    for (var i = 0; i < rules.length; i++) {
-      final rule = rules[i];
-      if (rule.source == ContentSource.fixed &&
-          await repository.byId(rule.fixedCardId ?? -1) == null) {
-        rules[i] =
-            rule.copyWith(source: ContentSource.random, clearFixedCardId: true);
-      } else if (rule.source == ContentSource.collection &&
-          rule.collectionName != '全部卡片' &&
-          !tags.any(rule.matchesTag)) {
-        rules[i] = rule.copyWith(
-            source: ContentSource.random,
-            collectionName: '全部卡片',
-            collectionNames: []);
-      }
-    }
-    await _persist(updateMonitor: true);
+    await _writeMonitorConfig();
     await _changed();
   }
 

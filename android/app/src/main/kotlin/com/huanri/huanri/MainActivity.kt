@@ -134,8 +134,6 @@ class MainActivity : FlutterActivity() {
                     "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
                     "isMonitoring" -> result.success(isMonitoringEnabled())
                     "isServiceRunning" -> result.success(ReminderMonitorService.isRunning)
-                    "readAppState" -> result.success(readAppState())
-                    "writeAppState" -> writeAppState(call.argument<String>("value"), result)
                     "getAppStatePath" -> {
                         // Keep the oldest SharedPreferences source intact and
                         // materialize it on the native side, outside Binder.
@@ -165,6 +163,25 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "checkCardDatabase" -> {
+                        // Keep SQLite open/query work off the platform/UI thread.
+                        Thread {
+                            val issue = runCatching {
+                                val root = org.json.JSONObject(monitorConfigFile().readText())
+                                val descriptor = root.optJSONObject("db")
+                                val expected = getDatabasePath("huanri.db").canonicalPath
+                                val configured = descriptor?.optString("path").orEmpty()
+                                if (configured.isBlank() || File(configured).canonicalPath != expected) {
+                                    "监控配置数据库路径不匹配"
+                                } else {
+                                    CardDatabase(expected, descriptor?.optInt("schemaVersion", -1) ?: -1).use {
+                                        it.readinessIssue()
+                                    }
+                                }
+                            }.getOrElse { "学习数据库检查失败：${it.message}" }
+                            runOnUiThread { result.success(issue) }
+                        }.start()
+                    }
                     "expandFloatingCard" -> result.success(
                         ReminderMonitorService.expandFloatingCard()
                     )
@@ -193,8 +210,6 @@ class MainActivity : FlutterActivity() {
                     "getRememberedCardRecords" -> result.success(
                         ReminderMonitorService.readRememberedCardRecords(this)
                     )
-                    "startMonitoring" -> startMonitoring(call.argument<String>("configJson"), result)
-                    "updateMonitoringConfig" -> updateMonitoringConfig(call.argument<String>("configJson"), result)
                     "stopMonitoring" -> stopMonitoring(result)
                     else -> result.notImplemented()
                 }
@@ -248,34 +263,6 @@ class MainActivity : FlutterActivity() {
     private fun appStateFile(): File = File(filesDir, "huanri_app_state.json")
 
     private fun monitorConfigFile(): File = File(filesDir, "huanri_monitor_config.json")
-
-    private fun readAppState(): String? {
-        val file = appStateFile()
-        if (file.exists()) return file.readText()
-        // 从旧版 SharedPreferences 迁移一次
-        val legacy = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
-            .getString(APP_STATE_KEY, null)
-        if (legacy != null) {
-            file.parentFile?.mkdirs()
-            file.writeText(legacy)
-        }
-        return legacy
-    }
-
-    private fun writeAppState(value: String?, result: MethodChannel.Result) {
-        if (value == null) {
-            result.error("invalid_app_state", "本地应用数据不能为空", null)
-            return
-        }
-        try {
-            val file = appStateFile()
-            file.parentFile?.mkdirs()
-            file.writeText(value)
-            result.success(null)
-        } catch (error: Exception) {
-            result.error("android_bridge_error", error.message ?: "写入本地数据失败", null)
-        }
-    }
 
     private fun hasNotificationPermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -367,67 +354,6 @@ class MainActivity : FlutterActivity() {
         } finally {
             bitmap.recycle()
         }
-    }
-
-    private fun startMonitoring(configJson: String?, result: MethodChannel.Result) {
-        if (configJson.isNullOrBlank()) {
-            result.error("invalid_config", "提醒规则配置为空", null)
-            return
-        }
-        if ((!hasUsageAccess() && !hasAccessibilityServiceEnabled()) || !Settings.canDrawOverlays(this)) {
-            result.error("permissions_required", "请开启使用情况访问或无障碍备用触发，并开启悬浮窗权限", null)
-            return
-        }
-        val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
-        // 双通道并重：无障碍负责「打开时」即时触发，使用情况负责时长统计。
-        val hasUsage = hasUsageAccess()
-        val hasAccessibility = hasAccessibilityServiceEnabled()
-        val monitorMode = when {
-            hasUsage && hasAccessibility -> ReminderMonitorService.MODE_BOTH
-            hasUsage -> ReminderMonitorService.MODE_USAGE
-            hasAccessibility -> ReminderMonitorService.MODE_ACCESSIBILITY
-            else -> ReminderMonitorService.MODE_USAGE
-        }
-        preferences
-            .edit()
-            .putBoolean(ReminderMonitorService.ENABLED_KEY, true)
-            .putString(ReminderMonitorService.MODE_KEY, monitorMode)
-            .apply()
-        val intent = Intent(this, ReminderMonitorService::class.java)
-            .setAction(ReminderMonitorService.ACTION_START)
-            .putExtra(ReminderMonitorService.EXTRA_CONFIG_JSON, configJson)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-        result.success(null)
-    }
-
-    private fun updateMonitoringConfig(configJson: String?, result: MethodChannel.Result) {
-        if (configJson.isNullOrBlank()) {
-            result.error("invalid_config", "提醒规则配置为空", null)
-            return
-        }
-        val preferences = getSharedPreferences(ReminderMonitorService.PREFERENCES_NAME, Context.MODE_PRIVATE)
-        if (!preferences.getBoolean(ReminderMonitorService.ENABLED_KEY, false)) {
-            result.success(null)
-            return
-        }
-        val action = if (ReminderMonitorService.isRunning) {
-            ReminderMonitorService.ACTION_UPDATE
-        } else {
-            ReminderMonitorService.ACTION_START
-        }
-        val intent = Intent(this, ReminderMonitorService::class.java)
-            .setAction(action)
-            .putExtra(ReminderMonitorService.EXTRA_CONFIG_JSON, configJson)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-        result.success(null)
     }
 
     private fun startMonitoringFromFile(path: String?, result: MethodChannel.Result) {
