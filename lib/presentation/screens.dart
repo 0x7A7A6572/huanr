@@ -726,16 +726,21 @@ class _CardsPageState extends State<CardsPage> {
   int _pageOffset = 0;
   int _matchedCount = 0;
   bool _loadingPage = false;
+  String? _pageError;
   int _requestId = 0;
 
   Future<void> _loadPage() async {
     final request = ++_requestId;
-    _loadingPage = true;
+    final query = searchQuery.trim();
+    final tag = activeTag;
+    final offset = _pageOffset;
+    setState(() {
+      _loadingPage = true;
+      _pageError = null;
+    });
     try {
-      final rows = await store.page(
-          search: searchQuery.trim(), tag: activeTag, offset: _pageOffset);
-      final count = await store.repository
-          .count(search: searchQuery.trim(), tag: activeTag);
+      final rows = await store.page(search: query, tag: tag, offset: offset);
+      final count = await store.repository.count(search: query, tag: tag);
       if (!mounted || request != _requestId) return;
       setState(() {
         _cachedFiltered = rows;
@@ -743,11 +748,14 @@ class _CardsPageState extends State<CardsPage> {
         _loadingPage = false;
       });
       await _loadReviewRecords();
-    } catch (_) {
+    } catch (error) {
       if (mounted && request == _requestId) {
-        setState(() => _loadingPage = false);
+        setState(() {
+          _loadingPage = false;
+          _cachedFiltered = const <StudyCard>[];
+          _pageError = '读取资料失败：$error';
+        });
       }
-      rethrow;
     }
   }
 
@@ -755,6 +763,7 @@ class _CardsPageState extends State<CardsPage> {
 
   /// 读取原生侧各卡片「已记住」后的 nextVisibleAt，用于卡片库展示下次出现时间。
   Future<void> _loadReviewRecords() async {
+    final request = _requestId;
     try {
       final rows = await store.repository.db.query('review_records',
           limit: 60,
@@ -781,7 +790,7 @@ class _CardsPageState extends State<CardsPage> {
           };
         }
       });
-      if (!mounted) return;
+      if (!mounted || request != _requestId) return;
       setState(() => _reviewRecords = parsed);
     } catch (_) {
       // 非 Android 环境或原生通道不可用时忽略，不影响卡片列表。
@@ -824,6 +833,12 @@ class _CardsPageState extends State<CardsPage> {
     final String query = searchQuery.trim().toLowerCase();
     final int revision = store.cardRevision;
     final List<StudyCard>? cached = _cachedFiltered;
+    if (_loadingPage &&
+        _cachedQuery == query &&
+        _cachedTag == activeTag &&
+        _cachedCardRevision == revision) {
+      return cached ?? const <StudyCard>[];
+    }
     if (cached != null &&
         _cachedCardRevision == revision &&
         _cachedQuery == query &&
@@ -838,10 +853,11 @@ class _CardsPageState extends State<CardsPage> {
     _cachedCardRevision = revision;
     _cachedQuery = query;
     _cachedTag = activeTag;
+    _cachedFiltered = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadPage();
     });
-    return _cachedFiltered ?? const <StudyCard>[];
+    return const <StudyCard>[];
   }
 
   @override
@@ -1267,6 +1283,14 @@ class _CardsPageState extends State<CardsPage> {
               ),
             const SizedBox(height: 4),
             if (_loadingPage) const LinearProgressIndicator(),
+            if (_pageError != null)
+              TextButton(
+                  onPressed: _loadPage, child: Text('$_pageError · 点击重试')),
+            if (searchQuery.trim().isNotEmpty)
+              const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text('按正文或标签原文匹配；英文忽略大小写，不做分词或繁简转换。',
+                      style: TextStyle(fontSize: 12, color: muted))),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               IconButton(
                   onPressed: _pageOffset > 0 && !_loadingPage

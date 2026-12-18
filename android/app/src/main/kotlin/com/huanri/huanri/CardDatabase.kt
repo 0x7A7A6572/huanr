@@ -60,16 +60,33 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
     }
     private fun query(where: String, args: List<String>, limit: Int, random: Boolean): List<JSONObject> = runCatching {
         val result = mutableListOf<JSONObject>()
-        val sql = "SELECT id,front,tag,hits FROM cards WHERE id IN (SELECT id FROM cards WHERE $where " +
+        val sql = "SELECT id,tag,hits FROM cards WHERE id IN (SELECT id FROM cards WHERE $where " +
             (if (random) "ORDER BY RANDOM() " else "") + "LIMIT ?)"
         database()?.rawQuery(sql, (args + limit.coerceIn(1, 60).toString()).toTypedArray())?.use { cursor ->
             while (cursor.moveToNext()) {
-                result.add(JSONObject().put("id", cursor.getInt(0)).put("front", cursor.getString(1))
-                    .put("tag", cursor.getString(2)).put("hits", cursor.getInt(3)))
+                val id = cursor.getInt(0)
+                result.add(JSONObject().put("id", id).put("front", readBody(id))
+                    .put("tag", cursor.getString(1)).put("hits", cursor.getInt(2)))
             }
         }
         result
     }.onFailure { Log.w("HuanriSQLite", "Card query failed", it) }.getOrDefault(emptyList())
+    private fun readBody(id: Int): String {
+        val db = database() ?: error("Card database unavailable")
+        val output = java.io.ByteArrayOutputStream()
+        var offset = 1
+        while (true) {
+            val part = db.rawQuery("SELECT substr(CAST(front AS BLOB),?,65536) FROM cards WHERE id=?",
+                arrayOf(offset.toString(), id.toString())).use {
+                check(it.moveToFirst()) { "Card deleted while reading" }
+                it.getBlob(0)
+            }
+            output.write(part)
+            if (part.size < 65536) break
+            offset += part.size
+        }
+        return output.toByteArray().toString(Charsets.UTF_8)
+    }
     fun record(id: Int): JSONObject? = runCatching {
         database()?.rawQuery("SELECT review_count,last_remembered_at,interval_ms,next_visible_at FROM review_records WHERE card_id=?", arrayOf(id.toString()))?.use {
             if (!it.moveToFirst()) null else JSONObject().put("reviewCount", it.getInt(0))

@@ -98,20 +98,25 @@ class _QuizPageState extends State<QuizPage> {
   int _sequentialOffset = 0;
   bool _fetching = false;
   Future<List<StudyCard>> _fetchWindow() async {
+    final request = _queueRequest;
+    final selectedTag = tag;
+    final selectedFavorites = favoritesOnly;
+    var offset = _sequentialOffset;
     if (shuffle) {
-      return store.randomCards(tag: tag, favoritesOnly: favoritesOnly);
+      return store.randomCards(
+          tag: selectedTag, favoritesOnly: selectedFavorites);
     }
     var rows = await store.page(
-        tag: tag,
-        favoritesOnly: favoritesOnly,
-        offset: _sequentialOffset,
+        tag: selectedTag,
+        favoritesOnly: selectedFavorites,
+        offset: offset,
         limit: 20);
-    if (rows.isEmpty && _sequentialOffset > 0) {
-      _sequentialOffset = 0;
-      rows =
-          await store.page(tag: tag, favoritesOnly: favoritesOnly, limit: 20);
+    if (rows.isEmpty && offset > 0) {
+      offset = 0;
+      rows = await store.page(
+          tag: selectedTag, favoritesOnly: selectedFavorites, limit: 20);
     }
-    _sequentialOffset += rows.length;
+    if (request == _queueRequest) _sequentialOffset = offset + rows.length;
     return rows;
   }
 
@@ -968,9 +973,18 @@ class _NoteSheetState extends State<_NoteSheet> {
                 children: <Widget>[
                   _header(notes.length),
                   Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                    IconButton(onPressed: notesOffset > 0 ? () => setState(() => notesOffset -= 30) : null, icon: const Icon(Icons.chevron_left)),
-                    Text('第 ${notesOffset ~/ 30 + 1} 页', style: const TextStyle(color: Colors.white)),
-                    IconButton(onPressed: notes.length == 30 ? () => setState(() => notesOffset += 30) : null, icon: const Icon(Icons.chevron_right)),
+                    IconButton(
+                        onPressed: notesOffset > 0
+                            ? () => setState(() => notesOffset -= 30)
+                            : null,
+                        icon: const Icon(Icons.chevron_left)),
+                    Text('第 ${notesOffset ~/ 30 + 1} 页',
+                        style: const TextStyle(color: Colors.white)),
+                    IconButton(
+                        onPressed: notes.length == 30
+                            ? () => setState(() => notesOffset += 30)
+                            : null,
+                        icon: const Icon(Icons.chevron_right)),
                   ]),
                   const Divider(height: 1, color: Color(0xFF2C3333)),
                   Expanded(

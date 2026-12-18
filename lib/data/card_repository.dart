@@ -1,4 +1,6 @@
 import 'dart:collection';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:sqflite/sqflite.dart';
 import '../domain/models.dart';
 
@@ -73,12 +75,45 @@ class CardRepository {
       _cache[id] = cached;
       return cached;
     }
-    final rows =
-        await db.query('cards', where: 'id=?', whereArgs: [id], limit: 1);
+    final rows = await db.query('cards',
+        columns: ['id', 'tag', 'hits'],
+        where: 'id=?',
+        whereArgs: [id],
+        limit: 1);
     if (rows.isEmpty) return null;
-    final card = StudyCard.fromJson(rows.first);
+    final card = await _complete(rows.first);
     _remember(card);
     return card;
+  }
+
+  /// Read UTF-8 bytes in small rows so an individual body never has to fit
+  /// Android's CursorWindow. Decode once after joining to preserve characters
+  /// split across byte boundaries. No source text is truncated.
+  Future<String> _body(int id) async {
+    final bytes = BytesBuilder(copy: false);
+    var offset = 1;
+    while (true) {
+      final rows = await db.rawQuery(
+          'SELECT substr(CAST(front AS BLOB),?,65536) part FROM cards WHERE id=?',
+          [offset, id]);
+      if (rows.isEmpty) throw StateError('读取期间卡片已被删除：$id');
+      final part = rows.single['part'] as List<int>;
+      bytes.add(part);
+      if (part.length < 65536) break;
+      offset += part.length;
+    }
+    return utf8.decode(bytes.takeBytes());
+  }
+
+  Future<StudyCard> _complete(Map<String, Object?> row) async =>
+      StudyCard.fromJson({...row, 'front': await _body(row['id'] as int)});
+
+  Future<List<StudyCard>> _completeRows(List<Map<String, Object?>> rows) async {
+    final result = <StudyCard>[];
+    for (final row in rows) {
+      result.add(await _complete(row));
+    }
+    return result;
   }
 
   Future<String?> meta(String key) async {
@@ -116,12 +151,13 @@ class CardRepository {
     final clause =
         where(search: search, tag: tag, favoritesOnly: favoritesOnly);
     final rows = await db.query('cards',
+        columns: ['id', 'tag', 'hits'],
         where: clause.isEmpty ? null : clause,
         whereArgs: args(search: search, tag: tag),
         orderBy: 'sort_index,id',
         offset: offset,
         limit: limit.clamp(1, maxPageSize));
-    return rows.map(StudyCard.fromJson).toList();
+    return _completeRows(rows);
   }
 
   Future<int> count(
@@ -148,9 +184,9 @@ class CardRepository {
       {String? tag, bool favoritesOnly = false, int limit = 20}) async {
     final clause = where(tag: tag, favoritesOnly: favoritesOnly);
     final rows = await db.rawQuery(
-        'SELECT id,front,tag,hits FROM cards WHERE id IN (SELECT id FROM cards${clause.isEmpty ? '' : ' WHERE $clause'} ORDER BY RANDOM() LIMIT ?)',
+        'SELECT id,tag,hits FROM cards WHERE id IN (SELECT id FROM cards${clause.isEmpty ? '' : ' WHERE $clause'} ORDER BY RANDOM() LIMIT ?)',
         [...args(tag: tag), limit.clamp(1, maxPageSize)]);
-    return rows.map(StudyCard.fromJson).toList();
+    return _completeRows(rows);
   }
 
   static String normalizedFront(String front) =>
@@ -173,14 +209,14 @@ class CardRepository {
     var afterId = -1;
     while (true) {
       final candidates = await db.query('cards',
-          columns: ['id', 'front'],
+          columns: ['id'],
           where: 'dedupe_key=? AND id>?',
           whereArgs: [dedupe(front), afterId],
           orderBy: 'id',
           limit: 1);
       if (candidates.isEmpty) return false;
       final candidate = candidates.single;
-      if (normalizedFront(candidate['front'] as String) == normalized) {
+      if (normalizedFront(await _body(candidate['id'] as int)) == normalized) {
         return true;
       }
       afterId = candidate['id'] as int;
@@ -224,8 +260,14 @@ class CardRepository {
 
   Future<void> update(StudyCard card) async {
     final n = await db.update(
-        'cards', {...card.toJson(), 'dedupe_key': dedupe(card.front)},
-        where: 'id=?', whereArgs: [card.id]);
+        'cards',
+        {
+          'front': card.front,
+          'tag': card.tag,
+          'dedupe_key': dedupe(card.front)
+        },
+        where: 'id=?',
+        whereArgs: [card.id]);
     if (n == 0) throw StateError('卡片已不存在');
     invalidate();
   }
@@ -268,17 +310,19 @@ class CardRepository {
     invalidate();
   }
 
-  Future<List<CardNote>> notes(int id, {int offset = 0}) async => (await db.query('notes',
-          where: 'card_id=?',
-          whereArgs: [id],
-          orderBy: 'created_at DESC',
-          offset: offset, limit: 30))
-      .map((r) => CardNote.fromJson({
-            'id': r['id'],
-            'cardId': r['card_id'],
-            'text': r['text'],
-            'createdAt': r['created_at']
-          }))
-      .toList();
+  Future<List<CardNote>> notes(int id, {int offset = 0}) async =>
+      (await db.query('notes',
+              where: 'card_id=?',
+              whereArgs: [id],
+              orderBy: 'created_at DESC',
+              offset: offset,
+              limit: 30))
+          .map((r) => CardNote.fromJson({
+                'id': r['id'],
+                'cardId': r['card_id'],
+                'text': r['text'],
+                'createdAt': r['created_at']
+              }))
+          .toList();
   Future<void> close() => db.close();
 }
