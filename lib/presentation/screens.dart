@@ -953,7 +953,6 @@ class _CardsPageState extends State<CardsPage> {
     if (tag == null) return;
     final count = await store.repository.count(tag: tag);
     if (!mounted) return;
-    final String deletedCollection = tag.isEmpty ? '未分类' : '$tag集';
     final List<String> remainingTags = store.tagCounts.keys
         .where((String value) => value != tag)
         .toList(growable: false);
@@ -969,8 +968,7 @@ class _CardsPageState extends State<CardsPage> {
                   : value.isNotEmpty &&
                       (name.contains(value) || value.contains(name))))
           .toList();
-      return surviving.isEmpty &&
-          rule.effectiveCollections.contains(deletedCollection);
+      return surviving.isEmpty;
     }).toList();
     final int referencedRules = rulesToReassign.length;
     final int fixedReferences = await Future.wait<StudyCard?>(
