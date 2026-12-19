@@ -974,6 +974,7 @@ class _CardsPageState extends State<CardsPage> {
           .map((StudyRule rule) => store.cardById(rule.fixedCardId ?? -1)),
     ).then((List<StudyCard?> cards) =>
         cards.where((StudyCard? card) => card?.tag == tag).length);
+    if (!mounted) return;
     final label = tag.isEmpty ? '未分类' : tag;
     final confirmed = await showDialog<bool>(
         context: context,
