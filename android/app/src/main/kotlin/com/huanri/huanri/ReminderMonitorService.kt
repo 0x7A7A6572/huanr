@@ -2,7 +2,6 @@ package com.huanri.huanri
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
-import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
@@ -163,8 +162,6 @@ class ReminderMonitorService : Service() {
     private val danmakuSessionDelay = mutableMapOf<String, Long>()
     private val danmakuRemoveTask = Runnable { removeDanmaku() }
     private var adNotificationId = 20_000
-    private var redPacketAnimator: android.animation.ObjectAnimator? = null
-    private var redPacketBreatheY: android.animation.ObjectAnimator? = null
     private val lastRedPacketAt = mutableMapOf<String, Long>()
     private val redPacketCount = mutableMapOf<String, Int>()
     private val redPacketSessionStart = mutableMapOf<String, Long>()
@@ -1120,7 +1117,7 @@ class ReminderMonitorService : Service() {
     /**
      * 悬浮气泡「收起态」的样式（老板 2026-12-17 拍板方案 B，贴近拼多多原文案）：
      * 只决定收起态长什么样，触发/拖拽/吸边/自动缩边/展开知识卡/✕ 冷却全部沿用原逻辑。
-     * 配置在 floating 模式的 config.bubbleStyle：green / pill / orangeRound / random。
+     * 配置在 floating 模式的 config.bubbleStyle：green / pill / orangeRound / redPacket。
      */
     private fun resolveBubbleStyle(rule: JSONObject?): String {
         val configured = if (rule != null) {
@@ -1131,6 +1128,7 @@ class ReminderMonitorService : Service() {
         val style = when (configured) {
             "pill" -> "pill"
             "orangeRound" -> "orangeRound"
+            "redPacket" -> "redPacket"
             "random" -> listOf("green", "pill", "orangeRound").random()
             else -> "green"
         }
@@ -1161,13 +1159,18 @@ class ReminderMonitorService : Service() {
             val metrics = resources.displayMetrics
             // 收起态按 bubbleStyle 三选一（老板拍板方案 B，贴近参考图文案，数字为示例显示、不做真钱账）
             val circle: View
-            val circleWidth: Int
-            val circleHeight: Int
+            var circleWidth: Int
+            var circleHeight: Int
             when (bubbleStyle) {
                 "pill" -> {
-                    circle = buildPillBubble()
-                    circleWidth = dp(122)
+                    circle = buildPillBubble(metrics.widthPixels - dp(24))
+                    circleWidth = measureBubbleWidth(circle, metrics.widthPixels - dp(24))
                     circleHeight = dp(34)
+                }
+                "redPacket" -> {
+                    circle = buildIndependentRedPacketBubble(bitmap)
+                    circleWidth = dp(84)
+                    circleHeight = dp(84)
                 }
                 "orangeRound" -> {
                     circle = buildOrangeRoundBubble()
@@ -1333,21 +1336,6 @@ class ReminderMonitorService : Service() {
                     else -> false
                 }
             }
-            // 呼吸效果：圆形红包缩放来回循环，吸引注意力
-            redPacketAnimator = ObjectAnimator.ofFloat(circle, View.SCALE_X, 1f, 0.9f, 1f).apply {
-                duration = 1100
-                repeatCount = ObjectAnimator.INFINITE
-            }
-            val breatheY = ObjectAnimator.ofFloat(circle, View.SCALE_Y, 1f, 0.9f, 1f).apply {
-                duration = 1100
-                repeatCount = ObjectAnimator.INFINITE
-            }
-            redPacketBreatheY = breatheY
-            redPacketAnimator?.start()
-            breatheY.start()
-            // 5 秒内没被理睬：自动缩到屏幕外并变半透明
-            redPacketTuckTask = Runnable { tuckRedPacketAway() }
-            handler.postDelayed(redPacketTuckTask!!, 5_000L)
             true
         } catch (error: Exception) {
             android.util.Log.e("Huanri", "showRedPacket failed", error)
@@ -1431,11 +1419,13 @@ class ReminderMonitorService : Service() {
             contentDescription = "关闭"
             setOnClickListener { removeRedPacket() }
         }
+        card.clipChildren = false
+        card.clipToPadding = false
         card.addView(
             close,
-            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply {
-                topMargin = -dp(4)
-                rightMargin = -dp(4)
+            FrameLayout.LayoutParams(dp(28), dp(28), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(2)
+                rightMargin = dp(2)
             },
         )
         redPacketCloseButton = close
@@ -1447,7 +1437,7 @@ class ReminderMonitorService : Service() {
      * 点胶囊 → 展开知识卡（现有 expandRedPacket 复用 redPacketCardHtml）。
      * 数字 0.11 为示例显示，不做真钱账（方案 B）。
      */
-    private fun buildPillBubble(): View {
+    private fun buildPillBubble(maxWidth: Int): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1470,8 +1460,30 @@ class ReminderMonitorService : Service() {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(4), 0, 0, 0)
         }, LinearLayout.LayoutParams(-2, -2))
+        row.measure(
+            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(dp(48), View.MeasureSpec.AT_MOST),
+        )
+        row.layoutParams = FrameLayout.LayoutParams(row.measuredWidth.coerceAtMost(maxWidth), dp(34))
         return row
     }
+
+    private fun measureBubbleWidth(view: View, maxWidth: Int): Int {
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(dp(48), View.MeasureSpec.AT_MOST),
+        )
+        return view.measuredWidth.coerceAtMost(maxWidth)
+    }
+
+    /** 独立红包样式复用仓库红包图，不叠加在其他气泡样式上。 */
+    private fun buildIndependentRedPacketBubble(packetBitmap: android.graphics.Bitmap): View =
+        ImageView(this).apply {
+            setImageBitmap(packetBitmap)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = roundedBackground(0xFFFFF4E5.toInt(), dp(99).toFloat())
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
 
     /**
      * 橙色圆「看02:29 / 得8000」：橙圆 + 浅黄边 + 左上高光 + 右上红点徽标；
@@ -1857,7 +1869,7 @@ class ReminderMonitorService : Service() {
             }
             start()
         }
-        view.animate().alpha(0.72f).setDuration(180).start()
+        view.alpha = 1f
     }
 
     /** 悬浮知识卡展示的正文：完整 Markdown（答案区由模板默认遮住）。 */
@@ -1896,7 +1908,7 @@ class ReminderMonitorService : Service() {
         )
     }
 
-    /** 5 秒没被理会：自动缩到屏幕外并变半透明。 */
+    /** 兼容旧状态调用：不再自动缩到屏幕外。 */
     private fun tuckRedPacketAway() {
         val view = redPacketView ?: return
         val params = redPacketParams ?: return
@@ -1911,7 +1923,7 @@ class ReminderMonitorService : Service() {
             }
             start()
         }
-        view.animate().alpha(0.72f).setDuration(320).start()
+        view.alpha = 1f
     }
 
     /** 展开：圆形红包收起，显示圆角知识卡（直接展示资料）。 */
@@ -1947,7 +1959,7 @@ class ReminderMonitorService : Service() {
         redPacketExpanded = false
         cardView.visibility = View.GONE
         circle.visibility = View.VISIBLE
-        view.alpha = 0.72f
+        view.alpha = 1f
         val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
         params.width = width
         params.height = redPacketBubbleHeight.coerceAtLeast(width)
@@ -1961,10 +1973,6 @@ class ReminderMonitorService : Service() {
         redPacketTuckTask = null
         redPacketDragAnimator?.cancel()
         redPacketDragAnimator = null
-        redPacketAnimator?.cancel()
-        redPacketBreatheY?.cancel()
-        redPacketAnimator = null
-        redPacketBreatheY = null
         redPacketPackage = ""
         redPacketRuleId = null
         redPacketCardView = null
@@ -3280,7 +3288,7 @@ class ReminderMonitorService : Service() {
             "你有一条新的学习提醒",
         )
 
-        private const val AD_CHANNEL_ID = "huanri_ad_notifications"
+        const val AD_CHANNEL_ID = "huanri_ad_notifications"
 
         /** 悬浮红包的气泡文案：出现时展示，3 秒后收起。 */
         private const val RED_PACKET_BUBBLE_TEXT = "你有一个红包待领取"

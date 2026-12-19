@@ -715,7 +715,6 @@ class _CardsPageState extends State<CardsPage> {
   int _lastReviewedToday = -1;
   String searchQuery = '';
   String? activeTag;
-  bool showFilters = false;
 
   /// 3 万张卡时避免每次 rebuild 都全量扫描/排序：按版本号缓存筛选结果与标签。
   List<StudyCard>? _cachedFiltered;
@@ -954,13 +953,34 @@ class _CardsPageState extends State<CardsPage> {
     if (tag == null) return;
     final count = await store.repository.count(tag: tag);
     if (!mounted) return;
+    final List<StudyRule> rulesToReassign = store.rules.where((StudyRule rule) {
+      if (rule.source == ContentSource.fixed) {
+        return false;
+      }
+      if (rule.source != ContentSource.collection ||
+          rule.effectiveCollections.contains('全部卡片')) {
+        return false;
+      }
+      final List<String> surviving = rule.effectiveCollections
+          .where((String name) =>
+              name != (tag.isEmpty ? '未分类' : '$tag集'))
+          .toList();
+      return surviving.isEmpty;
+    }).toList();
+    final int referencedRules = rulesToReassign.length;
+    final int fixedReferences = await Future.wait<StudyCard?>(
+      store.rules
+          .where((StudyRule rule) => rule.source == ContentSource.fixed)
+          .map((StudyRule rule) => store.cardById(rule.fixedCardId ?? -1)),
+    ).then((List<StudyCard?> cards) =>
+        cards.where((StudyCard? card) => card?.tag == tag).length);
     final label = tag.isEmpty ? '未分类' : tag;
     final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
                 title: Text('删除整个分类“$label”？'),
                 content: Text(
-                    '将永久删除此分类的全部 $count 条资料及其收藏、笔记和学习记录，包含尚未加载的资料。每条资料只有一个分类，名称中的分隔符不拆成多个分类；固定卡和空集合规则将改为随机取卡。此操作不能撤销。'),
+                    '将永久删除此分类的全部 $count 条资料及其收藏、笔记和学习记录，包含尚未加载的资料。每条资料只有一个分类，名称中的分隔符不拆成多个分类；$referencedRules 条引用此分类且没有其他存续分类的规则将改为随机取卡；$fixedReferences 条固定卡引用也将改为随机取卡。此操作不能撤销。'),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(context, false),
@@ -1165,8 +1185,6 @@ class _CardsPageState extends State<CardsPage> {
         }
         final List<StudyCard> cards = filteredCards;
         final int total = store.cardCount;
-        final bool filtering =
-            searchQuery.trim().isNotEmpty || activeTag != null;
         return Column(
           children: <Widget>[
             // 顶部栏
@@ -1325,71 +1343,48 @@ class _CardsPageState extends State<CardsPage> {
                       ),
               ),
             ),
-            // 统计 + 筛选
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 14, 6),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      filtering ? '${cards.length} / $total 条资料' : '全部资料',
-                      style: const TextStyle(fontSize: 12, color: muted),
-                    ),
-                  ),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(orcaRadiusSm),
-                    onTap: () => setState(() => showFilters = !showFilters),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 5),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(Icons.tune_rounded,
-                              size: 15,
-                              color: showFilters || activeTag != null
-                                  ? ink
-                                  : muted),
-                          const SizedBox(width: 4),
-                          Text(
-                            activeTag == null ? '筛选' : '筛选 · $activeTag',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                color: showFilters || activeTag != null
-                                    ? ink
-                                    : muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (showFilters && allTags.isNotEmpty)
+            if (allTags.isNotEmpty)
               SizedBox(
-                height: 34,
+                height: 40,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   children: <Widget>[
                     Padding(
                       padding: const EdgeInsets.only(right: 8),
-                      child: orcaChip(
-                        '全部',
-                        selected: activeTag == null,
-                        onSelected: () => setState(() => activeTag = null),
-                      ),
+                      child: orcaChip('全部 ($total)',
+                          selected: activeTag == null,
+                          onSelected: () => setState(() => activeTag = null)),
                     ),
                     for (final String tag in allTags)
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
-                        child: orcaChip(
-                          tag.isEmpty ? '未分类' : tag,
-                          selected: activeTag == tag,
-                          onSelected: () => setState(
-                              () => activeTag = activeTag == tag ? null : tag),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() => activeTag = tag),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              orcaChip(
+                                '${tag.isEmpty ? '未分类' : tag} (${store.tagCounts[tag] ?? 0})',
+                                selected: activeTag == tag,
+                                onSelected: () =>
+                                    setState(() => activeTag = tag),
+                              ),
+                              if (activeTag == tag)
+                                IconButton(
+                                  tooltip:
+                                      '删除整个分类（${store.tagCounts[tag] ?? 0} 条）',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                      minWidth: 30, minHeight: 30),
+                                  onPressed: _deleteCategory,
+                                  icon: const Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 16),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                   ],
@@ -1397,19 +1392,9 @@ class _CardsPageState extends State<CardsPage> {
               ),
             const SizedBox(height: 4),
             if (_loadingPage) const LinearProgressIndicator(),
-            if (activeTag != null)
-              TextButton.icon(
-                  onPressed: _deleteCategory,
-                  icon: const Icon(Icons.delete_outline),
-                  label: Text('删除整个分类（${store.tagCounts[activeTag] ?? 0} 条）')),
             if (_pageError != null)
               TextButton(
                   onPressed: _loadPage, child: Text('$_pageError · 点击重试')),
-            if (searchQuery.trim().isNotEmpty)
-              const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: Text('按正文或标签原文匹配；英文忽略大小写，不做分词或繁简转换。',
-                      style: TextStyle(fontSize: 12, color: muted))),
             Expanded(
               child: total == 0
                   ? EmptyState(
@@ -2141,6 +2126,9 @@ class _RuleFormPageState extends State<RuleFormPage> {
                             style: TextStyle(fontSize: 12, color: muted)),
                       ),
                       if (mode != null) ...<Widget>[
+                        if (type == TriggerType.notification ||
+                            type == TriggerType.floating)
+                          _modePermissionStatus(type),
                         const Divider(height: 20, color: orcaBorder),
                         _buildModeConfig(type, mode),
                       ],
@@ -2163,6 +2151,58 @@ class _RuleFormPageState extends State<RuleFormPage> {
       ),
     );
     _sheetRefresh = null;
+  }
+
+  Widget _modePermissionStatus(TriggerType type) {
+    final bool notificationMode = type == TriggerType.notification;
+    return FutureBuilder<List<bool>>(
+      future: Future.wait<bool>(<Future<bool>>[
+        if (notificationMode) bridge.hasNotificationPermission(),
+        if (!notificationMode) bridge.hasOverlayPermission(),
+        if (notificationMode) bridge.hasNotificationChannelEnabled(),
+      ]),
+      builder: (BuildContext context, AsyncSnapshot<List<bool>> snapshot) {
+        final bool runtimeGranted = snapshot.data?.firstOrNull ?? false;
+        final bool channelGranted = notificationMode && snapshot.data != null &&
+                snapshot.data!.length > 1
+            ? snapshot.data![1]
+            : false;
+        final bool granted = runtimeGranted &&
+            (!notificationMode || channelGranted);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+            Row(children: <Widget>[
+              Icon(granted ? Icons.check_circle_outline : Icons.info_outline,
+                  size: 17, color: granted ? orcaPrimary : muted),
+              const SizedBox(width: 8),
+              Expanded(child: Text(
+                '${notificationMode ? '广告通知权限' : '悬浮窗权限'}：${snapshot.connectionState != ConnectionState.done ? '检测中' : granted ? '已开启' : '未开启'}',
+                style: const TextStyle(fontSize: 13, color: ink),
+              )),
+              TextButton(
+                onPressed: () async {
+                  if (notificationMode) {
+                    if (!runtimeGranted) {
+                      await bridge.requestNotificationPermission();
+                    } else {
+                      await bridge.openAdNotificationSettings();
+                    }
+                  } else {
+                    await bridge.openOverlaySettings();
+                  }
+                  _sheetRefresh?.call();
+                },
+                child: Text(notificationMode && runtimeGranted ? '检查广告渠道' : '去开启'),
+              ),
+            ]),
+            if (notificationMode && runtimeGranted && !channelGranted)
+              const Text('部分厂商无法精确读取渠道状态，请手动确认；按钮会打开广告渠道设置，无法直达时回退到应用通知页。',
+                  style: TextStyle(fontSize: 12, color: muted)),
+          ]),
+        );
+      },
+    );
   }
 
   Widget _buildModeCard(TriggerType type) {
@@ -2649,7 +2689,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
                 'green': '绿色气泡',
                 'pill': '余额胶囊',
                 'orangeRound': '橙色计时球',
-                'random': '全部随机',
+                'redPacket': '独立红包',
               }.entries)
                 orcaChip(
                   entry.value,
@@ -2667,10 +2707,10 @@ class _RuleFormPageState extends State<RuleFormPage> {
         ]);
   }
 
-  /// floating 模式收起态样式：green（默认）/ pill / orangeRound / random。
+  /// floating 模式收起态样式：green（默认）/ pill / orangeRound / redPacket。
   String _bubbleStyle(RuleMode mode) {
     final String value = '${mode.config['bubbleStyle'] ?? 'green'}';
-    return <String>{'green', 'pill', 'orangeRound', 'random'}.contains(value)
+    return <String>{'green', 'pill', 'orangeRound', 'redPacket'}.contains(value)
         ? value
         : 'green';
   }
@@ -2678,7 +2718,6 @@ class _RuleFormPageState extends State<RuleFormPage> {
   String _bubbleStyleLabel(String style) => switch (style) {
         'pill' => '余额胶囊',
         'orangeRound' => '橙色计时球',
-        'random' => '全部随机',
         _ => '绿色气泡',
       };
 
@@ -2686,7 +2725,8 @@ class _RuleFormPageState extends State<RuleFormPage> {
         'green' => '「滑1次 得余额」+「滑5次得」按钮，点气泡展开知识卡，点 ✕ 关闭',
         'pill' => '「余额0.11元 >」浅黄胶囊，点胶囊展开知识卡',
         'orangeRound' => '「看02:29 得8000」橙色圆，点圆展开知识卡',
-        _ => '每次弹出时从三种样式里随机一种',
+        'redPacket' => '独立显示仓库红包资源，点红包展开知识卡',
+        _ => '绿色气泡',
       };
 
   List<int> _cooldownOptions(TriggerType type) => switch (type) {
@@ -3764,11 +3804,6 @@ class _CardFormPageState extends State<CardFormPage> {
       width: double.infinity,
       constraints: const BoxConstraints(minHeight: 320),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: orcaBackground,
-        borderRadius: BorderRadius.circular(orcaRadiusLg),
-        border: Border.all(color: orcaBorder),
-      ),
       child: text.trim().isEmpty
           ? const Text('还没有正文内容',
               style: TextStyle(fontSize: 14, color: orcaRing))
@@ -3960,15 +3995,8 @@ class _BatchImportPageState extends State<BatchImportPage> {
         .toList(growable: false);
     final List<StudyCard> parsed = <StudyCard>[];
     for (int index = 0; index < entries.length; index++) {
-      final String entry = entries[index].trim();
-      int separator = entry.indexOf('|');
-      if (separator < 0) separator = entry.indexOf('\t');
-      String front = entry;
-      String answer = '';
-      if (separator >= 0) {
-        front = entry.substring(0, separator).trim();
-        answer = entry.substring(separator + 1).trim();
-      }
+      final String entry = entries[index];
+      final String front = entry.trim();
       if (front.isEmpty) {
         setState(() {
           previewCards = <StudyCard>[];
@@ -3978,7 +4006,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
       }
       parsed.add(StudyCard(
         id: -1,
-        front: composeAnswerContent(front, answer: answer),
+        front: front,
         tag: tagController.text.trim(),
       ));
     }
@@ -4015,8 +4043,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
     Navigator.pop(context);
   }
 
-  static const String formatHint =
-      '每行一张资料，整行就是正文；正文和答案用「|」或 Tab 分隔（答案会自动包进默认隐藏的区块）。';
+  static const String formatHint = '每行一张资料，每行原样作为正文导入。';
 
   @override
   Widget build(BuildContext context) {
@@ -4085,7 +4112,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
                         setState(() => skipExisting = value),
                     title: const Text('跳过资料库中已存在的条目',
                         style: TextStyle(fontSize: 13, color: ink)),
-                    subtitle: const Text('按去掉答案区后的正文比对（忽略大小写）',
+                    subtitle: const Text('按正文比对（忽略大小写与首尾空白）',
                         style: TextStyle(fontSize: 12, color: muted)),
                   ),
                   Text(

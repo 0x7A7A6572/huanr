@@ -228,13 +228,13 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'add_card',
             'description':
-                '向资料库新增一条学习资料。front 是 Markdown 正文，答案必须写在同一字段里，用 ::: answer ... ::: 围栏包住（默认隐藏，可多个）。所有资料必须带 tag 分类标签。',
+                '向资料库新增一条学习资料。front 是 Markdown 正文；可用 ::: answer ... ::: 围栏主动插入隐藏答案区。所有资料必须带 tag 分类标签。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
                 'front': <String, Object?>{
                   'type': 'string',
-                  'description': '正文内容（Markdown，答案写 ::: answer ... ::: 围栏）',
+                  'description': '正文内容（Markdown；可主动用 ::: answer ... ::: 围栏插入隐藏答案区）',
                 },
                 'tag': <String, Object?>{
                   'type': 'string',
@@ -250,7 +250,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'batch_add_cards',
             'description':
-                '批量新增学习资料（一次最多 50 条）。cards 数组每项含 front/tag（答案用 ::: answer ... ::: 围栏写在 front 里），校验规则同 add_card。',
+                '批量新增学习资料（一次最多 50 条）。cards 数组每项含 front/tag，校验规则同 add_card。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
@@ -293,7 +293,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'update_card',
             'description':
-                '按 id 修改一条资料，只传需要修改的字段（front/tag 可选）。front 是 Markdown 正文，答案用 ::: answer ... ::: 围栏写在同一字段里。',
+                '按 id 修改一条资料，只传需要修改的字段（front/tag 可选）。front 是 Markdown 正文。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{

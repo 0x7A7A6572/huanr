@@ -50,6 +50,9 @@ class AndroidBridge {
   Future<bool> hasNotificationPermission() async =>
       _readBool('hasNotificationPermission');
 
+  Future<bool> hasNotificationChannelEnabled() async =>
+      _readBool('hasNotificationChannelEnabled');
+
   Future<bool> isIgnoringBatteryOptimizations() async =>
       _readBool('isIgnoringBatteryOptimizations');
 
@@ -152,6 +155,9 @@ class AndroidBridge {
 
   Future<void> openOverlaySettings() =>
       _channel.invokeMethod<void>('openOverlaySettings');
+
+  Future<void> openAdNotificationSettings() =>
+      _channel.invokeMethod<void>('openAdNotificationSettings');
 
   Future<bool> requestNotificationPermission() async =>
       _readBool('requestNotificationPermission');

@@ -239,7 +239,7 @@ class _LinkImportPageState extends State<LinkImportPage> {
                     setState(() => _skipExisting = value),
                 title: const Text('跳过资料库中已存在的资料',
                     style: TextStyle(fontSize: 13, color: ink)),
-                subtitle: const Text('按正文比对（忽略大小写与答案区）',
+                subtitle: const Text('按正文比对（忽略大小写与首尾空白）',
                     style: TextStyle(fontSize: 12, color: muted)),
               ),
             ),

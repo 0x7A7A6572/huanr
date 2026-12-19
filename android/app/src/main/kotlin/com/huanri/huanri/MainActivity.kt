@@ -130,6 +130,7 @@ class MainActivity : FlutterActivity() {
                     "hasAccessibilityServiceEnabled" -> result.success(hasAccessibilityServiceEnabled())
                     "hasOverlayPermission" -> result.success(Settings.canDrawOverlays(this))
                     "hasNotificationPermission" -> result.success(hasNotificationPermission())
+                    "hasNotificationChannelEnabled" -> result.success(hasNotificationChannelEnabled())
                     "requestNotificationPermission" -> result.success(requestNotificationPermission())
                     "isIgnoringBatteryOptimizations" -> result.success(isIgnoringBatteryOptimizations())
                     "isMonitoring" -> result.success(isMonitoringEnabled())
@@ -203,6 +204,7 @@ class MainActivity : FlutterActivity() {
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)
+                    "openAdNotificationSettings" -> openAdNotificationSettings(result)
                     "openBatterySettings" -> openBatterySettings(result)
                     "openAppDetailsSettings" -> openAppDetailsSettings(result)
                     "getInstalledApps" -> result.success(getInstalledApps())
@@ -275,6 +277,18 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
+    private fun hasNotificationChannelEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        val manager =
+            getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        return runCatching {
+            manager.getNotificationChannel(ReminderMonitorService.AD_CHANNEL_ID)
+                ?.importance
+                ?.let { it != android.app.NotificationManager.IMPORTANCE_NONE }
+                ?: false
+        }.getOrDefault(false)
+    }
+
     private fun openUsageSettings(result: MethodChannel.Result) {
         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         result.success(null)
@@ -288,6 +302,30 @@ class MainActivity : FlutterActivity() {
     private fun openOverlaySettings(result: MethodChannel.Result) {
         val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
         startActivity(intent)
+        result.success(null)
+    }
+
+    private fun openAdNotificationSettings(result: MethodChannel.Result) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, ReminderMonitorService.AD_CHANNEL_ID)
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        }
+        val settingsIntentStarted = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!settingsIntentStarted) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        }
         result.success(null)
     }
 
