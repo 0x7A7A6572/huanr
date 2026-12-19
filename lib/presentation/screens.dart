@@ -953,19 +953,24 @@ class _CardsPageState extends State<CardsPage> {
     if (tag == null) return;
     final count = await store.repository.count(tag: tag);
     if (!mounted) return;
+    final String deletedCollection = tag.isEmpty ? '未分类' : '$tag集';
+    final List<String> remainingTags = store.tagCounts.keys
+        .where((String value) => value != tag)
+        .toList(growable: false);
     final List<StudyRule> rulesToReassign = store.rules.where((StudyRule rule) {
-      if (rule.source == ContentSource.fixed) {
-        return false;
-      }
       if (rule.source != ContentSource.collection ||
           rule.effectiveCollections.contains('全部卡片')) {
         return false;
       }
       final List<String> surviving = rule.effectiveCollections
-          .where((String name) =>
-              name != (tag.isEmpty ? '未分类' : '$tag集'))
+          .where((String name) => remainingTags.any((String value) =>
+              name == '未分类'
+                  ? value.isEmpty
+                  : value.isNotEmpty &&
+                      (name.contains(value) || value.contains(name))))
           .toList();
-      return surviving.isEmpty;
+      return surviving.isEmpty &&
+          rule.effectiveCollections.contains(deletedCollection);
     }).toList();
     final int referencedRules = rulesToReassign.length;
     final int fixedReferences = await Future.wait<StudyCard?>(
@@ -1380,8 +1385,7 @@ class _CardsPageState extends State<CardsPage> {
                                   constraints: const BoxConstraints(
                                       minWidth: 30, minHeight: 30),
                                   onPressed: _deleteCategory,
-                                  icon: const Icon(
-                                      Icons.delete_outline_rounded,
+                                  icon: const Icon(Icons.delete_outline_rounded,
                                       size: 16),
                                 ),
                             ],
@@ -2164,43 +2168,50 @@ class _RuleFormPageState extends State<RuleFormPage> {
       ]),
       builder: (BuildContext context, AsyncSnapshot<List<bool>> snapshot) {
         final bool runtimeGranted = snapshot.data?.firstOrNull ?? false;
-        final bool channelGranted = notificationMode && snapshot.data != null &&
+        final bool channelGranted = notificationMode &&
+                snapshot.data != null &&
                 snapshot.data!.length > 1
             ? snapshot.data![1]
             : false;
-        final bool granted = runtimeGranted &&
-            (!notificationMode || channelGranted);
+        final bool granted =
+            runtimeGranted && (!notificationMode || channelGranted);
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
-            Row(children: <Widget>[
-              Icon(granted ? Icons.check_circle_outline : Icons.info_outline,
-                  size: 17, color: granted ? orcaPrimary : muted),
-              const SizedBox(width: 8),
-              Expanded(child: Text(
-                '${notificationMode ? '广告通知权限' : '悬浮窗权限'}：${snapshot.connectionState != ConnectionState.done ? '检测中' : granted ? '已开启' : '未开启'}',
-                style: const TextStyle(fontSize: 13, color: ink),
-              )),
-              TextButton(
-                onPressed: () async {
-                  if (notificationMode) {
-                    if (!runtimeGranted) {
-                      await bridge.requestNotificationPermission();
-                    } else {
-                      await bridge.openAdNotificationSettings();
-                    }
-                  } else {
-                    await bridge.openOverlaySettings();
-                  }
-                  _sheetRefresh?.call();
-                },
-                child: Text(notificationMode && runtimeGranted ? '检查广告渠道' : '去开启'),
-              ),
-            ]),
-            if (notificationMode && runtimeGranted && !channelGranted)
-              const Text('部分厂商无法精确读取渠道状态，请手动确认；按钮会打开广告渠道设置，无法直达时回退到应用通知页。',
-                  style: TextStyle(fontSize: 12, color: muted)),
-          ]),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(children: <Widget>[
+                  Icon(
+                      granted ? Icons.check_circle_outline : Icons.info_outline,
+                      size: 17,
+                      color: granted ? orcaPrimary : muted),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(
+                    '${notificationMode ? '广告通知权限' : '悬浮窗权限'}：${snapshot.connectionState != ConnectionState.done ? '检测中' : granted ? '已开启' : '未开启'}',
+                    style: const TextStyle(fontSize: 13, color: ink),
+                  )),
+                  TextButton(
+                    onPressed: () async {
+                      if (notificationMode) {
+                        if (!runtimeGranted) {
+                          await bridge.requestNotificationPermission();
+                        } else {
+                          await bridge.openAdNotificationSettings();
+                        }
+                      } else {
+                        await bridge.openOverlaySettings();
+                      }
+                      _sheetRefresh?.call();
+                    },
+                    child: Text(
+                        notificationMode && runtimeGranted ? '检查广告渠道' : '去开启'),
+                  ),
+                ]),
+                if (notificationMode && runtimeGranted && !channelGranted)
+                  const Text('部分厂商无法精确读取渠道状态，请手动确认；按钮会打开广告渠道设置，无法直达时回退到应用通知页。',
+                      style: TextStyle(fontSize: 12, color: muted)),
+              ]),
         );
       },
     );
