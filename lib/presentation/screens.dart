@@ -10,6 +10,7 @@ import '../services/url_opener.dart';
 
 import 'assistant_page.dart';
 import 'card_detail_page.dart';
+import 'photo_settings_page.dart';
 import 'content_pack_page.dart';
 import 'link_import_page.dart';
 import 'markdown_view.dart';
@@ -1096,7 +1097,11 @@ class _CardsPageState extends State<CardsPage> {
               }
             });
           } else {
-            Navigator.push<void>(context, MaterialPageRoute(builder: (_) => CardDetailPage(store: widget.store, cardId: card.id)));
+            Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                    builder: (_) =>
+                        CardDetailPage(store: widget.store, cardId: card.id)));
           }
         },
         onLongPress: () => setState(() {
@@ -1821,6 +1826,14 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
             const SizedBox(height: 24),
             const SectionTitle('更多'),
             const SizedBox(height: 8),
+            ListTile(
+              leading: const Icon(Icons.image_outlined, color: muted, size: 20),
+              title: const Text('词汇配图'),
+              subtitle: const Text('Pexels · 本机Key与开关'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.push<void>(context,
+                  MaterialPageRoute(builder: (_) => const PhotoSettingsPage())),
+            ),
             Card(
               child: Column(children: <Widget>[
                 ListTile(

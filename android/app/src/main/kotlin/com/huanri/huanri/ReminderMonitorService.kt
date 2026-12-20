@@ -131,6 +131,7 @@ class ReminderMonitorService : Service() {
     private val firedReviveRules = mutableSetOf<String>()
     private val lastContinuousFiredAt = mutableMapOf<String, Long>()
     private var lockRewardLabel: TextView? = null
+    private var reviewEventSession = java.util.UUID.randomUUID().toString()
     private val lastOpenReminderAt = mutableMapOf<String, Long>()
     private val lastAdNotificationAt = mutableMapOf<String, Long>()
     private val adNotificationCount = mutableMapOf<String, Int>()
@@ -525,7 +526,7 @@ class ReminderMonitorService : Service() {
         val accent = 0xFF3D7778.toInt()
         val popupWidth = (metrics.widthPixels * 0.86f).toInt()
         // Two natural-height action rows plus safe corner margins; no overlay.
-        val panelReserve = dp(24 + 24 + 2 + 4 + 12 + 8)
+        val panelReserve = dp(44 + 24 + 2 + 4 + 12 + 8 + 8 + 14)
         val maxWebHeight = ((metrics.heightPixels * 0.70f).toInt() - panelReserve)
             .coerceAtLeast(dp(120))
         val overlay = FrameLayout(this).apply { setBackgroundColor(0x99000000.toInt()) }
@@ -540,8 +541,16 @@ class ReminderMonitorService : Service() {
         val closeRow = LinearLayout(this).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        val closeButton = lightweightAction("× 关闭", accent)
-        closeRow.addView(closeButton, LinearLayout.LayoutParams(-2, -2))
+        val closeButton = TextView(this).apply {
+            text = "×"
+            textSize = 28f
+            gravity = Gravity.CENTER
+            setTextColor(accent)
+            contentDescription = "关闭"
+            includeFontPadding = false
+            background = null
+        }
+        closeRow.addView(closeButton, LinearLayout.LayoutParams(dp(44), dp(44)))
         panel.addView(closeRow, LinearLayout.LayoutParams(-1, -2).apply {
             marginStart = dp(24)
             marginEnd = dp(24)
@@ -601,6 +610,7 @@ class ReminderMonitorService : Service() {
         val actionArea = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(14))
         }
         val primaryButton = lightweightAction("✓ 已记住", accent)
         actionArea.addView(primaryButton, LinearLayout.LayoutParams(-2, -2))
@@ -633,6 +643,7 @@ class ReminderMonitorService : Service() {
         windowManager.addView(overlay, overlayParams(touchable = true))
         reminderView = overlay
         reminderCard = card
+        reviewEventSession = java.util.UUID.randomUUID().toString()
         reminderRule = rule
         reminderPopAnimated = true
         reminderPopupPanel = panel
@@ -2125,7 +2136,7 @@ class ReminderMonitorService : Service() {
 
     private fun markCardRemembered(cardId: Int, now: Long = System.currentTimeMillis()) {
         if (cardId < 0) return
-        cardDb().remember(cardId, now) { count ->
+        cardDb().remember(cardId, now, reviewEventSession) { count ->
             cardCooldownRule.nextVisibleAt(JSONObject(), now, count)
         }
     }
@@ -2466,6 +2477,53 @@ class ReminderMonitorService : Service() {
             setPadding(0, 0, 0, 0)
             background = roundedBackground(panelColor, dp(24).toFloat())
         }
+        if (adStyle == "splash") {
+            val photo = VocabularyPhotos.cached(this, card)
+            if (photo != null) {
+                val bitmap = android.graphics.BitmapFactory.decodeFile(photo.optString("file"))
+                if (bitmap != null) {
+                    panel.addView(ImageView(this).apply {
+                        setImageBitmap(bitmap)
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        contentDescription = "词汇辅助配图"
+                    }, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.24f).toInt().coerceAtMost(dp(200))))
+                    val attribution = LinearLayout(this).apply {
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(14), dp(8), dp(14), dp(8))
+                    }
+                    attribution.addView(TextView(this).apply {
+                        val author = photo.optString("author").trim()
+                        text = if (author.isEmpty()) "Photo on Pexels" else "Photo by $author on Pexels"
+                        textSize = 11f
+                        setTextColor(accent)
+                        gravity = Gravity.CENTER_VERTICAL
+                        setOnClickListener {
+                            val url = photo.optString("url")
+                            if (PexelsPhotoClient.isPhotoPage(url)) runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    attribution.addView(TextView(this).apply {
+                        text = "许可"
+                        textSize = 11f
+                        setTextColor(accent)
+                        gravity = Gravity.CENTER
+                        contentDescription = "查看 Pexels 许可"
+                        setOnClickListener {
+                            runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://www.pexels.com/license/"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(dp(48), dp(32)))
+                    panel.addView(attribution, LinearLayout.LayoutParams(-1, -2))
+                }
+            }
+        }
+        // Network prefetch is never awaited; this display uses only an already cached image.
+        if (adStyle == "splash" || adStyle == "rewarded") VocabularyPhotos.prefetch(this, card)
         // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片/答案区），原生 TextView 无法渲染富文本
         // 直显模式：内容与答案一次性全部展示；普通模式仍由答案区模糊遮挡、点击查看答案区；
         // 开启「还原答案区」后答案区也按普通正文直接展示
@@ -2486,6 +2544,7 @@ class ReminderMonitorService : Service() {
             adDisplaySession = session
             val tools = LinearLayout(this).apply {
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(dp(18), dp(10), dp(18), dp(16))
             }
             val remember = lightweightAction("✓ 标记为已记住", accent)
             val details = lightweightAction("ⓘ 详情", accent)
@@ -2648,6 +2707,7 @@ class ReminderMonitorService : Service() {
             })
         }
         reminderCard = card
+        reviewEventSession = java.util.UUID.randomUUID().toString()
         return container
     }
 

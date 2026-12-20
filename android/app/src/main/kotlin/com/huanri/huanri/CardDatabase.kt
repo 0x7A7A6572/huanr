@@ -111,12 +111,15 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
         for (id in ids.take(60)) record(id)?.let { result.put(id.toString(), it) }
         return result
     }
-    fun remember(id: Int, now: Long, nextVisible: (Int) -> Long) {
+    fun remember(id: Int, now: Long, eventId: String, nextVisible: (Int) -> Long) {
         val db = database() ?: return
         db.beginTransactionNonExclusive()
         try {
+            val exists = db.rawQuery("SELECT 1 FROM review_events WHERE event_id=?", arrayOf(eventId)).use { it.moveToFirst() }
+            if (exists) { db.setTransactionSuccessful(); return }
             val count = (record(id)?.optInt("reviewCount") ?: 0) + 1
             val next = nextVisible(count)
+            db.execSQL("INSERT INTO review_events(event_id,card_id,remembered_at,next_visible_at) VALUES(?,?,?,?)", arrayOf<Any>(eventId,id,now,next))
             db.execSQL("INSERT OR REPLACE INTO review_records(card_id,review_count,last_remembered_at,interval_ms,next_visible_at) VALUES(?,?,?,?,?)",
                 arrayOf<Any>(id, count, now, (next-now).coerceAtLeast(1L), next))
             db.setTransactionSuccessful()
@@ -153,5 +156,5 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
             arrayOf<Any>(sessionId, id, adType, now, id))
     }
     override fun close() { connection?.close(); connection = null }
-    companion object { const val SCHEMA_VERSION = 3 }
+    companion object { const val SCHEMA_VERSION = 4 }
 }

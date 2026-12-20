@@ -10,13 +10,79 @@ import 'package:material_ui/material_ui.dart';
 
 void main() {
   sqfliteFfiInit();
-  test('v2 upgrade starts exposure statistics without inventing history', () async {
+  test('v3 review history migration is forward-only and event ids deduplicate',
+      () async {
+    final dir = await Directory(r'D:\AI\temp').createTemp('huanr-review-v4-');
+    final path = '${dir.path}/v3.db';
+    var repo = await CardRepository.open(path, factory: databaseFactoryFfi);
+    await repo.insertBatch([StudyCard(id: 91, content: '旧资料', hits: 2)]);
+    await repo.db.insert('review_records', {
+      'card_id': 91,
+      'review_count': 7,
+      'last_remembered_at': 100,
+      'interval_ms': 200,
+      'next_visible_at': 300
+    });
+    await repo.db.execute('DROP TABLE review_events');
+    await repo.db
+        .delete('meta', where: 'key=?', whereArgs: ['reviewHistoryStartedAt']);
+    await repo.db.setVersion(3);
+    await repo.close();
+    repo = await CardRepository.open(path, factory: databaseFactoryFfi);
+    expect(await repo.reviewEvents(91), isEmpty);
+    expect((await repo.detailStatistics(91))['review_count'], 7);
+    expect((await repo.detailStatistics(91))['review_history_started_at'],
+        isA<int>());
+    for (var i = 0; i < 2; i++) {
+      await repo.db.rawInsert(
+          'INSERT OR IGNORE INTO review_events(event_id,card_id,remembered_at,next_visible_at) VALUES(?,?,?,?)',
+          ['one-session', 91, 500, 900]);
+    }
+    expect((await repo.reviewEvents(91)).length, 1);
+    expect((await repo.byId(91))!.hits, 2);
+    await repo.deleteIds({91});
+    expect(await repo.reviewEvents(91), isEmpty);
+    await repo.close();
+    await dir.delete(recursive: true);
+  });
+  test('review history opens on latest nodes and pages older nodes in order',
+      () async {
+    final repo = await CardRepository.open(inMemoryDatabasePath,
+        factory: databaseFactoryFfi);
+    await repo.insertBatch([StudyCard(id: 92, content: '真实历史')]);
+    for (var i = 0; i < 65; i++) {
+      await repo.db.insert('review_events', {
+        'event_id': 'event-$i',
+        'card_id': 92,
+        'remembered_at': 1000 + i,
+        'next_visible_at': 2000 + i,
+      });
+    }
+    final latest = await repo.reviewEvents(92);
+    expect(latest, hasLength(30));
+    expect(latest.first['event_id'], 'event-35');
+    expect(latest.last['event_id'], 'event-64');
+    final older = await repo.reviewEvents(92, offset: latest.length);
+    expect(older, hasLength(30));
+    expect(older.first['event_id'], 'event-5');
+    expect(older.last['event_id'], 'event-34');
+    final oldest = await repo.reviewEvents(92, offset: 60);
+    expect(oldest.map((row) => row['event_id']),
+        <String>['event-0', 'event-1', 'event-2', 'event-3', 'event-4']);
+    await repo.close();
+  });
+  test('v2 upgrade starts exposure statistics without inventing history',
+      () async {
     final dir = await Directory(r'D:\AI\temp').createTemp('huanr-detail-v2-');
     final path = '${dir.path}/v2.db';
     var repo = await CardRepository.open(path, factory: databaseFactoryFfi);
     await repo.insertBatch([StudyCard(id: 84, content: '保留原资料', hits: 3)]);
     await repo.db.execute('DROP TABLE knowledge_exposures');
-    await repo.db.delete('meta', where: 'key=?', whereArgs: ['exposureStartedAt']);
+    await repo.db.execute('DROP TABLE review_events');
+    await repo.db
+        .delete('meta', where: 'key=?', whereArgs: ['reviewHistoryStartedAt']);
+    await repo.db
+        .delete('meta', where: 'key=?', whereArgs: ['exposureStartedAt']);
     await repo.db.setVersion(2);
     await repo.close();
     repo = await CardRepository.open(path, factory: databaseFactoryFfi);
@@ -162,8 +228,10 @@ void main() {
     for (final t in tables) {
       expect(
           await repo.db.query(t,
-              where: t == 'meta' ? 'key<>?' : null,
-              whereArgs: t == 'meta' ? ['exposureStartedAt'] : null),
+              where: t == 'meta' ? 'key NOT IN (?,?)' : null,
+              whereArgs: t == 'meta'
+                  ? ['exposureStartedAt', 'reviewHistoryStartedAt']
+                  : null),
           before[t]);
     }
     expect((await repo.detailStatistics(73))['exposure_count'], 0);

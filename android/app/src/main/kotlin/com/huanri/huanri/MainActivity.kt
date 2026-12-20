@@ -125,6 +125,17 @@ class MainActivity : FlutterActivity() {
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "photoSettings" -> result.success(VocabularyPhotos.settings(this))
+                    "savePhotoSettings" -> {
+                        VocabularyPhotos.save(this, call.argument<Boolean>("enabled") == true, call.argument<String>("apiKey").orEmpty(), call.argument<Boolean>("clear") == true)
+                        result.success(null)
+                    }
+                    "invalidateVocabularyPhotos" -> {
+                        val ids = (call.argument<List<*>>("cardIds") ?: emptyList<Any>())
+                            .mapNotNull { (it as? Number)?.toInt() }
+                        VocabularyPhotos.invalidate(this, ids)
+                        result.success(null)
+                    }
                     "pendingDetail" -> result.success(DetailRequests.pending(this))
                     "closeDetail" -> {
                         DetailRequests.close(this, call.argument<String>("requestId").orEmpty())

@@ -8,7 +8,7 @@ import '../domain/models.dart';
 class CardRepository {
   CardRepository(this.db);
   final Database db;
-  static const schemaVersion = 3;
+  static const schemaVersion = 4;
   static const maxPageSize = 60;
   static const cacheByteLimit = 2 * 1024 * 1024;
   final LinkedHashMap<int, StudyCard> _cache = LinkedHashMap();
@@ -32,6 +32,7 @@ class CardRepository {
                 await db.execute(sql);
               }
               await _createExposureSchema(db);
+              await _createReviewEvents(db);
             },
             onUpgrade: (db, old, version) async {
               if (old < 2) {
@@ -48,6 +49,7 @@ class CardRepository {
                 }
               }
               if (old < 3) await _createExposureSchema(db);
+              if (old < 4) await _createReviewEvents(db);
             },
             onDowngrade: (db, old, version) async {
               throw StateError('数据库版本 $old 高于当前支持版本 $version');
@@ -93,8 +95,38 @@ class CardRepository {
     return {
       ...exposure,
       if (review.isNotEmpty) ...review.single,
-      'started_at': int.tryParse(await meta('exposureStartedAt') ?? '')
+      'started_at': int.tryParse(await meta('exposureStartedAt') ?? ''),
+      'review_history_started_at':
+          int.tryParse(await meta('reviewHistoryStartedAt') ?? ''),
     };
+  }
+
+  static Future<void> _createReviewEvents(DatabaseExecutor db) async {
+    await db.execute(
+        'CREATE TABLE review_events(event_id TEXT PRIMARY KEY, card_id INTEGER NOT NULL, remembered_at INTEGER NOT NULL, next_visible_at INTEGER NOT NULL)');
+    await db.execute(
+        'CREATE INDEX review_events_card_time ON review_events(card_id,remembered_at)');
+    await db.insert(
+        'meta',
+        {
+          'key': 'reviewHistoryStartedAt',
+          'value': '${DateTime.now().millisecondsSinceEpoch}'
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  Future<List<Map<String, Object?>>> reviewEvents(int id,
+      {int offset = 0}) async {
+    if (offset < 0) throw ArgumentError.value(offset, 'offset');
+    // Open on the latest real events, then let the caller page further back.
+    // Each returned page is chronological so nodes always read left-to-right.
+    final rows = await db.query('review_events',
+        where: 'card_id=?',
+        whereArgs: [id],
+        orderBy: 'remembered_at DESC,event_id DESC',
+        limit: 30,
+        offset: offset);
+    return rows.reversed.toList(growable: false);
   }
 
   void invalidate() {
@@ -319,6 +351,15 @@ class CardRepository {
     invalidate();
   }
 
+  Future<List<int>> matchingIds({String search = '', String? tag}) async {
+    final clause = where(search: search, tag: tag);
+    final rows = await db.query('cards',
+        columns: ['id'],
+        where: clause.isEmpty ? null : clause,
+        whereArgs: args(search: search, tag: tag));
+    return rows.map((row) => row['id'] as int).toList(growable: false);
+  }
+
   Future<void> deleteIds(Set<int> ids) async {
     final values = ids.toList();
     await db.transaction((txn) async {
@@ -329,6 +370,7 @@ class CardRepository {
           'favorites',
           'notes',
           'review_records',
+          'review_events',
           'knowledge_exposures',
           'cards'
         ]) {
@@ -354,6 +396,7 @@ class CardRepository {
         'favorites',
         'notes',
         'review_records',
+        'review_events',
         'knowledge_exposures'
       ]) {
         await txn.rawDelete(
