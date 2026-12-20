@@ -523,8 +523,8 @@ class ReminderMonitorService : Service() {
         val metrics = resources.displayMetrics
         val accent = 0xFF3D7778.toInt()
         val popupWidth = (metrics.widthPixels * 0.86f).toInt()
-        // Reserve only the compact text action line, divider and panel edges.
-        val panelReserve = dp(24 + 2 + 4 + 12)
+        // Two natural-height action rows plus safe corner margins; no overlay.
+        val panelReserve = dp(24 + 24 + 2 + 4 + 12 + 8)
         val maxWebHeight = ((metrics.heightPixels * 0.70f).toInt() - panelReserve)
             .coerceAtLeast(dp(120))
         val overlay = FrameLayout(this).apply { setBackgroundColor(0x99000000.toInt()) }
@@ -534,6 +534,19 @@ class ReminderMonitorService : Service() {
             clipChildren = false
             setPadding(0, dp(6), 0, dp(6))
         }
+        // A separate top row keeps close outside the title/text rectangle.
+        // Margins clear the rounded corner without padding the action itself.
+        val closeRow = LinearLayout(this).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        val closeButton = lightweightAction("× 关闭", accent)
+        closeRow.addView(closeButton, LinearLayout.LayoutParams(-2, -2))
+        panel.addView(closeRow, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = dp(24)
+            marginEnd = dp(24)
+            topMargin = dp(8)
+        })
+        closeButton.setOnClickListener { closeReminder() }
         // 共享知识卡 WebView：答案区模糊/点击揭示、还原答案区都走既有逻辑
         var measured = false
         // 内容按 WebView 实际渲染高度包紧（最小 120dp），超过 70% 屏高时固定高度改为内部滚动
@@ -590,12 +603,6 @@ class ReminderMonitorService : Service() {
         val primaryButton = lightweightAction("✓ 已记住", accent)
         actionArea.addView(primaryButton, LinearLayout.LayoutParams(-2, -2))
         primaryButton.setOnClickListener { completeReview(rememberCard = true) }
-        val closeButton = lightweightAction("× 关闭", accent)
-        actionArea.addView(
-            closeButton,
-            LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) },
-        )
-        closeButton.setOnClickListener { closeReminder() }
         panel.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
         reminderActionArea = actionArea
         reminderAccent = accent

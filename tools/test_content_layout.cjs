@@ -62,9 +62,16 @@ assert.ok(native.includes('panel.addView(tools, LinearLayout.LayoutParams(-1, -2
 assert.ok(!native.includes('container.addView(tools'));
 const midroll=native.slice(native.indexOf('val actionArea = LinearLayout(this)'),native.indexOf('overlay.addView(panel'));
 assert.ok(midroll.includes('lightweightAction("✓ 已记住"'));
-assert.ok(midroll.includes('lightweightAction("× 关闭"'));
+assert.ok(!midroll.includes('closeButton'));
 assert.ok(midroll.includes('completeReview(rememberCard = true)'));
-assert.ok(midroll.includes('closeButton.setOnClickListener { closeReminder() }'));
+const closeRow=native.slice(native.indexOf('val closeRow = LinearLayout(this)'),native.indexOf('// 共享知识卡 WebView'));
+assert.ok(closeRow.includes('lightweightAction("× 关闭"'));
+assert.ok(closeRow.includes('closeRow.addView(closeButton'));
+assert.ok(closeRow.includes('Gravity.END'));
+assert.ok(closeRow.includes('marginEnd = dp(24)'));
+assert.ok(closeRow.includes('closeButton.setOnClickListener { closeReminder() }'));
+assert.ok(!closeRow.includes('setPadding'));
+assert.ok(native.indexOf('panel.addView(closeRow') < native.indexOf('panel.addView(cardWeb'));
 const tools=native.slice(native.indexOf('val tools = LinearLayout(this)'),native.indexOf('if (closePolicy.method != CLOSE_MANUAL)',native.indexOf('val tools = LinearLayout(this)')));
 assert.ok(!tools.includes('dp(48)'));
 assert.ok(!tools.includes('setPadding'));
