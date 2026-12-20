@@ -267,7 +267,8 @@ class RuleMode {
       }
     }
     return switch (type) {
-      TriggerType.onOpen || TriggerType.revive => CloseMethod.countdownManual,
+      TriggerType.onOpen => CloseMethod.automatic,
+      TriggerType.revive => CloseMethod.countdownManual,
       _ => CloseMethod.manual,
     };
   }
@@ -597,9 +598,12 @@ class StudyRule {
       int secs;
       switch (mode.type) {
         case TriggerType.onOpen:
-          final Object? skip = mode.config['skipSeconds'];
+          final Object? skip = mode.config['skipSeconds'] ?? json['skipSeconds'];
           final int skipSeconds = skip is int ? skip : 5;
-          if (legacyClose == 'automatic') {
+          if (!json.containsKey('closeType') && skip == null && !json.containsKey('skipSeconds')) {
+            method = CloseMethod.automatic.name;
+            secs = mode.closeSeconds;
+          } else if (legacyClose == 'automatic') {
             method = CloseMethod.automatic.name;
             secs = legacySeconds;
           } else if (skipSeconds <= 0) {

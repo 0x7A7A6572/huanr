@@ -10,6 +10,26 @@ import 'package:material_ui/material_ui.dart';
 
 void main() {
   sqfliteFfiInit();
+  test('splash defaults auto, explicit and legacy user settings survive', () {
+    expect(RuleMode(type: TriggerType.onOpen).closeMethod, CloseMethod.automatic);
+    expect(RuleMode(type: TriggerType.onOpen).closeSeconds, 5);
+    for (final method in CloseMethod.values) {
+      final mode = RuleMode(type: TriggerType.onOpen, config: {'closeMethod':method.name,'closeSeconds':12});
+      expect(mode.closeMethod, method);
+      expect(RuleMode.fromJson(mode.toJson()).closeMethod,method);
+      expect(mode.toJson()['config'],containsPair('closeSeconds',12));
+    }
+    StudyRule rule(Map<String,Object?> extra) => StudyRule.fromJson({
+      'id':1,'appName':'test','packageName':'test','source':'random','collectionName':'全部卡片',
+      'modes':[{'type':'onOpen','config':<String,Object?>{}}], ...extra,
+    });
+    expect(rule({}).modeOf(TriggerType.onOpen)!.closeMethod,CloseMethod.automatic);
+    expect(rule({'closeType':'automatic','seconds':9}).modeOf(TriggerType.onOpen)!.closeSeconds,9);
+    expect(rule({'closeType':'manual'}).modeOf(TriggerType.onOpen)!.closeMethod,CloseMethod.countdownManual);
+    expect(rule({'modes':[{'type':'onOpen','config':{'skipSeconds':0}}]}).modeOf(TriggerType.onOpen)!.closeMethod,CloseMethod.manual);
+    expect(rule({'modes':[{'type':'onOpen','config':{'closeMethod':'countdownManual','closeSeconds':21}}]}).modeOf(TriggerType.onOpen)!.closeMethod,CloseMethod.countdownManual);
+    expect(RuleMode(type:TriggerType.revive).closeMethod,CloseMethod.countdownManual);
+  });
   testWidgets('Flutter renders content and generic hidden answers without rewriting', (tester) async {
     const source = '# 民法典🙂\n\n正文𠮷\n\n::: answer\n隐藏答案\n:::\n\n结尾';
     final card = StudyCard(id: 1, content: source);

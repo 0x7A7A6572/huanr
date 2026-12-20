@@ -2242,6 +2242,9 @@ class ReminderMonitorService : Service() {
         val legacyType = rule.optString("closeType", CLOSE_MANUAL)
         val legacySeconds = rule.optInt("seconds", 15).coerceIn(1, 600)
         if (mode == "onOpen") {
+            if (!rule.has("closeType") && config?.has("skipSeconds") != true && !rule.has("skipSeconds")) {
+                return ClosePolicy(CLOSE_AUTO, (config?.optInt("closeSeconds", 5) ?: 5).coerceIn(1, 600))
+            }
             val skip = modeConfig(rule, "onOpen", "skipSeconds", "skipSeconds", 5)
             return when {
                 legacyType == "automatic" -> ClosePolicy(CLOSE_AUTO, legacySeconds)
@@ -2579,6 +2582,39 @@ class ReminderMonitorService : Service() {
         content.addView(panel, LinearLayout.LayoutParams(-1, 0, 1f))
         container.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        if (adStyle == "splash" || adStyle == "rewarded") {
+            // Each listener owns this exact display and id. Closing synchronously
+            // invalidates both listeners before a second tap or timer can run.
+            val displayedId = card.optInt("id", -1)
+            val session = AdDisplaySession(displayedId)
+            adDisplaySession = session
+            val tools = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(22), dp(6), dp(22), dp(10))
+            }
+            val remember = actionButton("✓  标记为已记住", filled = false, accent = accent)
+            val details = actionButton("ⓘ  详情", filled = false, accent = accent)
+            tools.addView(remember, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(8) })
+            tools.addView(details, LinearLayout.LayoutParams(0, dp(48), 1f))
+            remember.setOnClickListener {
+                if (reminderView !== container || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
+                remember.isEnabled = false
+                details.isEnabled = false
+                completeReview(rememberCard = true, expectedCardId = displayedId)
+            }
+            details.setOnClickListener {
+                if (reminderView !== container || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
+                remember.isEnabled = false
+                details.isEnabled = false
+                closeReminder()
+                // Reuse the existing generic detail renderer, pin the captured
+                // card (including remembered cards), never draw another card.
+                displayCard(card, rule, mode = "", showTopBar = false,
+                    restoreAnswerArea = restoreAnswerArea)
+            }
+            container.addView(tools, LinearLayout.LayoutParams(-1, -2))
+        }
+
         if (closePolicy.method != CLOSE_MANUAL) {
             val progress = View(this).apply {
                 setBackgroundColor(accent)
@@ -2840,20 +2876,26 @@ class ReminderMonitorService : Service() {
     }
 
     /** 统一的关闭倒计时：每秒回调剩余秒数，结束时按关闭方式自动关闭或解锁按钮。 */
+    private var closeTimerGeneration = 0L
+    private var adDisplaySession: AdDisplaySession? = null
+
     private fun startCloseCountdown(
         seconds: Int,
         onTick: (Int) -> Unit,
         onFinish: () -> Unit,
     ) {
         closeTimer?.cancel()
+        val generation = ++closeTimerGeneration
         val total = seconds.coerceAtLeast(1)
         closeTimer = object : CountDownTimer(total * 1000L, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
+                if (generation != closeTimerGeneration) return
                 val remaining = ((millisUntilFinished + 999) / 1000).toInt().coerceAtLeast(0)
                 onTick(remaining)
             }
 
             override fun onFinish() {
+                if (generation != closeTimerGeneration) return
                 closeTimer = null
                 onFinish()
             }
@@ -3067,8 +3109,9 @@ class ReminderMonitorService : Service() {
      * 完成本次「已记住」：广播给 Flutter 侧记录复习（hits+1），
      * 详情页「已记住」按钮还会写入短时冷却，让这张卡短时间内不再出现。
      */
-    private fun completeReview(rememberCard: Boolean = false) {
+    private fun completeReview(rememberCard: Boolean = false, expectedCardId: Int? = null) {
         val cardId = reminderCard?.optInt("id", -1) ?: -1
+        if (expectedCardId != null && cardId != expectedCardId) return
         if (rememberCard && cardId >= 0) markCardRemembered(cardId)
         cardDb().recordStudy(cardId)
         sendBroadcast(
@@ -3078,6 +3121,9 @@ class ReminderMonitorService : Service() {
     }
 
     private fun closeReminder() {
+        adDisplaySession?.invalidate()
+        adDisplaySession = null
+        ++closeTimerGeneration
         closeTimer?.cancel()
         closeTimer = null
         lockRewardLabel = null
