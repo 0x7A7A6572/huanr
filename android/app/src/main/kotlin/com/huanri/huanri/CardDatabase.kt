@@ -78,7 +78,7 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
         database()?.rawQuery(sql, (args + limit.coerceIn(1, 60).toString()).toTypedArray())?.use { cursor ->
             while (cursor.moveToNext()) {
                 val id = cursor.getInt(0)
-                result.add(JSONObject().put("id", id).put("front", readBody(id))
+                result.add(JSONObject().put("id", id).put("content", readBody(id))
                     .put("tag", cursor.getString(1)).put("hits", cursor.getInt(2)))
             }
         }
@@ -89,7 +89,7 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
         val output = java.io.ByteArrayOutputStream()
         var offset = 1
         while (true) {
-            val part = db.rawQuery("SELECT substr(CAST(front AS BLOB),?,65536) FROM cards WHERE id=?",
+            val part = db.rawQuery("SELECT substr(CAST(content AS BLOB),?,65536) FROM cards WHERE id=?",
                 arrayOf(offset.toString(), id.toString())).use {
                 check(it.moveToFirst()) { "Card deleted while reading" }
                 it.getBlob(0)
@@ -147,5 +147,5 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
         } finally { db.endTransaction() }
     }
     override fun close() { connection?.close(); connection = null }
-    companion object { const val SCHEMA_VERSION = 1 }
+    companion object { const val SCHEMA_VERSION = 2 }
 }

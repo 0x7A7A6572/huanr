@@ -28,7 +28,7 @@ class AiExpansionService {
   static String buildUserPrompt(StudyCard card) {
     final StringBuffer buffer = StringBuffer();
     buffer.writeln('标签：${card.tag.isEmpty ? '未分类' : card.tag}');
-    buffer.writeln('内容：${card.front.trim()}');
+    buffer.writeln('内容：${card.content.trim()}');
     return buffer.toString();
   }
 

@@ -55,11 +55,9 @@ def parse_lines(path, skip_first_header=False):
 def build_pack(pack_id, name, desc, tag, entries, source, license_note):
     cards = []
     for word, phonetic, meaning in entries:
-        back = f"[{phonetic}] {meaning}" if phonetic else meaning
+        definition = f"[{phonetic}] {meaning}" if phonetic else meaning
         cards.append({
-            "type": "flip",
-            "front": word,
-            "back": back,
+            "content": f"{word}\n\n{definition}",
             "tag": tag,
         })
     return {

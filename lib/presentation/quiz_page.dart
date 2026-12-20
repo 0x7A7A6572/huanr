@@ -226,18 +226,18 @@ class _QuizPageState extends State<QuizPage> {
       builder: (BuildContext context) => const _ShareSheet(),
     );
     if (action == null || !mounted) return;
-    final String question = stripAnswerBlocks(card.front);
-    final String answer = extractAnswerBlocksText(card.front);
+    final String body = stripAnswerBlocks(card.content);
+    final String answer = extractAnswerBlocksText(card.content);
     final String text = switch (action) {
-      'front' => question.isEmpty ? card.front : question,
-      'back' => answer.isEmpty ? '（这份资料没有答案）' : answer,
-      _ => card.front,
+      'content' => body,
+      'answers' => answer.isEmpty ? '（这份资料没有答案区）' : answer,
+      _ => card.content,
     };
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     final String what = switch (action) {
-      'front' => '题目',
-      'back' => '答案',
+      'content' => '正文',
+      'answers' => '答案区',
       _ => '整份资料',
     };
     ScaffoldMessenger.of(context).showSnackBar(
@@ -471,7 +471,7 @@ class _QuizPageState extends State<QuizPage> {
                       ),
                       const SizedBox(height: 20),
                       MarkdownView(
-                        card.front,
+                        card.content,
                         fontSize: 21,
                         color: _onDark,
                         alignment: WrapAlignment.center,
@@ -1252,8 +1252,8 @@ class _ShareSheet extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                       color: _onDark)),
             ),
-            _row(context, Icons.content_copy_rounded, '复制题目', 'front'),
-            _row(context, Icons.notes_rounded, '复制答案', 'back'),
+            _row(context, Icons.content_copy_rounded, '复制正文', 'content'),
+            _row(context, Icons.notes_rounded, '复制答案区', 'answers'),
             _row(context, Icons.style_rounded, '复制整份资料', 'all'),
           ],
         ),

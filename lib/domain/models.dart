@@ -4,7 +4,8 @@ import 'package:material_ui/material_ui.dart';
 const String answerFenceOpen = '::: answer';
 const String answerFenceClose = ':::';
 
-final RegExp _answerOpenPattern = RegExp(r'^\s*:::\s*answer\b', caseSensitive: false);
+final RegExp _answerOpenPattern =
+    RegExp(r'^\s*:::\s*answer\b', caseSensitive: false);
 
 /// 正文里是否包含答案区。
 bool hasAnswerBlocks(String source) => source
@@ -21,20 +22,15 @@ String buildAnswerBlock(String content) {
 
 /// 新卡片格式的组装入口：正文保持原样，答案写进 `::: answer ... :::` 围栏。
 /// 已经带答案区的正文不会重复追加。
-String composeAnswerContent(String front, {String answer = ''}) {
+String composeAnswerContent(String content, {String answer = ''}) {
   final String body = answer.trim();
-  if (body.isEmpty) return front;
-  if (hasAnswerBlocks(front)) return front;
+  if (body.isEmpty) return content;
+  if (hasAnswerBlocks(content)) return content;
   final String block = buildAnswerBlock(body);
-  final String main = front.trimRight();
+  final String main = content.trimRight();
   if (main.trim().isEmpty) return block;
   return '$main\n\n$block';
 }
-
-/// 仅用于兼容旧数据：把旧版 `back` 字段迁移进答案区。
-/// 新代码写答案请用 [composeAnswerContent] 或直接写 `::: answer` 围栏，不要再用 `back`。
-String composeCardContent(String front, {String back = ''}) =>
-    composeAnswerContent(front, answer: back);
 
 /// 卡片去重键：去掉 `::: answer ... :::` 答案区后的正文（忽略大小写与首尾空白）。
 /// 资料库里的正文可能带答案区，导入去重时统一按这个键比较。
@@ -166,8 +162,7 @@ extension TriggerTypeMeta on TriggerType {
   ///
   /// 关闭方式（closeMethod / closeSeconds）只在 [supportsCloseMethod] 的模式上
   /// 按需写入 mode.config，不放进默认值，方便识别旧数据并做迁移。
-  Map<String, Object?> get defaultConfig =>
-      switch (this) {
+  Map<String, Object?> get defaultConfig => switch (this) {
         TriggerType.onOpen => <String, Object?>{
             'cooldownSeconds': 60,
             'restoreAnswerArea': false,
@@ -346,11 +341,11 @@ class RuleMode {
 }
 
 /// 一张学习资料：正文是 Markdown 源文（可包含多个 `::: answer ... :::` 答案区），
-/// 没有「知识类型」区分；旧 JSON 里的 type / back 字段在读取时兼容迁移。
+/// 没有「知识类型」区分；历史数据由导入入口适配成此单一模型。
 class StudyCard {
   StudyCard({
     required this.id,
-    required this.front,
+    required this.content,
     this.tag = '',
     this.hits = 0,
   });
@@ -358,7 +353,7 @@ class StudyCard {
   final int id;
 
   /// 正文 Markdown 源文（答案区用 `::: answer ... :::` 围栏表示）。
-  final String front;
+  final String content;
   final String tag;
 
   /// 「砍一刀」进度：累计记住次数，达到掌握所需次数即视为已掌握。
@@ -369,35 +364,26 @@ class StudyCard {
 
   bool get mastered => hits >= masteryHits;
 
-  bool get hasAnswers => hasAnswerBlocks(front);
+  bool get hasAnswers => hasAnswerBlocks(content);
 
   Map<String, Object?> toJson() => <String, Object?>{
         'id': id,
-        'front': front,
+        'content': content,
         'tag': tag,
         'hits': hits,
       };
 
-  /// 兼容旧数据：带 type 字段的读取时忽略；旧 flip 卡的 back 包进答案区，
-  /// 正文 front 保留为正文，不丢用户内容。
+  /// 只读取当前正文格式；历史字段只在迁移适配器读取。
   factory StudyCard.fromJson(Map<String, Object?> json) {
     final Object? rawId = json['id'];
-    final int id = rawId is num
-        ? rawId.toInt()
-        : int.tryParse('${rawId ?? ''}') ?? 0;
-    final Object? rawFront = json['front'];
-    final Object? rawBack = json['back'];
+    final int id =
+        rawId is num ? rawId.toInt() : int.tryParse('${rawId ?? ''}') ?? 0;
+    final Object? rawContent = json['content'];
     final Object? rawTag = json['tag'];
     final Object? rawHits = json['hits'];
-    String front = rawFront is String ? rawFront : '';
-    // 兼容旧数据：旧 type 字段不读取；旧 flip 卡的 back 迁入答案区。
-    final String back = rawBack is String ? rawBack.trim() : '';
-    if (back.isNotEmpty && !hasAnswerBlocks(front)) {
-      front = composeCardContent(front, back: back);
-    }
     return StudyCard(
       id: id,
-      front: front,
+      content: rawContent is String ? rawContent : '',
       tag: rawTag is String ? rawTag : '',
       hits: rawHits is num ? rawHits.toInt() : 0,
     );
@@ -405,7 +391,7 @@ class StudyCard {
 
   StudyCard copyWith({int? hits}) => StudyCard(
         id: id,
-        front: front,
+        content: content,
         tag: tag,
         hits: hits ?? this.hits,
       );
@@ -439,8 +425,9 @@ class CardNote {
       id: json['id'] as int,
       cardId: json['cardId'] as int,
       text: rawText is String ? rawText : '',
-      createdAt: DateTime.tryParse(rawCreatedAt is String ? rawCreatedAt : '') ??
-          DateTime.now(),
+      createdAt:
+          DateTime.tryParse(rawCreatedAt is String ? rawCreatedAt : '') ??
+              DateTime.now(),
     );
   }
 }
@@ -538,7 +525,8 @@ class StudyRule {
         'appNames': appNames.isEmpty ? effectivePackages : appNames,
         'collectionNames': effectiveCollections,
         // 兼容旧版原生读取的扁平字段
-        'trigger': modes.isEmpty ? TriggerType.onOpen.name : modes.first.type.name,
+        'trigger':
+            modes.isEmpty ? TriggerType.onOpen.name : modes.first.type.name,
         'minutes': minutes,
         'openCooldownSeconds': openCooldownSeconds,
       };
@@ -564,8 +552,8 @@ class StudyRule {
     if (rawModes is List<Object?> && rawModes.isNotEmpty) {
       for (final Object? item in rawModes) {
         if (item is Map) {
-          modes.add(RuleMode.fromJson(item.map(
-              (Object? key, Object? value) => MapEntry<String, Object?>('$key', value))));
+          modes.add(RuleMode.fromJson(item.map((Object? key, Object? value) =>
+              MapEntry<String, Object?>('$key', value))));
         }
       }
     }
@@ -574,8 +562,9 @@ class StudyRule {
       final List<String> legacyTriggers = readList('triggers', 'trigger');
       final int legacyMinutes = (json['minutes'] as int?) ?? 30;
       final int legacyCooldown = (json['openCooldownSeconds'] as int?) ?? 60;
-      final List<String> effective =
-          legacyTriggers.isEmpty ? <String>[TriggerType.onOpen.name] : legacyTriggers;
+      final List<String> effective = legacyTriggers.isEmpty
+          ? <String>[TriggerType.onOpen.name]
+          : legacyTriggers;
       for (final String code in effective) {
         final TriggerType type = TriggerType.values.firstWhere(
           (TriggerType value) => value.name == code,
@@ -698,6 +687,7 @@ class StudyRule {
         ContentSource.collection => effectiveCollections.join('、'),
         ContentSource.fixed => '固定一张卡片',
       };
+
   /// 各适用模式关闭方式的汇总标签。
   String get closeLabel {
     final List<String> labels = <String>[];

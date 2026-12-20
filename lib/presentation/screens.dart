@@ -1138,7 +1138,7 @@ class _CardsPageState extends State<CardsPage> {
               const SizedBox(height: 10),
               Builder(builder: (BuildContext context) {
                 // 列表预览直接显示整条内容（含答案区，不再 strip），超出由 maxLines 裁剪
-                final String preview = card.front;
+                final String preview = card.content;
                 return MarkdownView(
                   preview.trim().isEmpty ? '（正文为空）' : preview,
                   fontSize: 15,
@@ -3042,7 +3042,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
               const Divider(height: 1),
               SelectRow(
                 title: '固定一张卡片',
-                subtitle: _cardById(fixedCardId)?.front ?? '每次弹出同一张重点卡片',
+                subtitle: _cardById(fixedCardId)?.content ?? '每次弹出同一张重点卡片',
                 selected: source == ContentSource.fixed,
                 onTap: _chooseFixedCard,
               ),
@@ -3317,7 +3317,7 @@ class _FixedCardPickerSheetState extends State<_FixedCardPickerSheet> {
                     ),
                   for (final StudyCard card in visible)
                     ListTile(
-                      title: Text(card.front,
+                      title: Text(card.content,
                           maxLines: 2, overflow: TextOverflow.ellipsis),
                       subtitle: Text(card.tag.isEmpty ? '未分类' : card.tag),
                       trailing: card.id == widget.selectedId
@@ -3463,7 +3463,7 @@ class _CardFormPageState extends State<CardFormPage> {
   void initState() {
     super.initState();
     contentController =
-        TextEditingController(text: widget.original?.front ?? '');
+        TextEditingController(text: widget.original?.content ?? '');
     contentFocusNode = FocusNode();
     tag = widget.original?.tag ?? '';
     previewing = widget.original != null;
@@ -3500,7 +3500,7 @@ class _CardFormPageState extends State<CardFormPage> {
     }
     final StudyCard updated = StudyCard(
       id: widget.original?.id ?? widget.store.nextId(),
-      front: content,
+      content: content,
       tag: tag.trim(),
       hits: widget.original?.hits ?? 0,
     );
@@ -4006,8 +4006,8 @@ class _BatchImportPageState extends State<BatchImportPage> {
     final List<StudyCard> parsed = <StudyCard>[];
     for (int index = 0; index < entries.length; index++) {
       final String entry = entries[index];
-      final String front = entry.trim();
-      if (front.isEmpty) {
+      final String content = entry.trim();
+      if (content.isEmpty) {
         setState(() {
           previewCards = <StudyCard>[];
           parseError = '第 ${index + 1} 行正文不能为空';
@@ -4016,7 +4016,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
       }
       parsed.add(StudyCard(
         id: -1,
-        front: front,
+        content: content,
         tag: tagController.text.trim(),
       ));
     }
@@ -4038,11 +4038,11 @@ class _BatchImportPageState extends State<BatchImportPage> {
     }
     final List<StudyCard> cards = [];
     for (final card in pending) {
-      if (skipExisting && await widget.store.containsFront(card.front)) {
+      if (skipExisting && await widget.store.containsContent(card.content)) {
         continue;
       }
       cards.add(StudyCard(
-          id: widget.store.nextId(), front: card.front, tag: card.tag));
+          id: widget.store.nextId(), content: card.content, tag: card.tag));
       if (cards.length == 100) {
         await widget.store.saveCards(cards);
         cards.clear();
@@ -4134,7 +4134,7 @@ class _BatchImportPageState extends State<BatchImportPage> {
                           color: parseError == null ? muted : orcaDestructive)),
                   if (previewCard != null) ...<Widget>[
                     const SizedBox(height: 10),
-                    Text(stripAnswerBlocks(previewCard.front),
+                    Text(stripAnswerBlocks(previewCard.content),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(

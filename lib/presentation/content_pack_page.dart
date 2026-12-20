@@ -208,7 +208,7 @@ class _PackDetailPageState extends State<_PackDetailPage> {
     if (group == '全部') return pack.cards;
     return pack.cards
         .where(
-            (PackCard card) => ContentPack.groupOf(card.front).contains(group))
+            (PackCard card) => ContentPack.groupOf(card.content).contains(group))
         .toList(growable: false);
   }
 
@@ -225,12 +225,12 @@ class _PackDetailPageState extends State<_PackDetailPage> {
     try {
       final List<StudyCard> studyCards = <StudyCard>[];
       for (final PackCard card in cards) {
-        if (skipExisting && await widget.store.containsFront(card.content)) {
+        if (skipExisting && await widget.store.containsContent(card.content)) {
           continue;
         }
         studyCards.add(StudyCard(
           id: widget.store.nextId(),
-          front: card.content,
+          content: card.content,
           tag: card.tag,
         ));
       }
@@ -266,7 +266,7 @@ class _PackDetailPageState extends State<_PackDetailPage> {
         for (final LawCard card in cards) {
           studyCards.add(StudyCard(
             id: widget.store.nextId(),
-            front: card.front,
+            content: card.content,
             tag: '法律·${card.category}',
           ));
         }
@@ -441,19 +441,11 @@ class _PackDetailPageState extends State<_PackDetailPage> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Text(card.front,
+                                Text(card.content,
                                     style: const TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w600,
                                         color: ink)),
-                                if (card.back.isNotEmpty) ...<Widget>[
-                                  const SizedBox(height: 2),
-                                  Text(card.back,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                          fontSize: 12, color: muted)),
-                                ],
                               ],
                             ),
                           ),

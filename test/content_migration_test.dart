@@ -1,0 +1,116 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:huanri/data/card_repository.dart';
+import 'package:huanri/data/legacy_card_adapter.dart';
+import 'package:huanri/domain/models.dart';
+import 'package:huanri/presentation/markdown_view.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  sqfliteFfiInit();
+  testWidgets('Flutter renders content and generic hidden answers without rewriting', (tester) async {
+    const source = '# 民法典🙂\n\n正文𠮷\n\n::: answer\n隐藏答案\n:::\n\n结尾';
+    final card = StudyCard(id: 1, content: source);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: SingleChildScrollView(child: MarkdownView(card.content)))));
+    expect(find.textContaining('民法典🙂'), findsOneWidget);
+    expect(find.textContaining('正文𠮷'), findsOneWidget);
+    expect(find.textContaining('隐藏答案'), findsOneWidget);
+    expect(find.textContaining('结尾'), findsOneWidget);
+    expect(card.content, source);
+    expect(tester.takeException(), isNull);
+  });
+  test('v1 SQLite migration preserves exact bytes and all related state',
+      () async {
+    final dir = await Directory(r'D:\AI\temp').createTemp('huanr-content-');
+    final path = '${dir.path}/migration.db';
+    final content =
+        '  # 法律𠮷🙂\r\n${List.filled(40000, '正文e\u0301🙂').join()}\n::: answer\n隐藏\n:::\n尾部  ';
+    var db = await databaseFactoryFfi.openDatabase(path,
+        options: OpenDatabaseOptions(
+            version: 1,
+            onCreate: (db, _) async {
+              await db.execute(
+                  'CREATE TABLE cards(id INTEGER PRIMARY KEY, front TEXT NOT NULL, tag TEXT NOT NULL DEFAULT "", hits INTEGER NOT NULL DEFAULT 0, sort_index INTEGER NOT NULL, dedupe_key TEXT NOT NULL)');
+              for (final sql in [
+                'CREATE INDEX cards_sort ON cards(sort_index,id)',
+                'CREATE INDEX cards_tag_sort ON cards(tag,sort_index,id)',
+                'CREATE INDEX cards_hits ON cards(hits)',
+                'CREATE INDEX cards_dedupe ON cards(dedupe_key)',
+                'CREATE TABLE favorites(card_id INTEGER PRIMARY KEY)',
+                'CREATE TABLE notes(id INTEGER PRIMARY KEY,card_id INTEGER,text TEXT,created_at TEXT)',
+                'CREATE TABLE review_records(card_id INTEGER PRIMARY KEY,review_count INTEGER,last_remembered_at INTEGER,interval_ms INTEGER,next_visible_at INTEGER)',
+                'CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT)',
+                'CREATE TABLE migration_units(name TEXT PRIMARY KEY)',
+              ]) {
+                await db.execute(sql);
+              }
+              await db.insert('cards', {
+                'id': 73,
+                'front': content,
+                'tag': '',
+                'hits': 2,
+                'sort_index': -9,
+                'dedupe_key': CardRepository.dedupe(content)
+              });
+              await db.insert('favorites', {'card_id': 73});
+              await db.insert('notes', {
+                'id': 99,
+                'card_id': 73,
+                'text': '笔记🙂',
+                'created_at': '2026-12-19'
+              });
+              await db.insert('review_records', {
+                'card_id': 73,
+                'review_count': 7,
+                'last_remembered_at': 123,
+                'interval_ms': 456,
+                'next_visible_at': 789
+              });
+              await db.insert(
+                  'meta', {'key': 'rules', 'value': '[{"fixedCardId":73}]'});
+            }));
+    final tables = ['favorites', 'notes', 'review_records', 'meta'];
+    final before = {for (final t in tables) t: await db.query(t)};
+    await db.close();
+    final repo = await CardRepository.open(path, factory: databaseFactoryFfi);
+    expect((await repo.byId(73))!.content, content);
+    expect(utf8.encode((await repo.byId(73))!.content), utf8.encode(content));
+    expect((await repo.byId(73))!.hits, 2);
+    expect((await repo.page(search: '尾部')).single.id, 73);
+    expect(await repo.containsContent(content), true);
+    for (final t in tables) {
+      expect(await repo.db.query(t), before[t]);
+    }
+    expect(
+        (await repo.db.rawQuery('PRAGMA table_info(cards)'))
+            .map((r) => r['name']),
+        isNot(contains('front')));
+    expect(
+        (await repo.db.query('cards', columns: ['sort_index']))
+            .single['sort_index'],
+        -9);
+    await repo.close();
+    final reopened =
+        await CardRepository.open(path, factory: databaseFactoryFfi);
+    expect((await reopened.byId(73))!.content, content);
+    await reopened.close();
+    await dir.delete(recursive: true);
+  });
+  test('only historical boundary reads old fields; no delimiter inference', () {
+    final card = readLegacyCard(
+        {'id': 4, 'front': '正文\r\n', 'back': '答案', 'tag': '原标签', 'hits': 2});
+    expect(card.content, composeAnswerContent('正文\r\n', answer: '答案'));
+    expect(card.toJson().keys, isNot(contains('front')));
+    expect(
+        readLegacyCard({'content': '原文  ', 'front': '不得覆盖', 'back': '不得添加'})
+            .content,
+        '原文  ');
+    expect(StudyCard.fromJson({'content': 'a | b\n词：释义'}).hasAnswers, false);
+    expect(StudyCard.fromJson({'front': 'not runtime'}).content, '');
+    expect(
+        readLegacyCard({'front': '::: answer\n原答案\n:::', 'back': '重复'}).content,
+        '::: answer\n原答案\n:::');
+  });
+}

@@ -3,14 +3,14 @@ import '../domain/models.dart';
 class StarterCards {
   List<StudyCard> initial() {
     int nextId = 1;
-    StudyCard vocabulary(String front, String answer) => StudyCard(
+    StudyCard vocabulary(String content, String answer) => StudyCard(
           id: nextId++,
-          front: composeAnswerContent(front, answer: answer),
+          content: composeAnswerContent(content, answer: answer),
           tag: '英语词汇',
         );
-    StudyCard knowledge(String front, String tag) => StudyCard(
+    StudyCard knowledge(String content, String tag) => StudyCard(
           id: nextId++,
-          front: front,
+          content: content,
           tag: tag,
         );
     return <StudyCard>[
@@ -45,14 +45,14 @@ class StarterCards {
 
   List<StudyCard> additional(int firstId) {
     int nextId = firstId;
-    StudyCard vocabulary(String front, String answer) => StudyCard(
+    StudyCard vocabulary(String content, String answer) => StudyCard(
           id: nextId++,
-          front: composeAnswerContent(front, answer: answer),
+          content: composeAnswerContent(content, answer: answer),
           tag: '英语词汇',
         );
-    StudyCard knowledge(String front, String tag) => StudyCard(
+    StudyCard knowledge(String content, String tag) => StudyCard(
           id: nextId++,
-          front: front,
+          content: content,
           tag: tag,
         );
 

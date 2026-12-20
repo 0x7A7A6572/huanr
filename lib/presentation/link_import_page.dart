@@ -76,11 +76,11 @@ class _LinkImportPageState extends State<LinkImportPage> {
       final List<StudyCard> cards = [];
       int imported = 0;
       for (final card in pending) {
-        if (_skipExisting && await widget.store.containsFront(card.content)) {
+        if (_skipExisting && await widget.store.containsContent(card.content)) {
           continue;
         }
         cards.add(StudyCard(
-            id: widget.store.nextId(), front: card.content, tag: card.tag));
+            id: widget.store.nextId(), content: card.content, tag: card.tag));
         imported++;
         if (cards.length == 100) {
           await widget.store.saveCards(cards);

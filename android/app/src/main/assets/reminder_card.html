@@ -112,34 +112,26 @@
 
   .hint { color: var(--muted); font-size: 13px; margin-top: 14px; text-align: center; }
 
-  /* 兼容旧版单答案块结构（遮罩不显示文字，容器无边框/背景/内边距） */
-  #answer {
-    position: relative;
-    margin: 0 0 0.62em;
-    display: none;
-  }
-  #answer .answer-body {
-    transition: filter .18s ease;
-    filter: blur(7px);
-    user-select: none;
-    -webkit-user-select: none;
-  }
-  #answer .answer-mask {
-    position: absolute;
-    left: 0; right: 0; top: 0; bottom: 0;
-    background: rgba(255, 255, 255, .18);
-    border-radius: 14px;
-  }
-  #answer.revealed .answer-body { filter: none; }
-  #answer.revealed .answer-mask { display: none; }
+  body.poster, body.reading { --ink:#17262a; --brand:#276c65; --theme:#e0efe9; }
+  body[data-theme="vocabulary"] { --brand:#275c87; --theme:#e0edf7; }
+  body[data-theme="law"] { --brand:#7a3b36; --theme:#f4e6df; }
+  body.poster #wrap, body.reading #wrap { justify-content:flex-start; text-align:left; padding:24px; font-size:19px; }
+  body.poster #wrap { min-height:100%; background:var(--theme); }
+  .ad-category { color:var(--brand); font-size:13px; letter-spacing:.08em; margin-bottom:22px; white-space:pre-wrap; }
+  .ad-title { position:relative; color:var(--brand); padding:24px 0; margin:0 0 22px; border-bottom:2px solid var(--brand); }
+  .ad-title h1, .ad-title h2, .ad-title h3, .ad-title p { font-size:32px; line-height:1.28; font-weight:700; margin:0; }
+  body.reading .ad-title { background:var(--theme); padding:24px; border:0; border-radius:16px; }
+  body.reading .ad-title h1, body.reading .ad-title h2, body.reading .ad-title h3, body.reading .ad-title p { font-size:27px; }
+  body.poster #wrap:before { content:""; display:block; width:42px; height:12px; border-top:3px solid var(--brand); border-bottom:1px solid var(--brand); margin:0 0 24px auto; }
+  body.poster #wrap:after { content:""; display:block; width:22px; height:22px; border:2px solid var(--brand); border-radius:50%; margin:28px 0 0 auto; }
 </style>
 </head>
 <body>
   <div id="wrap" class="__ALIGN_CLASS__">
     <div id="content"></div>
-    <div id="answer"></div>
   </div>
   <script>
+    __LAYOUT_SCRIPT__
     function esc(s) {
       return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     }
@@ -179,6 +171,13 @@
           }
           i++;
           out.push('<pre><code>' + buf.join('\n') + '</code></pre>');
+          continue;
+        }
+        // Setext 标题（只排版原范围，不复制标题到正文之外）。
+        if (i + 1 < lines.length && /^ {0,3}(?:=+|-+)\s*$/.test(lines[i + 1])
+            && !/^[>#|`~*+\-]/.test(t)) {
+          out.push('<h2>' + inline(line) + '</h2>');
+          i += 2;
           continue;
         }
         // 标题
@@ -308,30 +307,22 @@
 
     var answerRevealed = false;
     var restoreAnswerArea = false;
-    window.renderCard = function (text, answer, hint, restoreAnswers) {
+    window.renderCard = function (text, hint, restoreAnswers) {
       restoreAnswerArea = !!restoreAnswers;
-      var html = text && String(text).trim()
-        ? (restoreAnswerArea
-            ? renderMarkdownPlainAnswers(text)
-            : renderMarkdownWithAnswers(text))
-        : '';
-      if (restoreAnswerArea && answer && String(answer).trim()) {
-        html += '<div class="plain-answer">' + md(answer) + '</div>';
+      var render = restoreAnswerArea ? renderMarkdownPlainAnswers : renderMarkdownWithAnswers;
+      var style = typeof __AD_STYLE__ === 'undefined' ? '' : __AD_STYLE__;
+      var tag = typeof __TAG__ === 'undefined' ? '' : __TAG__;
+      var ad = style === 'splash' || style === 'rewarded';
+      document.body.className = style === 'splash' ? 'poster' : style === 'rewarded' ? 'reading' : '';
+      document.body.setAttribute('data-theme', ContentLayout.theme(tag));
+      var match = ad ? ContentLayout.matchTitle(String(text || '')) : null;
+      var html = text && String(text).trim() ? render(text) : '';
+      if (match) {
+        html = render(text.slice(0, match.start)) + '<div class="ad-title">' +
+          render(text.slice(match.start,match.end)) + '</div>' + render(text.slice(match.end));
       }
+      if (ad && tag) html = '<div class="ad-category">' + esc(tag) + '</div>' + html;
       document.getElementById('content').innerHTML = html;
-      var ans = document.getElementById('answer');
-      if (ans) {
-        if (!restoreAnswerArea && answer && String(answer).trim()) {
-          ans.innerHTML =
-            '<div class="answer-body">' + md(answer) + '</div>' +
-            '<div class="answer-mask"></div>';
-          ans.style.display = 'block';
-          answerRevealed = false;
-        } else {
-          ans.innerHTML = '';
-          ans.style.display = 'none';
-        }
-      }
       if (hint) {
         var d = document.createElement('div');
         d.className = 'hint';
@@ -345,18 +336,13 @@
       for (var i = 0; i < blocks.length; i++) {
         blocks[i].classList.add('revealed');
       }
-      var ans = document.getElementById('answer');
-      if (ans) {
-        ans.classList.add('revealed');
-        answerRevealed = true;
-      }
+      answerRevealed = true;
     };
     // 模板占位符兜底：任何一个占位符没被替换（或替换成非法表达式）都不能让整段脚本挂掉，
     // 否则 renderCard 不执行、知识卡直接空白。
     var CARD_RESTORE_ANSWER_DEFAULT = false;
     window.renderCard(
       (typeof __CONTENT__ !== 'undefined' ? __CONTENT__ : ''),
-      (typeof __ANSWER__ !== 'undefined' ? __ANSWER__ : ''),
       (typeof __HINT__ !== 'undefined' ? __HINT__ : ''),
       (typeof __RESTORE_ANSWER__ !== 'undefined' ? !!__RESTORE_ANSWER__ : CARD_RESTORE_ANSWER_DEFAULT)
     );

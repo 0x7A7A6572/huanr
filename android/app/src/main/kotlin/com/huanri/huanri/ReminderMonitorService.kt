@@ -854,7 +854,7 @@ class ReminderMonitorService : Service() {
 
     private fun postAdNotification(rule: JSONObject): Boolean {
         if (isQuietHours(System.currentTimeMillis())) return false
-        // 通知展现时就是知识本身：标题取正面，正文取答案摘要
+        // 通知展示既有资料正文。
         val contentCard = chooseCard(rule)
         // 规则里还有卡片但都在「已记住」冷却期：这次不推送，避免点开没有可展示的卡
         if (contentCard == null && cardDb().count() > 0) return false
@@ -876,8 +876,8 @@ class ReminderMonitorService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val cardContent = contentCard?.optString("front").orEmpty()
-            // 纯文本展示：标题取第一行（正面），「知识剩下的内容」同时写进 subText 与 contentText
+            val cardContent = contentCard?.optString("content").orEmpty()
+            // 纯文本展示：标题取第一行，剩余正文同时写进 subText 与 contentText
             // （折叠态 / 展开态 / BigText 都能看到），答案区也保留，不再只剩标题一行。
             // 不再出现「点击查看答案/点击查看详情」这类提示，正文为空时只保留标题。
             val plainLines = plainTextLines(cardContent, includeAnswers = true)
@@ -1104,7 +1104,7 @@ class ReminderMonitorService : Service() {
             val showContent = modeConfigBool(rule, "floating", "showContent", false)
             val bubbleText = if (showContent) {
                 chooseCard(rule)
-                    ?.let { plainPreview(it.optString("front"), 16) }
+                    ?.let { plainPreview(it.optString("content"), 16) }
                     ?.takeIf { it.isNotBlank() }
             } else {
                 null
@@ -1762,7 +1762,7 @@ class ReminderMonitorService : Service() {
      * 否则「标题 + ::: answer ... :::」的资料会被剥得只剩标题一行。
      */
     private fun danmakuText(card: JSONObject): String =
-        plainText(card.optString("front"), includeAnswers = true)
+        plainText(card.optString("content"), includeAnswers = true)
 
     private fun removeDanmaku() {
         handler.removeCallbacks(danmakuRemoveTask)
@@ -1875,7 +1875,7 @@ class ReminderMonitorService : Service() {
 
     /** 悬浮知识卡展示的正文：完整 Markdown（答案区由模板默认遮住）。 */
     private fun redPacketCardContent(card: JSONObject): String =
-        card.optString("front")
+        card.optString("content")
 
     /**
      * 悬浮知识卡的 HTML（浅色卡片模板）。
@@ -1886,11 +1886,13 @@ class ReminderMonitorService : Service() {
      * 就会在页面里留下裸标识符，脚本 ReferenceError，知识卡直接空白。
      */
     private fun redPacketCardHtml(content: String): String = loadCardTemplate()
+        .replace("__LAYOUT_SCRIPT__", assets.open("content_layout.js").bufferedReader().use { it.readText() })
+        .replace("__AD_STYLE__", JSONObject.quote(""))
+        .replace("__TAG__", JSONObject.quote(""))
         .replace("__FONT_SIZE__", "15")
         .replace("__ALIGN_CLASS__", "start")
         .replace("__ALIGN__", "start")
         .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(content)))
-        .replace("__ANSWER__", JSONObject.quote(""))
         .replace("__HINT__", JSONObject.quote(""))
         .replace("__RESTORE_ANSWER__", "false")
 
@@ -2453,20 +2455,15 @@ class ReminderMonitorService : Service() {
     ): View {
         // 卡片不再区分知识类型，统一按「学习资料」展示。
         val typeLabel = "学习资料"
-        val accent = 0xFF3D7778.toInt()
+        val accent = when {
+            Regex("法律|法规|法典").containsMatchIn(card.optString("tag")) -> 0xFF7A3B36.toInt()
+            Regex("英语|词汇|四级|六级|考研").containsMatchIn(card.optString("tag")) -> 0xFF275C87.toInt()
+            else -> 0xFF276C65.toInt()
+        }
         val panelColor = 0xFFFFFFFF.toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // 马卡龙渐变背板：开屏（淡紫→淡粉）、全屏（淡蓝→淡紫）
-            background = when (adStyle) {
-                "splash" -> roundedGradientBackground(
-                    0xFFEAD9FF.toInt(), 0xFFFFD9EC.toInt(), 0f,
-                )
-                "rewarded" -> roundedGradientBackground(
-                    0xFFDDEBFF.toInt(), 0xFFE8D9FF.toInt(), 0f,
-                )
-                else -> roundedBackground(0xFFF7F7F7.toInt(), 0f)
-            }
+            background = roundedBackground(0xFFF5F7F6.toInt(), 0f)
             setPadding(0, dp(6), 0, dp(6))
         }
         applyFullScreenInsets(container)
@@ -2575,6 +2572,7 @@ class ReminderMonitorService : Service() {
         // 开启「还原答案区」后答案区也按普通正文直接展示
         val cardWeb = createCardWebView(
             card, showAll = directContent, restoreAnswerArea = restoreAnswerArea,
+            adStyle = adStyle,
         )
         panel.addView(cardWeb, LinearLayout.LayoutParams(-1, 0, 1f))
         reminderWebView = cardWeb
@@ -2692,8 +2690,8 @@ class ReminderMonitorService : Service() {
         }
         reminderActionArea = actionArea
         reminderAccent = accent
-        // 全屏广告底部品牌条：图标 + 名称
-        if (adStyle == "rewarded") {
+        // 广告底部应用标识，位于滚动正文之外。
+        if (adStyle == "rewarded" || adStyle == "splash") {
             val brandBar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2711,11 +2709,6 @@ class ReminderMonitorService : Service() {
                 textSize = 13f
                 setTextColor(0xFF2D2D2D.toInt())
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
-            })
-            nameBox.addView(TextView(this).apply {
-                text = "一起把注意力抢回来"
-                textSize = 11f
-                setTextColor(0xFF8A8A8A.toInt())
             })
             brandBar.addView(nameBox, LinearLayout.LayoutParams(0, -2, 1f))
             container.addView(brandBar, LinearLayout.LayoutParams(-1, -2).apply {
@@ -2773,6 +2766,7 @@ class ReminderMonitorService : Service() {
         showAll: Boolean = false,
         restoreAnswerArea: Boolean = false,
         webViewClient: android.webkit.WebViewClient? = null,
+        adStyle: String = "",
     ): WebView {
         val web = WebView(this)
         web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -2800,9 +2794,9 @@ class ReminderMonitorService : Service() {
         if (webViewClient != null) web.webViewClient = webViewClient
         renderCardWebView(
             web, card,
-            showBack = false,
             showAll = showAll,
             restoreAnswerArea = restoreAnswerArea,
+            adStyle = adStyle,
         )
         return web
     }
@@ -2810,20 +2804,21 @@ class ReminderMonitorService : Service() {
     private fun renderCardWebView(
         web: WebView,
         card: JSONObject,
-        showBack: Boolean,
         showAll: Boolean = false,
         restoreAnswerArea: Boolean = false,
+        adStyle: String = "",
     ) {
         // 卡片统一为一份 Markdown 正文；答案区默认由模板解析并模糊遮住、点击切换；
         // 开启「还原答案区」后不走答案块逻辑，答案内容按普通正文直接展示。
-        val text = card.optString("front")
+        val text = card.optString("content")
         val cardHasAnswers = hasAnswerBlocks(text) && !restoreAnswerArea
         var hint = when {
+            adStyle == "splash" || adStyle == "rewarded" -> ""
             showAll -> ""
             cardHasAnswers -> ""
             else -> "读完后，点下方「已记住」"
         }
-        if (!showAll) {
+        if (!showAll && adStyle != "splash" && adStyle != "rewarded") {
             when (activeClosePolicy.method) {
                 CLOSE_AUTO -> hint += " · ${activeClosePolicy.seconds} 秒后自动关闭"
                 CLOSE_COUNTDOWN -> hint += " · ${activeClosePolicy.seconds} 秒后可手动关闭"
@@ -2832,11 +2827,13 @@ class ReminderMonitorService : Service() {
         val fontSize = if (showAll) 22 else 20
         val align = "start"
         val html = loadCardTemplate()
+            .replace("__LAYOUT_SCRIPT__", assets.open("content_layout.js").bufferedReader().use { it.readText() })
+            .replace("__AD_STYLE__", JSONObject.quote(adStyle))
+            .replace("__TAG__", JSONObject.quote(card.optString("tag")))
             .replace("__FONT_SIZE__", fontSize.toString())
             .replace("__ALIGN_CLASS__", align)
             .replace("__ALIGN__", align)
             .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(text)))
-            .replace("__ANSWER__", JSONObject.quote(""))
             .replace("__HINT__", JSONObject.quote(hint))
             .replace("__RESTORE_ANSWER__", restoreAnswerArea.toString())
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
@@ -2990,7 +2987,7 @@ class ReminderMonitorService : Service() {
                 val showContent = modeConfigBool(rule, "floating", "showContent", false)
                 val bubble = if (showContent) {
                     chooseCard(rule)
-                        ?.let { plainPreview(it.optString("front"), 16) }
+                        ?.let { plainPreview(it.optString("content"), 16) }
                         ?.takeIf { it.isNotBlank() }
                 } else {
                     null

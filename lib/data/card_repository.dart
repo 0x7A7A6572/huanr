@@ -8,7 +8,7 @@ import '../domain/models.dart';
 class CardRepository {
   CardRepository(this.db);
   final Database db;
-  static const schemaVersion = 1;
+  static const schemaVersion = 2;
   static const maxPageSize = 60;
   static const cacheByteLimit = 2 * 1024 * 1024;
   final LinkedHashMap<int, StudyCard> _cache = LinkedHashMap();
@@ -32,6 +32,21 @@ class CardRepository {
                 await db.execute(sql);
               }
             },
+            onUpgrade: (db, old, version) async {
+              if (old < 2) {
+                // Copy inside sqflite's upgrade transaction. Only the column name
+                // changes: SQLite copies the original TEXT bytes, all ids and
+                // dependent tables remain untouched. Works on older Android SQLite.
+                await db.execute('ALTER TABLE cards RENAME TO cards_v1');
+                await db.execute(_schema.first);
+                await db.execute(
+                    'INSERT INTO cards(id,content,tag,hits,sort_index,dedupe_key) SELECT id,front,tag,hits,sort_index,dedupe_key FROM cards_v1');
+                await db.execute('DROP TABLE cards_v1');
+                for (final sql in _schema.skip(1).take(4)) {
+                  await db.execute(sql);
+                }
+              }
+            },
             onDowngrade: (db, old, version) async {
               throw StateError('数据库版本 $old 高于当前支持版本 $version');
             }));
@@ -39,7 +54,7 @@ class CardRepository {
   }
 
   static const _schema = <String>[
-    'CREATE TABLE cards(id INTEGER PRIMARY KEY, front TEXT NOT NULL, tag TEXT NOT NULL DEFAULT "", hits INTEGER NOT NULL DEFAULT 0, sort_index INTEGER NOT NULL, dedupe_key TEXT NOT NULL)',
+    'CREATE TABLE cards(id INTEGER PRIMARY KEY, content TEXT NOT NULL, tag TEXT NOT NULL DEFAULT "", hits INTEGER NOT NULL DEFAULT 0, sort_index INTEGER NOT NULL, dedupe_key TEXT NOT NULL)',
     'CREATE INDEX cards_sort ON cards(sort_index,id)',
     'CREATE INDEX cards_tag_sort ON cards(tag,sort_index,id)',
     'CREATE INDEX cards_hits ON cards(hits)',
@@ -58,14 +73,14 @@ class CardRepository {
 
   void _remember(StudyCard card) {
     final old = _cache.remove(card.id);
-    if (old != null) _cacheBytes -= old.front.length * 2;
-    final bytes = card.front.length * 2;
+    if (old != null) _cacheBytes -= old.content.length * 2;
+    final bytes = card.content.length * 2;
     if (bytes > cacheByteLimit) return;
     _cache[card.id] = card;
     _cacheBytes += bytes;
     while (_cache.length > 64 || _cacheBytes > cacheByteLimit) {
       final removed = _cache.remove(_cache.keys.first)!;
-      _cacheBytes -= removed.front.length * 2;
+      _cacheBytes -= removed.content.length * 2;
     }
   }
 
@@ -94,7 +109,7 @@ class CardRepository {
     var offset = 1;
     while (true) {
       final rows = await db.rawQuery(
-          'SELECT substr(CAST(front AS BLOB),?,65536) part FROM cards WHERE id=?',
+          'SELECT substr(CAST(content AS BLOB),?,65536) part FROM cards WHERE id=?',
           [offset, id]);
       if (rows.isEmpty) throw StateError('读取期间卡片已被删除：$id');
       final part = rows.single['part'] as List<int>;
@@ -106,7 +121,7 @@ class CardRepository {
   }
 
   Future<StudyCard> _complete(Map<String, Object?> row) async =>
-      StudyCard.fromJson({...row, 'front': await _body(row['id'] as int)});
+      StudyCard.fromJson({...row, 'content': await _body(row['id'] as int)});
 
   Future<List<StudyCard>> _completeRows(List<Map<String, Object?>> rows) async {
     final result = <StudyCard>[];
@@ -131,7 +146,7 @@ class CardRepository {
   String where({String search = '', String? tag, bool favoritesOnly = false}) =>
       [
         if (search.isNotEmpty)
-          "(front LIKE ? ESCAPE '\\' COLLATE NOCASE OR tag LIKE ? ESCAPE '\\' COLLATE NOCASE)",
+          "(content LIKE ? ESCAPE '\\' COLLATE NOCASE OR tag LIKE ? ESCAPE '\\' COLLATE NOCASE)",
         if (tag != null) 'tag=?',
         if (favoritesOnly) 'id IN (SELECT card_id FROM favorites)',
       ].join(' AND ');
@@ -189,12 +204,12 @@ class CardRepository {
     return _completeRows(rows);
   }
 
-  static String normalizedFront(String front) =>
-      stripAnswerBlocks(front).trim().toLowerCase();
+  static String normalizedContent(String content) =>
+      stripAnswerBlocks(content).trim().toLowerCase();
   // Two compact fingerprints keep the index small. A fingerprint is only a
   // candidate lookup: equality is always checked against the original text.
-  static String dedupe(String front) {
-    final text = normalizedFront(front);
+  static String dedupe(String content) {
+    final text = normalizedContent(content);
     var first = 2166136261;
     var second = 5381;
     for (final unit in text.codeUnits) {
@@ -204,19 +219,20 @@ class CardRepository {
     return '${text.length}:${first.toRadixString(16)}:${second.toRadixString(16)}';
   }
 
-  Future<bool> containsFront(String front) async {
-    final normalized = normalizedFront(front);
+  Future<bool> containsContent(String content) async {
+    final normalized = normalizedContent(content);
     var afterId = -1;
     while (true) {
       final candidates = await db.query('cards',
           columns: ['id'],
           where: 'dedupe_key=? AND id>?',
-          whereArgs: [dedupe(front), afterId],
+          whereArgs: [dedupe(content), afterId],
           orderBy: 'id',
           limit: 1);
       if (candidates.isEmpty) return false;
       final candidate = candidates.single;
-      if (normalizedFront(await _body(candidate['id'] as int)) == normalized) {
+      if (normalizedContent(await _body(candidate['id'] as int)) ==
+          normalized) {
         return true;
       }
       afterId = candidate['id'] as int;
@@ -244,7 +260,7 @@ class CardRepository {
             {
               ...card.toJson(),
               'sort_index': order++,
-              'dedupe_key': dedupe(card.front)
+              'dedupe_key': dedupe(card.content)
             },
             conflictAlgorithm: migrationUnit == null
                 ? ConflictAlgorithm.abort
@@ -262,9 +278,9 @@ class CardRepository {
     final n = await db.update(
         'cards',
         {
-          'front': card.front,
+          'content': card.content,
           'tag': card.tag,
-          'dedupe_key': dedupe(card.front)
+          'dedupe_key': dedupe(card.content)
         },
         where: 'id=?',
         whereArgs: [card.id]);

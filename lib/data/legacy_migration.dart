@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import '../domain/models.dart';
 import 'card_repository.dart';
 import 'legacy_json_stream.dart';
+import 'legacy_card_adapter.dart';
 
 /// Each completed source unit and its inserts commit together. Existing database
 /// rows win on retries; legacy files are never rewritten or deleted.
@@ -33,8 +34,8 @@ class LegacyMigration {
     await for (final entry in readLegacyJson(file)) {
       if (entry.key == 'cards') {
         if (entry.value is! Map) throw const FormatException('旧卡片格式错误');
-        batch.add(
-            StudyCard.fromJson(Map<String, Object?>.from(entry.value as Map)));
+        batch
+            .add(readLegacyCard(Map<String, Object?>.from(entry.value as Map)));
         if (batch.length == 100) await flush();
       } else if (entry.key == 'cardShards') {
         if (entry.value is! String) throw const FormatException('旧分片路径格式错误');
@@ -71,8 +72,7 @@ class LegacyMigration {
         }
         await repository.insertBatch(
             raw
-                .map((r) =>
-                    StudyCard.fromJson(Map<String, Object?>.from(r as Map)))
+                .map((r) => readLegacyCard(Map<String, Object?>.from(r as Map)))
                 .toList(),
             prepend: false,
             migrationUnit: 'shard-$name');

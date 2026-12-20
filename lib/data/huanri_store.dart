@@ -179,7 +179,7 @@ class HuanriStore extends ChangeNotifier {
   }
 
   Future<StudyCard?> cardById(int id) => repository.byId(id);
-  Future<bool> containsFront(String front) => repository.containsFront(front);
+  Future<bool> containsContent(String content) => repository.containsContent(content);
   Future<void> _changed() async {
     cardRevision++;
     await refreshCounts();

@@ -228,11 +228,11 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'add_card',
             'description':
-                '向资料库新增一条学习资料。front 是 Markdown 正文；可用 ::: answer ... ::: 围栏主动插入隐藏答案区。所有资料必须带 tag 分类标签。',
+                '向资料库新增一条学习资料。content 是 Markdown 正文；可用 ::: answer ... ::: 围栏主动插入隐藏答案区。所有资料必须带 tag 分类标签。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
-                'front': <String, Object?>{
+                'content': <String, Object?>{
                   'type': 'string',
                   'description': '正文内容（Markdown；可主动用 ::: answer ... ::: 围栏插入隐藏答案区）',
                 },
@@ -241,7 +241,7 @@ class _AssistantPageState extends State<AssistantPage> {
                   'description': '标签（分类），例如：英语词汇、数学、学习方法',
                 },
               },
-              'required': <String>['front', 'tag'],
+              'required': <String>['content', 'tag'],
             },
           },
         },
@@ -250,7 +250,7 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'batch_add_cards',
             'description':
-                '批量新增学习资料（一次最多 50 条）。cards 数组每项含 front/tag，校验规则同 add_card。',
+                '批量新增学习资料（一次最多 50 条）。cards 数组每项含 content/tag，校验规则同 add_card。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
@@ -260,10 +260,10 @@ class _AssistantPageState extends State<AssistantPage> {
                   'items': <String, Object?>{
                     'type': 'object',
                     'properties': <String, Object?>{
-                      'front': <String, Object?>{'type': 'string'},
+                      'content': <String, Object?>{'type': 'string'},
                       'tag': <String, Object?>{'type': 'string'},
                     },
-                    'required': <String>['front', 'tag'],
+                    'required': <String>['content', 'tag'],
                   },
                 },
               },
@@ -293,12 +293,12 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'update_card',
             'description':
-                '按 id 修改一条资料，只传需要修改的字段（front/tag 可选）。front 是 Markdown 正文。',
+                '按 id 修改一条资料，只传需要修改的字段（content/tag 可选）。content 是 Markdown 正文。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
                 'id': <String, Object?>{'type': 'integer'},
-                'front': <String, Object?>{'type': 'string'},
+                'content': <String, Object?>{'type': 'string'},
                 'tag': <String, Object?>{'type': 'string'},
               },
               'required': <String>['id'],
@@ -509,22 +509,22 @@ class _AssistantPageState extends State<AssistantPage> {
     for (final StudyCard card in matched.take(limit)) {
       final String answerHint = card.hasAnswers ? '（含隐藏答案）' : '';
       lines.add(
-          '- [#${card.id}] [${card.tag}] ${_clip(stripAnswerBlocks(card.front), 80)}$answerHint');
+          '- [#${card.id}] [${card.tag}] ${_clip(stripAnswerBlocks(card.content), 80)}$answerHint');
     }
     return lines.join('\n');
   }
 
   Future<String> _addCard(Map<String, Object?> args) async {
-    final String front = (args['front'] as String? ?? '').trim();
+    final String content = (args['content'] as String? ?? '').trim();
     final String tag = (args['tag'] as String? ?? '').trim();
-    if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
+    if (content.isEmpty || tag.isEmpty) return 'content 与 tag 不能为空。';
     final StudyCard card = StudyCard(
       id: store.nextId(),
-      front: front,
+      content: content,
       tag: tag,
     );
     await store.saveCard(null, card);
-    return '已新增资料 #${card.id}：[$tag] ${_clip(stripAnswerBlocks(card.front), 40)}';
+    return '已新增资料 #${card.id}：[$tag] ${_clip(stripAnswerBlocks(card.content), 40)}';
   }
 
   Future<String> _batchAddCards(Map<String, Object?> args) async {
@@ -543,15 +543,15 @@ class _AssistantPageState extends State<AssistantPage> {
         problems.add('第 ${index + 1} 条：不是对象');
         continue;
       }
-      final String front = (item['front'] as String? ?? '').trim();
+      final String content = (item['content'] as String? ?? '').trim();
       final String tag = (item['tag'] as String? ?? '').trim();
-      if (front.isEmpty || tag.isEmpty) {
-        problems.add('第 ${index + 1} 条：front 与 tag 不能为空');
+      if (content.isEmpty || tag.isEmpty) {
+        problems.add('第 ${index + 1} 条：content 与 tag 不能为空');
         continue;
       }
       valid.add(StudyCard(
         id: store.nextId(),
-        front: front,
+        content: content,
         tag: tag,
       ));
     }
@@ -562,7 +562,7 @@ class _AssistantPageState extends State<AssistantPage> {
     final StringBuffer report = StringBuffer('已新增 ${valid.length} 条资料：\n');
     for (final StudyCard card in valid) {
       report.writeln(
-          '- #${card.id} [${card.tag}] ${_clip(stripAnswerBlocks(card.front), 40)}');
+          '- #${card.id} [${card.tag}] ${_clip(stripAnswerBlocks(card.content), 40)}');
     }
     if (problems.isNotEmpty) {
       report.writeln('以下 ${problems.length} 条未通过校验：\n${problems.join('\n')}');
@@ -574,7 +574,7 @@ class _AssistantPageState extends State<AssistantPage> {
     final int? id = (args['id'] as num?)?.toInt();
     if (id == null) return '缺少 id 参数。';
     final card = await store.cardById(id);
-    if (card != null) return '#$id [${card.tag}]\n正文：${card.front}';
+    if (card != null) return '#$id [${card.tag}]\n正文：${card.content}';
     return 'id 为 $id 的资料不存在。';
   }
 
@@ -583,17 +583,17 @@ class _AssistantPageState extends State<AssistantPage> {
     if (id == null) return '缺少 id 参数。';
     final StudyCard? original = await store.cardById(id);
     if (original == null) return 'id 为 $id 的资料不存在。';
-    final String front = (args['front'] as String?)?.trim() ?? original.front;
+    final String content = (args['content'] as String?)?.trim() ?? original.content;
     final String tag = (args['tag'] as String?)?.trim() ?? original.tag;
-    if (front.isEmpty || tag.isEmpty) return 'front 与 tag 不能为空。';
+    if (content.isEmpty || tag.isEmpty) return 'content 与 tag 不能为空。';
     final StudyCard updated = StudyCard(
       id: id,
-      front: front,
+      content: content,
       tag: tag,
       hits: original.hits,
     );
     await store.saveCard(original, updated);
-    return '已更新 #$id：[$tag] ${_clip(stripAnswerBlocks(front), 40)}'
+    return '已更新 #$id：[$tag] ${_clip(stripAnswerBlocks(content), 40)}'
         '${updated.hasAnswers ? '（含隐藏答案）' : ''}';
   }
 
@@ -618,7 +618,7 @@ class _AssistantPageState extends State<AssistantPage> {
           card,
           StudyCard(
             id: card.id,
-            front: card.front,
+            content: card.content,
             tag: tag,
             hits: card.hits,
           ));
@@ -643,7 +643,7 @@ class _AssistantPageState extends State<AssistantPage> {
       if (card == null) {
         missing.add(id);
       } else {
-        summaries.add('#$id [${card.tag}] ${_clip(card.front, 30)}');
+        summaries.add('#$id [${card.tag}] ${_clip(card.content, 30)}');
       }
     }
     final List<int> existing =
@@ -668,8 +668,8 @@ class _AssistantPageState extends State<AssistantPage> {
         '你是「广告学习法」App 内置的学习助手。「广告学习法」是一款 Android 学习提醒应用：把广告抓注意力的那套手法用在学习上——在用户打开目标应用或累计使用一段时间后，用醒目的卡片吸引注意力，弹出学习卡片进行主动回忆。',
         '你可以调用 web_search 工具联网搜索最新信息（新闻、版本动态、技术资料、出处等）；问题涉及时效性时就先搜索，并在回答里附上来源链接，不要凭记忆编造最新事实。',
         '需要细读某个网页时，用 fetch_url 读取它的正文；用户给出链接时先读再答。',
-        '资料内容支持 Markdown 与媒体：图片写作 ![描述](图片地址)；视频写作 @[video](视频地址)；音频写作 @[audio](音频地址)。用户想加入图片、视频或音频资料时，直接在 front 里使用这些语法（本地媒体用 huanri-media://文件名 引用）。注意：@[video] 只能放「直接的视频文件地址」（以 .mp4/.m3u8/.webm 结尾）或本地视频；B站、抖音、视频号这类「视频网页链接」不是视频文件，放进去播不了，只能作为普通文字链接或普通资料展示。',
-        '用户的资料库是学习资料的集合，每条资料有唯一 id、Markdown 正文 front（可用 ::: answer ... ::: 围栏写隐藏答案，默认隐藏、可多个）和一个标签（tag，即分类）。',
+        '资料内容支持 Markdown 与媒体：图片写作 ![描述](图片地址)；视频写作 @[video](视频地址)；音频写作 @[audio](音频地址)。用户想加入图片、视频或音频资料时，直接在 content 里使用这些语法（本地媒体用 huanri-media://文件名 引用）。注意：@[video] 只能放「直接的视频文件地址」（以 .mp4/.m3u8/.webm 结尾）或本地视频；B站、抖音、视频号这类「视频网页链接」不是视频文件，放进去播不了，只能作为普通文字链接或普通资料展示。',
+        '用户的资料库是学习资料的集合，每条资料有唯一 id、Markdown 正文 content（可用 ::: answer ... ::: 围栏写隐藏答案，默认隐藏、可多个）和一个标签（tag，即分类）。',
         '你拥有资料库的完整管理能力：',
         '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',
         '- 增：add_card 单条新增；batch_add_cards 批量新增（≤50 条/次）',

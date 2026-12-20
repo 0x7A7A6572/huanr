@@ -57,16 +57,11 @@ class ContentPack {
 }
 
 class PackCard {
-  PackCard({required this.front, required this.back, required this.tag});
+  PackCard({required this.content, required this.tag});
 
-  final String front;
+  final String content;
 
-  /// 资料包释义，作为可见正文保留。
-  final String back;
   final String tag;
-
-  /// 导入普通资料，不自动生成隐藏答案区。
-  String get content => back.trim().isEmpty ? front : '$front\n\n$back';
 }
 
 class ContentPackLoader {
@@ -114,14 +109,11 @@ class ContentPackLoader {
     if (rawCards is List<Object?>) {
       for (final Object? item in rawCards) {
         if (item is! Map) continue;
-        // 旧资料包里的 type 字段（flip/knowledge/task）直接忽略。
-        final Object? front = item['front'];
-        final Object? back = item['back'];
+        final Object? content = item['content'];
         final Object? tag = item['tag'];
-        if (front is! String || front.isEmpty) continue;
+        if (content is! String || content.isEmpty) continue;
         cards.add(PackCard(
-          front: front,
-          back: back is String ? back : '',
+          content: content,
           tag: tag is String ? tag : '未分类',
         ));
       }

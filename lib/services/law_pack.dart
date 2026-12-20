@@ -55,12 +55,12 @@ class LawPackMeta {
   }
 }
 
-/// 一张法律卡片：一个 Markdown 文件对应一张，front 为 `# 标题 + 正文`。
+/// 一张法律卡片：一个 Markdown 文件对应一张，content 为 `# 标题 + 正文`。
 class LawCard {
-  const LawCard({required this.category, required this.front});
+  const LawCard({required this.category, required this.content});
 
   final String category;
-  final String front;
+  final String content;
 }
 
 /// 从 assets 里的 gzip 分块读取全量法律资料包。
@@ -108,17 +108,17 @@ class LawPackLoader {
       final int length = view.getUint32(offset, Endian.little);
       offset += 4;
       if (length < 0 || offset + length > raw.lengthInBytes) break;
-      final String front = utf8.decode(
+      final String content = utf8.decode(
         raw.sublist(offset, offset + length),
         allowMalformed: true,
       );
       offset += length;
-      if (front.trim().isEmpty) continue;
+      if (content.trim().isEmpty) continue;
       final String category =
           categoryIndex >= 0 && categoryIndex < meta.categories.length
               ? meta.categories[categoryIndex]
               : '未分类';
-      cards.add(LawCard(category: category, front: front));
+      cards.add(LawCard(category: category, content: content));
     }
     return cards;
   }
