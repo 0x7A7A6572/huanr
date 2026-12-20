@@ -523,8 +523,8 @@ class ReminderMonitorService : Service() {
         val metrics = resources.displayMetrics
         val accent = 0xFF3D7778.toInt()
         val popupWidth = (metrics.widthPixels * 0.86f).toInt()
-        // 整体面板高度不超过 70% 屏高：WebView 高度上限 = 70% 屏高 − 底部按钮区/分隔线/内边距预留
-        val panelReserve = dp(48 + 24 + 2 + 4 + 12)
+        // Reserve only the compact text action line, divider and panel edges.
+        val panelReserve = dp(24 + 2 + 4 + 12)
         val maxWebHeight = ((metrics.heightPixels * 0.70f).toInt() - panelReserve)
             .coerceAtLeast(dp(120))
         val overlay = FrameLayout(this).apply { setBackgroundColor(0x99000000.toInt()) }
@@ -585,16 +585,15 @@ class ReminderMonitorService : Service() {
         }
         val actionArea = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(12), dp(18), dp(12))
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
-        val primaryButton = actionButton("已记住", filled = true, accent = accent)
-        actionArea.addView(primaryButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        val primaryButton = lightweightAction("✓ 已记住", accent)
+        actionArea.addView(primaryButton, LinearLayout.LayoutParams(-2, -2))
         primaryButton.setOnClickListener { completeReview(rememberCard = true) }
-        val closeButton = actionButton("关闭", filled = false, accent = accent)
+        val closeButton = lightweightAction("× 关闭", accent)
         actionArea.addView(
             closeButton,
-            LinearLayout.LayoutParams(dp(92), dp(48)).apply { leftMargin = dp(10) },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) },
         )
         closeButton.setOnClickListener { closeReminder() }
         panel.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
@@ -2589,13 +2588,12 @@ class ReminderMonitorService : Service() {
             val session = AdDisplaySession(displayedId)
             adDisplaySession = session
             val tools = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(22), dp(6), dp(22), dp(10))
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
             }
-            val remember = actionButton("✓  标记为已记住", filled = false, accent = accent)
-            val details = actionButton("ⓘ  详情", filled = false, accent = accent)
-            tools.addView(remember, LinearLayout.LayoutParams(0, dp(48), 1f).apply { rightMargin = dp(8) })
-            tools.addView(details, LinearLayout.LayoutParams(0, dp(48), 1f))
+            val remember = lightweightAction("✓ 标记为已记住", accent)
+            val details = lightweightAction("ⓘ 详情", accent)
+            tools.addView(remember, LinearLayout.LayoutParams(-2, -2))
+            tools.addView(details, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
             remember.setOnClickListener {
                 if (reminderView !== container || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
                 remember.isEnabled = false
@@ -2612,7 +2610,9 @@ class ReminderMonitorService : Service() {
                 displayCard(card, rule, mode = "", showTopBar = false,
                     restoreAnswerArea = restoreAnswerArea)
             }
-            container.addView(tools, LinearLayout.LayoutParams(-1, -2))
+            // Inside the content panel, in normal flow after the scrolling body:
+            // no overlay, screen-bottom toolbar, fixed height or button padding.
+            panel.addView(tools, LinearLayout.LayoutParams(-1, -2))
         }
 
         if (closePolicy.method != CLOSE_MANUAL) {
@@ -3064,6 +3064,22 @@ class ReminderMonitorService : Service() {
     private fun onCardTapped() {
         // 记忆卡现在直接展示全部内容、答案在卡片内模糊遮挡并点击揭晓，
         // 不再需要整卡翻面；这里不做处理。
+    }
+
+    private fun lightweightAction(label: String, accent: Int): TextView = TextView(this).apply {
+        text = label
+        textSize = 14f
+        setTextColor(accent)
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, 0, 0, 0)
+        minWidth = 0
+        minimumWidth = 0
+        minHeight = 0
+        minimumHeight = 0
+        includeFontPadding = false
+        background = null
+        isFocusable = true
+        contentDescription = label
     }
 
     private fun actionButton(label: String, filled: Boolean, accent: Int = 0xFF276566.toInt()): TextView {

@@ -29,7 +29,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const template = fs.readFileSync('android/app/src/main/assets/reminder_card.html','utf8');
 const matcher = fs.readFileSync('android/app/src/main/assets/content_layout.js','utf8');
-for(const style of ['splash','rewarded','']) {
+for(const style of ['splash','rewarded','afterMinutes','']) {
   for(const restore of [false,true]) {
     const source='abandon\n\n[əˈbændən] vt.丢弃；放弃，抛弃\n\n::: answer\n隐藏🙂\n:::\n\n尾部𠮷';
     const replacements={__LAYOUT_SCRIPT__:matcher,__AD_STYLE__:JSON.stringify(style),__TAG__:JSON.stringify(''),__FONT_SIZE__:'20',__ALIGN_CLASS__:'start',__ALIGN__:'start',__CONTENT__:JSON.stringify(source),__ANSWER__:'""',__HINT__:'""',__RESTORE_ANSWER__:String(restore)};
@@ -45,8 +45,29 @@ for(const style of ['splash','rewarded','']) {
     for(const value of ['abandon','[əˈbændən] vt.丢弃；放弃，抛弃','隐藏🙂','尾部𠮷']) {
       assert.equal(rendered.split(value).length-1,1, `${style}: duplicate or missing ${value}`);
     }
-    assert.equal(rendered.includes('ad-title'),style!=='');
+    assert.equal(rendered.includes('ad-title'),style==='splash'||style==='rewarded');
     assert.equal(rendered.includes('answer-mask'),!restore);
   }
 }
-console.log('Exact Android HTML script: splash/rewarded/floating, restore answers on/off passed');
+console.log('Exact Android HTML script: splash/rewarded/midroll/floating, restore answers on/off passed');
+// Native actions are siblings of WebView, not HTML overlays. Assert the actual
+// three-path layout wiring separately rather than claiming browser geometry.
+const native=fs.readFileSync('android/app/src/main/kotlin/com/huanri/huanri/ReminderMonitorService.kt','utf8');
+const lightweight=native.slice(native.indexOf('private fun lightweightAction'),native.indexOf('private fun actionButton'));
+assert.ok(lightweight.includes('setPadding(0, 0, 0, 0)'));
+assert.ok(lightweight.includes('background = null'));
+assert.ok(lightweight.includes('includeFontPadding = false'));
+assert.ok(!lightweight.includes('roundedBackground'));
+assert.ok(native.includes('panel.addView(tools, LinearLayout.LayoutParams(-1, -2))'));
+assert.ok(!native.includes('container.addView(tools'));
+const midroll=native.slice(native.indexOf('val actionArea = LinearLayout(this)'),native.indexOf('overlay.addView(panel'));
+assert.ok(midroll.includes('lightweightAction("✓ 已记住"'));
+assert.ok(midroll.includes('lightweightAction("× 关闭"'));
+assert.ok(midroll.includes('completeReview(rememberCard = true)'));
+assert.ok(midroll.includes('closeButton.setOnClickListener { closeReminder() }'));
+const tools=native.slice(native.indexOf('val tools = LinearLayout(this)'),native.indexOf('if (closePolicy.method != CLOSE_MANUAL)',native.indexOf('val tools = LinearLayout(this)')));
+assert.ok(!tools.includes('dp(48)'));
+assert.ok(!tools.includes('setPadding'));
+assert.ok(tools.includes('session.claim'));
+assert.ok(tools.includes('expectedCardId = displayedId'));
+console.log('Three native action layouts: borderless, zero padding, wrap content, right aligned inside panel; action ownership wiring passed');
