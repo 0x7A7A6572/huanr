@@ -130,4 +130,20 @@ void main() {
     expect(await tester.runAsync(() => repository.byId(999)), isNull);
     await tester.runAsync(repository.close);
   });
+  testWidgets('store edits work without the removed native photo bridge',
+      (tester) async {
+    final repo = (await tester.runAsync(() => CardRepository.open(
+        inMemoryDatabasePath,
+        factory: databaseFactoryFfi)))!;
+    final store = HuanriStore()
+      ..repository = repo
+      ..loaded = true;
+    await tester.runAsync(() => store.saveCard(null, StudyCard(id: 41, content: '原文')));
+    expect((await tester.runAsync(() => repo.byId(41)))!.content, '原文');
+    final original = await tester.runAsync(() => repo.byId(41));
+    await tester.runAsync(() => store.saveCard(original, StudyCard(id: 41, content: '改后')));
+    expect((await tester.runAsync(() => repo.byId(41)))!.content, '改后');
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(repo.close);
+  });
 }

@@ -85,14 +85,51 @@ const database=fs.readFileSync('android/app/src/main/kotlin/com/huanri/huanri/Ca
 assert.ok(database.includes('SELECT 1 FROM review_events WHERE event_id=?'));
 assert.ok(database.includes('db.beginTransactionNonExclusive()'));
 assert.ok(database.indexOf('INSERT INTO review_events') < database.indexOf('INSERT OR REPLACE INTO review_records'));
-const photos=fs.readFileSync('android/app/src/main/kotlin/com/huanri/huanri/VocabularyPhotos.kt','utf8');
-assert.ok(photos.includes('MAX_CACHED_PHOTOS = 20'));
-assert.ok(photos.includes('CACHE_TTL_MS = 86_400_000L'));
-assert.ok(photos.includes('pending.size >= 3'));
-assert.ok(photos.includes('item.optString("content") != card.optString("content")'));
-assert.ok(photos.includes('if (!prefs(c).getBoolean("enabled", false)) return null'));
-assert.ok(/if \(adStyle == "splash"\) \{\r?\n\s+val photo = VocabularyPhotos\.cached\(this, card\)/.test(native));
-assert.ok(native.includes('if (adStyle == "splash" || adStyle == "rewarded") VocabularyPhotos.prefetch(this, card)'));
-assert.ok(native.includes('Photo by $author on Pexels'));
-assert.ok(native.includes('https://www.pexels.com/license/'));
-console.log('Forward review event dedupe and bounded, non-blocking Pexels fallback wiring passed');
+// 词汇配图已整体移除：没有残留桥接、没有 Pexels 依赖、没有按图缓存路径。
+for (const removed of [
+  'android/app/src/main/kotlin/com/huanri/huanri/VocabularyPhotos.kt',
+  'android/app/src/main/java/com/huanri/huanri/PexelsPhotoClient.java',
+  'android/app/src/main/java/com/huanri/huanri/VocabularyPhotoPolicy.java',
+  'tools/VocabularyPhotoRegression.java',
+  'lib/presentation/photo_settings_page.dart',
+]) {
+  assert.ok(!fs.existsSync(removed), `${removed} should be removed`);
+}
+assert.ok(!native.includes('VocabularyPhotos'));
+assert.ok(!native.includes('Pexels'));
+assert.ok(!native.includes('Photo by $author on Pexels'));
+// 开屏默认背景：本地渐变 + 引号装饰 + 轻微遮罩，正文面板半透明仍可读。
+assert.ok(fs.existsSync('android/app/src/main/res/drawable/splash_quote_background.xml'));
+assert.ok(native.includes('setImageResource(R.drawable.splash_quote_background)'));
+assert.ok(native.includes('text = "\\u201C"'));
+assert.ok(native.includes('text = "\\u201D"'));
+assert.ok(native.includes('0xE6FFFFFF.toInt()'));
+assert.ok(native.includes('splashBackgroundHost(container)'));
+assert.ok(native.includes('reminderView !== reminderRootView'));
+console.log('Forward review event dedupe, photo-feature removal and local quote splash background wiring passed');
+// 全局广告互斥：所有浮层入口与清理路径都必须经过同一个 AdSlotArbiter。
+assert.ok(fs.existsSync('android/app/src/main/java/com/huanri/huanri/AdSlotArbiter.java'));
+assert.ok(fs.existsSync('tools/AdSlotArbiterRegression.java'));
+const arbiter = fs.readFileSync('android/app/src/main/java/com/huanri/huanri/AdSlotArbiter.java','utf8');
+assert.ok(arbiter.includes('NONE(0), DANMAKU(1), FLOATING(2), CARD(3)'));
+assert.ok(arbiter.includes('synchronized Result tryAcquire(Kind kind)'));
+assert.ok(arbiter.includes('synchronized void release(Kind kind)'));
+assert.ok(arbiter.includes('synchronized void releaseAll()'));
+// 入口：开屏/复活/详情卡、插屏两种、悬浮、弹幕各自申请槽位。
+assert.ok(native.includes('private fun acquireAdSlot(kind: AdSlotArbiter.Kind): Boolean'));
+assert.ok(native.includes('if (!acquireAdSlot(AdSlotArbiter.Kind.CARD)) return false'));
+assert.ok((native.match(/acquireAdSlot\(AdSlotArbiter.Kind.CARD\)/g)||[]).length >= 3);
+assert.ok(native.includes('if (!acquireAdSlot(AdSlotArbiter.Kind.FLOATING)) return false'));
+assert.ok(native.includes('if (!acquireAdSlot(AdSlotArbiter.Kind.DANMAKU)) return false'));
+// 清理：只有当前持有者释放，服务销毁时整体释放；弹幕销毁也一并清掉。
+assert.ok(native.includes('adSlotArbiter.release(AdSlotArbiter.Kind.CARD)'));
+assert.ok(native.includes('adSlotArbiter.release(AdSlotArbiter.Kind.FLOATING)'));
+assert.ok(native.includes('adSlotArbiter.release(AdSlotArbiter.Kind.DANMAKU)'));
+assert.ok(native.includes('adSlotArbiter.releaseAll()'));
+assert.ok(native.includes('removeDanmaku()'));
+// 通知：一次轮询最多一条，避免多规则同时到期堆一排。
+const notificationHandler=native.slice(native.indexOf('private fun handleNotificationRules'),native.indexOf('private fun postAdNotification'));
+assert.ok(notificationHandler.includes('return'));
+const afterPost=notificationHandler.slice(notificationHandler.indexOf('lastAdNotificationAt[ruleId] = now'));
+assert.ok(afterPost.indexOf('return') >= 0 && afterPost.indexOf('return') < 500);
+console.log('Global ad slot arbiter: single overlay owner, priority eviction, all entry/cleanup wiring passed');

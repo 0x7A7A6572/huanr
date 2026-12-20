@@ -170,6 +170,10 @@ class ReminderMonitorService : Service() {
     private val removeRedPacketTask = Runnable { removeRedPacket() }
     private var scrimView: View? = null
     private var reminderView: View? = null
+    /** buildReminderCard 返回的根视图：开屏时是包了背景图的 FrameLayout，点击身份核对必须用这个。 */
+    private var reminderRootView: View? = null
+    /** 全局广告槽位：同一时刻只允许一个浮层广告持有屏幕，避免多规则同时到期叠窗。 */
+    private val adSlotArbiter = AdSlotArbiter()
     private var reminderWebView: WebView? = null
     private var reminderActionArea: LinearLayout? = null
     private var reminderCard: JSONObject? = null
@@ -351,8 +355,10 @@ class ReminderMonitorService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(monitorTask)
+        adSlotArbiter.releaseAll()
         closeReminder()
         removeRedPacket()
+        removeDanmaku()
         cardDatabase?.close()
         cardDatabase = null
         if (activeInstance === this) activeInstance = null
@@ -519,7 +525,11 @@ class ReminderMonitorService : Service() {
     private fun showMidrollKnowledge(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
-        val card = chooseCard(rule) ?: return false
+        if (!acquireAdSlot(AdSlotArbiter.Kind.CARD)) return false
+        val card = chooseCard(rule) ?: run {
+            adSlotArbiter.release(AdSlotArbiter.Kind.CARD)
+            return false
+        }
         val policy = closePolicyFor(rule, "afterMinutes")
         activeClosePolicy = policy
         val metrics = resources.displayMetrics
@@ -664,6 +674,7 @@ class ReminderMonitorService : Service() {
 
     /** 插屏营销图不算知识曝光；用户点击后选一次卡进入应用内详情。 */
     private fun showMidrollPromo(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
+        if (!acquireAdSlot(AdSlotArbiter.Kind.CARD)) return false
         val ruleId = rule.optInt("id")
         val metrics = resources.displayMetrics
         val density = resources.displayMetrics.density
@@ -869,6 +880,9 @@ class ReminderMonitorService : Service() {
             if (postAdNotification(rule)) {
                 lastAdNotificationAt[ruleId] = now
                 adNotificationCount[ruleId] = sent + 1
+                // 一次轮询最多发一条资料通知：其它到期规则留到下一次轮询，
+                // 避免多个通知规则同时到期时一次性堆出一排广告。
+                return
             }
         }
     }
@@ -1165,7 +1179,9 @@ class ReminderMonitorService : Service() {
             Toast.makeText(this, "悬浮失败：没有悬浮窗权限", Toast.LENGTH_SHORT).show()
             return false
         }
+        if (!acquireAdSlot(AdSlotArbiter.Kind.FLOATING)) return false
         val bitmap = loadRedPacketBitmap() ?: run {
+            adSlotArbiter.release(AdSlotArbiter.Kind.FLOATING)
             Toast.makeText(this, "悬浮失败：缺少图片资源", Toast.LENGTH_SHORT).show()
             return false
         }
@@ -1297,6 +1313,7 @@ class ReminderMonitorService : Service() {
             }
             true
         } catch (error: Exception) {
+            adSlotArbiter.release(AdSlotArbiter.Kind.FLOATING)
             android.util.Log.e("Huanri", "showRedPacket failed", error)
             false
         }
@@ -1580,6 +1597,7 @@ class ReminderMonitorService : Service() {
         if (danmakuView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         if (!bypassGates && isQuietHours(System.currentTimeMillis())) return false
+        if (!acquireAdSlot(AdSlotArbiter.Kind.DANMAKU)) return false
         return try {
             val metrics = resources.displayMetrics
             val opacity =
@@ -1592,7 +1610,10 @@ class ReminderMonitorService : Service() {
             val count = modeConfig(rule, "danmaku", "count", "count", 1).coerceIn(1, 6)
             // 复用 chooseCard 的多张入口，遵守规则数据源与「已记住」冷却，不再直接读全量卡片
             val cards = chooseCards(rule, count)
-            if (cards.isEmpty()) return false
+            if (cards.isEmpty()) {
+                adSlotArbiter.release(AdSlotArbiter.Kind.DANMAKU)
+                return false
+            }
             val fontPx = TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat(), metrics,
             )
@@ -1675,7 +1696,10 @@ class ReminderMonitorService : Service() {
                 "showDanmaku lanes=$laneCount laneHeight=$laneHeight trackTop=$trackTop " +
                     "trackHeight=$trackHeight fontPx=$fontPx items=${items.size}",
             )
-            if (items.isEmpty()) return false
+            if (items.isEmpty()) {
+                adSlotArbiter.release(AdSlotArbiter.Kind.DANMAKU)
+                return false
+            }
             layer.items = items
             val params = WindowManager.LayoutParams(
                 metrics.widthPixels,
@@ -1715,6 +1739,7 @@ class ReminderMonitorService : Service() {
             handler.postDelayed(danmakuRemoveTask, totalDuration + 1500L)
             true
         } catch (error: Exception) {
+            adSlotArbiter.release(AdSlotArbiter.Kind.DANMAKU)
             android.util.Log.e("Huanri", "showDanmaku failed", error)
             false
         }
@@ -1728,6 +1753,7 @@ class ReminderMonitorService : Service() {
         plainText(card.optString("content"), includeAnswers = true)
 
     private fun removeDanmaku() {
+        adSlotArbiter.release(AdSlotArbiter.Kind.DANMAKU)
         handler.removeCallbacks(danmakuRemoveTask)
         val view = danmakuView
         danmakuView = null
@@ -1914,6 +1940,7 @@ class ReminderMonitorService : Service() {
     }
 
     private fun removeRedPacket() {
+        adSlotArbiter.release(AdSlotArbiter.Kind.FLOATING)
         handler.removeCallbacks(removeRedPacketTask)
         redPacketTuckTask?.let { handler.removeCallbacks(it) }
         redPacketTuckTask = null
@@ -2226,6 +2253,7 @@ class ReminderMonitorService : Service() {
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
+        if (!acquireAdSlot(AdSlotArbiter.Kind.CARD)) return false
         reminderRule = rule
         val policy = closePolicyFor(rule, mode)
         activeClosePolicy = policy
@@ -2276,6 +2304,22 @@ class ReminderMonitorService : Service() {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+    }
+
+    /**
+     * 申请全局广告槽位。抢占到低优先级浮层时先移除它，保证同一时刻只有一个浮层广告；
+     * 被拒绝的触发不写任何计数/冷却状态，下一次轮询仍按既有门槛参与调度（延后而非丢失）。
+     */
+    private fun acquireAdSlot(kind: AdSlotArbiter.Kind): Boolean {
+        val result = adSlotArbiter.tryAcquire(kind)
+        if (!result.acquired) return false
+        when (result.evicted) {
+            AdSlotArbiter.Kind.FLOATING -> removeRedPacket()
+            AdSlotArbiter.Kind.DANMAKU -> removeDanmaku()
+            AdSlotArbiter.Kind.CARD -> closeReminder()
+            else -> Unit
+        }
+        return true
     }
 
     /** 悬浮窗铺满整块屏幕（含状态栏、刘海与底部手势条），内容再按系统安全区留白。 */
@@ -2354,6 +2398,41 @@ class ReminderMonitorService : Service() {
         }
     }
 
+    /**
+     * 开屏默认背景：本地渐变底图 + 大引号装饰 + 轻微遮罩。
+     * 不联网、不依赖第三方图片服务；正文面板半透明覆盖其上，保证知识卡文字可读。
+     */
+    private fun splashBackgroundHost(content: View): View = FrameLayout(this).apply {
+        addView(ImageView(this@ReminderMonitorService).apply {
+            setImageResource(R.drawable.splash_quote_background)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = "开屏背景"
+        }, FrameLayout.LayoutParams(-1, -1))
+        addView(TextView(this@ReminderMonitorService).apply {
+            text = "\u201C"
+            textSize = 260f
+            setTextColor(0x2EFFFFFF.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(10), dp(30), 0, 0)
+            includeFontPadding = false
+        }, FrameLayout.LayoutParams(-1, -1))
+        addView(TextView(this@ReminderMonitorService).apply {
+            text = "\u201D"
+            textSize = 260f
+            setTextColor(0x2EFFFFFF.toInt())
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.BOTTOM or Gravity.END
+            setPadding(0, 0, dp(10), dp(40))
+            includeFontPadding = false
+        }, FrameLayout.LayoutParams(-1, -1))
+        // 轻微遮罩：压住背景高光，正文与按钮仍由上层半透明白面板承载。
+        addView(View(this@ReminderMonitorService).apply {
+            setBackgroundColor(0x1F000000)
+        }, FrameLayout.LayoutParams(-1, -1))
+        addView(content, FrameLayout.LayoutParams(-1, -1))
+    }
+
     private fun buildReminderCard(
         card: JSONObject,
         rule: JSONObject,
@@ -2371,9 +2450,11 @@ class ReminderMonitorService : Service() {
             else -> 0xFF276C65.toInt()
         }
         val panelColor = 0xFFFFFFFF.toInt()
+        val isSplash = adStyle == "splash"
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBackground(0xFFF5F7F6.toInt(), 0f)
+            // 开屏背景图铺满整屏，卡片容器自身透明；其余模式保持原浅灰底不变。
+            background = if (isSplash) null else roundedBackground(0xFFF5F7F6.toInt(), 0f)
             setPadding(0, dp(6), 0, dp(6))
         }
         applyFullScreenInsets(container)
@@ -2475,55 +2556,12 @@ class ReminderMonitorService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, 0)
-            background = roundedBackground(panelColor, dp(24).toFloat())
+            // 开屏：半透明白面板让底部背景隐约透出，同时保留深色正文的高对比度。
+            background = roundedBackground(
+                if (isSplash) 0xE6FFFFFF.toInt() else panelColor,
+                dp(24).toFloat(),
+            )
         }
-        if (adStyle == "splash") {
-            val photo = VocabularyPhotos.cached(this, card)
-            if (photo != null) {
-                val bitmap = android.graphics.BitmapFactory.decodeFile(photo.optString("file"))
-                if (bitmap != null) {
-                    panel.addView(ImageView(this).apply {
-                        setImageBitmap(bitmap)
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        contentDescription = "词汇辅助配图"
-                    }, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.24f).toInt().coerceAtMost(dp(200))))
-                    val attribution = LinearLayout(this).apply {
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(14), dp(8), dp(14), dp(8))
-                    }
-                    attribution.addView(TextView(this).apply {
-                        val author = photo.optString("author").trim()
-                        text = if (author.isEmpty()) "Photo on Pexels" else "Photo by $author on Pexels"
-                        textSize = 11f
-                        setTextColor(accent)
-                        gravity = Gravity.CENTER_VERTICAL
-                        setOnClickListener {
-                            val url = photo.optString("url")
-                            if (PexelsPhotoClient.isPhotoPage(url)) runCatching {
-                                startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                        }
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    attribution.addView(TextView(this).apply {
-                        text = "许可"
-                        textSize = 11f
-                        setTextColor(accent)
-                        gravity = Gravity.CENTER
-                        contentDescription = "查看 Pexels 许可"
-                        setOnClickListener {
-                            runCatching {
-                                startActivity(Intent(Intent.ACTION_VIEW,
-                                    android.net.Uri.parse("https://www.pexels.com/license/"))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                        }
-                    }, LinearLayout.LayoutParams(dp(48), dp(32)))
-                    panel.addView(attribution, LinearLayout.LayoutParams(-1, -2))
-                }
-            }
-        }
-        // Network prefetch is never awaited; this display uses only an already cached image.
-        if (adStyle == "splash" || adStyle == "rewarded") VocabularyPhotos.prefetch(this, card)
         // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片/答案区），原生 TextView 无法渲染富文本
         // 直显模式：内容与答案一次性全部展示；普通模式仍由答案区模糊遮挡、点击查看答案区；
         // 开启「还原答案区」后答案区也按普通正文直接展示
@@ -2551,13 +2589,13 @@ class ReminderMonitorService : Service() {
             tools.addView(remember, LinearLayout.LayoutParams(-2, -2))
             tools.addView(details, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
             remember.setOnClickListener {
-                if (reminderView !== container || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
+                if (reminderView !== reminderRootView || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
                 remember.isEnabled = false
                 details.isEnabled = false
                 completeReview(rememberCard = true, expectedCardId = displayedId)
             }
             details.setOnClickListener {
-                if (reminderView !== container || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
+                if (reminderView !== reminderRootView || !session.claim(reminderCard?.optInt("id", -1) ?: -1)) return@setOnClickListener
                 remember.isEnabled = false
                 details.isEnabled = false
                 closeReminder()
@@ -2708,7 +2746,9 @@ class ReminderMonitorService : Service() {
         }
         reminderCard = card
         reviewEventSession = java.util.UUID.randomUUID().toString()
-        return container
+        val root = if (isSplash) splashBackgroundHost(container) else container
+        reminderRootView = root
+        return root
     }
 
     // ---------------- Markdown 卡片渲染（WebView） ----------------
@@ -3135,6 +3175,7 @@ class ReminderMonitorService : Service() {
     }
 
     private fun closeReminder() {
+        adSlotArbiter.release(AdSlotArbiter.Kind.CARD)
         adDisplaySession?.invalidate()
         adDisplaySession = null
         ++closeTimerGeneration
@@ -3152,6 +3193,7 @@ class ReminderMonitorService : Service() {
         val panel = reminderPopupPanel
         val animateOut = reminderPopAnimated && card != null && card.isAttachedToWindow && !reminderClosing
         reminderView = null
+        reminderRootView = null
         scrimView = null
         reminderPopAnimated = false
         reminderPopupPanel = null

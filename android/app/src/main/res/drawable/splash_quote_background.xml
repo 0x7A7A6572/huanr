@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 开屏默认背景：本地渐变底图，配合 ReminderMonitorService 里绘制的大引号装饰。
+     不访问网络、不依赖任何第三方图片服务。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:type="linear"
+        android:angle="315"
+        android:startColor="#FF123B39"
+        android:centerColor="#FF2E6B63"
+        android:endColor="#FF7FB3A6" />
+</shape>

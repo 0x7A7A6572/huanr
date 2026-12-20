@@ -192,7 +192,6 @@ class HuanriStore extends ChangeNotifier {
       await repository.insertBatch([updated]);
     } else {
       await repository.update(updated);
-      await _androidBridge.invalidateVocabularyPhotos([original.id]);
     }
     await _changed();
   }
@@ -215,7 +214,6 @@ class HuanriStore extends ChangeNotifier {
   Future<void> removeCard(StudyCard card) => removeCards({card.id});
   Future<void> removeCards(Set<int> ids) async {
     await repository.deleteIds(ids);
-    await _androidBridge.invalidateVocabularyPhotos(ids.toList());
     favoritesRevision++;
     await refreshCounts();
     for (var i = 0; i < rules.length; i++) {
@@ -239,8 +237,6 @@ class HuanriStore extends ChangeNotifier {
 
   Future<void> deleteMatching({String search = '', String? tag}) async {
     final updatedRules = List<StudyRule>.of(rules);
-    final invalidatedPhotoIds =
-        await repository.matchingIds(search: search, tag: tag);
     await repository.deleteMatching(
         search: search,
         tag: tag,
@@ -282,7 +278,6 @@ class HuanriStore extends ChangeNotifier {
               jsonEncode(updatedRules.map((rule) => rule.toJson()).toList()),
               executor: txn);
         });
-    await _androidBridge.invalidateVocabularyPhotos(invalidatedPhotoIds);
     rules
       ..clear()
       ..addAll(updatedRules);

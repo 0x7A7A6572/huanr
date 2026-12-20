@@ -18,25 +18,6 @@ class AndroidBridge {
   static Future<void> closeDetail(String requestId) =>
       _channel.invokeMethod<void>('closeDetail', {'requestId': requestId});
   static void Function()? onDetailAvailable;
-  static Future<Map<Object?, Object?>> photoSettings() async =>
-      await _channel.invokeMapMethod<Object?, Object?>('photoSettings') ?? {};
-  static Future<void> savePhotoSettings(
-          {required bool enabled,
-          required String apiKey,
-          bool clear = false}) =>
-      _channel.invokeMethod<void>('savePhotoSettings',
-          {'enabled': enabled, 'apiKey': apiKey, 'clear': clear});
-
-  Future<void> invalidateVocabularyPhotos(List<int> cardIds) async {
-    if (cardIds.isEmpty) return;
-    try {
-      await _channel.invokeMethod<void>(
-          'invalidateVocabularyPhotos', {'cardIds': cardIds});
-    } on MissingPluginException {
-      // The feature is Android-only; desktop tests and other platforms have
-      // no native photo cache to invalidate.
-    }
-  }
 
   static void registerReviewHandler(
       Future<void> Function(int? cardId) onReviewed,

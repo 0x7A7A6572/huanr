@@ -275,4 +275,24 @@ void main() {
         readLegacyCard({'front': '::: answer\n原答案\n:::', 'back': '重复'}).content,
         '::: answer\n原答案\n:::');
   });
+  test('vocabulary photo settings and native bridges are fully removed', () {
+    expect(File('lib/presentation/photo_settings_page.dart').existsSync(),
+        isFalse);
+    final screens = File('lib/presentation/screens.dart').readAsStringSync();
+    expect(screens, isNot(contains('PhotoSettingsPage')));
+    expect(screens, isNot(contains('词汇配图')));
+    final bridge =
+        File('lib/services/android_bridge.dart').readAsStringSync();
+    expect(bridge, isNot(contains('photoSettings')));
+    expect(bridge, isNot(contains('savePhotoSettings')));
+    expect(bridge, isNot(contains('invalidateVocabularyPhotos')));
+    final store = File('lib/data/huanri_store.dart').readAsStringSync();
+    expect(store, isNot(contains('invalidateVocabularyPhotos')));
+    final mainActivity = File(
+            'android/app/src/main/kotlin/com/huanri/huanri/MainActivity.kt')
+        .readAsStringSync();
+    expect(mainActivity, isNot(contains('photoSettings')));
+    expect(mainActivity, isNot(contains('savePhotoSettings')));
+    expect(mainActivity, isNot(contains('invalidateVocabularyPhotos')));
+  });
 }
