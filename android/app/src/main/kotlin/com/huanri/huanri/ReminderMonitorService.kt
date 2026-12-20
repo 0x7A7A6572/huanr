@@ -24,6 +24,7 @@ import android.os.CountDownTimer
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextPaint
 import android.util.TypedValue
@@ -35,7 +36,6 @@ import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import android.webkit.WebView
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -142,17 +142,15 @@ class ReminderMonitorService : Service() {
     private var redPacketPackage = ""
     private var redPacketRuleId: String? = null
     private var redPacketDragAnimator: ValueAnimator? = null
-    private var redPacketCardView: View? = null
+    private var floatingCardId = -1
+    private var floatingDetailRequested = false
+    private var floatingRightEdge = false
     private var redPacketCircleView: View? = null
     private var redPacketParams: WindowManager.LayoutParams? = null
-    private var redPacketCircleSize = 0
     private var redPacketBubbleWidth = 0
     private var redPacketBubbleHeight = 0
     private var redPacketCloseButton: View? = null
-    private var redPacketCardWidth = 0
-    private var redPacketExpanded = false
     private var redPacketTuckTask: Runnable? = null
-    private var redPacketWebView: WebView? = null
     // 弹幕广告状态
     private var danmakuView: View? = null
     private var danmakuAnimator: ValueAnimator? = null
@@ -228,6 +226,9 @@ class ReminderMonitorService : Service() {
     /** 一条弹幕的绘制数据，由单个 Canvas 视图统一绘制。 */
     private data class DanmakuItem(
         val text: String,
+        val cardId: Int,
+        val sessionId: String = java.util.UUID.randomUUID().toString(),
+        var exposed: Boolean = false,
         val lane: Int,
         /** 相对整段动画开始的延迟（毫秒），与动画进度同一条时间轴。 */
         val startDelayMs: Long,
@@ -575,6 +576,7 @@ class ReminderMonitorService : Service() {
         val cardWeb = createCardWebView(
             card, showAll = false, restoreAnswerArea = restoreAnswerArea,
             webViewClient = heightClient,
+            exposureType = "midroll_knowledge",
         )
         reminderWebView = cardWeb
         panel.addView(cardWeb, LinearLayout.LayoutParams(-1, dp(120)))
@@ -649,7 +651,7 @@ class ReminderMonitorService : Service() {
         return true
     }
 
-    /** 插屏「直接显示资料」关闭：展示虚拟营销图，点击进入统一详情页 showAdCard。 */
+    /** 插屏营销图不算知识曝光；用户点击后选一次卡进入应用内详情。 */
     private fun showMidrollPromo(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
         val ruleId = rule.optInt("id")
         val metrics = resources.displayMetrics
@@ -662,9 +664,11 @@ class ReminderMonitorService : Service() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             adjustViewBounds = true
             setOnClickListener {
-                // 与通知栏点击 / 开屏详情统一：都走 showAdCard 同一套详情展示
+                // Marketing contains no knowledge preview: choose exactly once on tap.
+                val selected = chooseCard(rule)
                 closeReminder()
-                showAdCard(ruleId, restoreAnswerArea = restoreAnswerArea)
+                if (selected != null) requestKnowledgeDetail(selected.optInt("id", -1))
+                else Toast.makeText(this@ReminderMonitorService, "暂无可展示资料，请打开资料库查看。", Toast.LENGTH_LONG).show()
             }
         }
         overlay.addView(poster, FrameLayout.LayoutParams(posterWidth, -2).apply {
@@ -869,13 +873,8 @@ class ReminderMonitorService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ruleId = rule.optInt("id")
             val cardId = contentCard?.optInt("id") ?: -1
-            val intent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(EXTRA_OPEN_REMINDER, true)
-                putExtra(EXTRA_RULE_ID, ruleId)
-                // 记住这条通知用的是哪张卡，点开时显示同一张
-                putExtra(EXTRA_CARD_ID, cardId)
-            }
+            if (cardId < 0) return false
+            val intent = DetailRequests.intent(this, cardId)
             val pending = PendingIntent.getActivity(
                 this,
                 ruleId + AD_REQUEST_CODE_BASE,
@@ -1108,22 +1107,17 @@ class ReminderMonitorService : Service() {
             if (now < dueAt) continue
             // 「直接显示资料」：气泡文案换成真实卡片内容
             val showContent = modeConfigBool(rule, "floating", "showContent", false)
-            val bubbleText = if (showContent) {
-                chooseCard(rule)
-                    ?.let { plainPreview(it.optString("content"), 16) }
-                    ?.takeIf { it.isNotBlank() }
-            } else {
-                null
-            }
+            val card = chooseCard(rule) ?: continue
+            val bubbleText = if (showContent) plainPreview(card.optString("content"), 16).takeIf { it.isNotBlank() } else null
             val bubbleStyle = resolveBubbleStyle(rule)
-            showRedPacket(ruleId, bubbleText, bubbleStyle)
+            showRedPacket(ruleId, bubbleText, bubbleStyle, card.optInt("id", -1))
             return
         }
     }
 
     /**
      * 悬浮气泡「收起态」的样式（老板 2026-12-17 拍板方案 B，贴近拼多多原文案）：
-     * 只决定收起态长什么样，触发/拖拽/吸边/自动缩边/展开知识卡/✕ 冷却全部沿用原逻辑。
+     * 只决定气泡外观；点击以已绑定真实ID打开应用内详情。
      * 配置在 floating 模式的 config.bubbleStyle：green / pill / orangeRound / redPacket。
      */
     private fun resolveBubbleStyle(rule: JSONObject?): String {
@@ -1144,14 +1138,16 @@ class ReminderMonitorService : Service() {
 
     /**
      * 在目标 App 内飘出悬浮知识气泡：
-     * 收起态是半透明圆形红包（一半露在屏幕外），点击展开成圆角知识卡直接显示资料，
-     * 再点收起。不点击不会消失。
+     * 气泡一开始贴侧边，点击进入Flutter详情，不再创建第二套浮层详情。
      */
     private fun showRedPacket(
         ruleId: String,
         bubbleOverride: String? = null,
         bubbleStyle: String = "green",
+        cardId: Int,
     ): Boolean {
+        fun dp(value: Int) = floatingDp(value)
+        redPacketCloseButton = null
         // 旧气泡还在时先清掉，保证测试/重新出现都能看到
         if (redPacketView != null) removeRedPacket()
         if (!Settings.canDrawOverlays(this)) {
@@ -1192,81 +1188,10 @@ class ReminderMonitorService : Service() {
             }
             // 现有逻辑里 `circleSize` 是「吸附/收起/缩边」用的主宽度；胶囊是横向的，
             // 宽度和高度分开记（redPacketBubbleWidth / Height），吸边定位按宽度算。
-            val circleSize = circleWidth
             redPacketBubbleWidth = circleWidth
             redPacketBubbleHeight = circleHeight
-            redPacketCloseButton = null
-            // 展开态：圆角知识卡（标题行 + 资料内容）
-            val cardWidth = (metrics.widthPixels * 0.82f).toInt().coerceAtMost(dp(430))
-            val rule = readRules().firstOrNull { it.optInt("id").toString() == ruleId }
-            val card = if (rule != null) chooseCard(rule) else randomCard()
-            val content = if (card == null) {
-                "暂无学习资料，去资料库添加一条吧"
-            } else {
-                redPacketCardContent(card)
-            }
-            val web = WebView(this).apply {
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = false
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
-                isVerticalScrollBarEnabled = false
-                overScrollMode = View.OVER_SCROLL_NEVER
-            }
-            val html = redPacketCardHtml(content)
-            web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
-            redPacketWebView = web
-            val header = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(10), dp(2))
-            }
-            header.addView(TextView(this).apply {
-                text = "知识卡"
-                textSize = 12f
-                setTextColor(0xFF34877F.toInt())
-                background = roundedBackground(0xFFDFF3F0.toInt(), dp(10).toFloat())
-                setPadding(dp(10), dp(3), dp(10), dp(3))
-            })
-            header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-            fun iconButton(res: Int, onClick: () -> Unit): ImageButton {
-                return ImageButton(this).apply {
-                    setImageResource(res)
-                    background = null
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setColorFilter(0xFF8A9B99.toInt())
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    setOnClickListener { onClick() }
-                }
-            }
-            // 随机一条
-            header.addView(
-                iconButton(android.R.drawable.ic_menu_rotate) { refreshRedPacketCard() },
-                LinearLayout.LayoutParams(dp(32), dp(32)),
-            )
-            // 收起
-            header.addView(
-                iconButton(android.R.drawable.arrow_down_float) { collapseRedPacket() },
-                LinearLayout.LayoutParams(dp(32), dp(32)),
-            )
-            // 关闭
-            header.addView(
-                iconButton(android.R.drawable.ic_menu_close_clear_cancel) { removeRedPacket() },
-                LinearLayout.LayoutParams(dp(32), dp(32)),
-            )
-            val cardView = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = roundedBackground(0xFFFFFFFF.toInt(), dp(18).toFloat())
-                elevation = dp(10).toFloat()
-                addView(header, LinearLayout.LayoutParams(-1, -2))
-                addView(web, LinearLayout.LayoutParams(-1, dp(230)))
-            }
             val container = FrameLayout(this).apply {
                 addView(circle, FrameLayout.LayoutParams(circleWidth, circleHeight))
-                addView(cardView, FrameLayout.LayoutParams(cardWidth, -2))
-                cardView.visibility = View.GONE
             }
             val params = WindowManager.LayoutParams(
                 circleWidth,
@@ -1274,22 +1199,39 @@ class ReminderMonitorService : Service() {
                 overlayWindowType(),
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                // 刚出现时正常显示（完整、不透明），位置放在屏幕上方偏中，避免被状态栏遮挡
-                x = dp(20)
-                y = (metrics.heightPixels * 0.18f).toInt().coerceAtLeast(dp(120))
+                // Add at the final edge position; never flash at x=20 first.
+                x = floatingEdgeX(false, circleWidth)
+                y = floatingY((metrics.heightPixels * 0.18f).toInt(), circleHeight)
             }
             windowManager.addView(container, params)
             redPacketView = container
-            redPacketCardView = cardView
+            if (bubbleStyle == "green" && !bubbleOverride.isNullOrBlank()) {
+                val exposureSession = java.util.UUID.randomUUID().toString()
+                var exposed = false
+                container.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                        val lock = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+                        if (!exposed && container.isShown && container.isAttachedToWindow && power.isInteractive && !lock.isKeyguardLocked) {
+                            exposed = true
+                            container.post {
+                                if (redPacketView === container) runCatching { cardDb().recordExposure(cardId, "floating_preview", exposureSession) }.onFailure { exposed = false }
+                            }
+                        }
+                        return true
+                    }
+                })
+            }
             redPacketCircleView = circle
             redPacketParams = params
-            redPacketCircleSize = circleSize
-            redPacketCardWidth = cardWidth
-            redPacketExpanded = false
+            floatingCardId = cardId
+            floatingDetailRequested = false
+            floatingRightEdge = false
             redPacketPackage = foregroundPackage
             redPacketRuleId = ruleId
             // 收起态：拖拽换位置 + 轻点展开知识卡
@@ -1302,7 +1244,6 @@ class ReminderMonitorService : Service() {
             var downRawY = 0f
             var dragging = false
             container.setOnTouchListener { view, event ->
-                if (redPacketExpanded) return@setOnTouchListener false
                 if (event.actionMasked == MotionEvent.ACTION_DOWN && isTapOnCloseButton(event)) {
                     // 命中 ✕：由 ✕ 自己的 OnClickListener 处理（关闭 + 冷却），不再展开/拖拽
                     return@setOnTouchListener false
@@ -1335,7 +1276,7 @@ class ReminderMonitorService : Service() {
                         if (dragging) {
                             snapRedPacketToEdge(container, params)
                         } else {
-                            expandRedPacket()
+                            openFloatingDetail()
                         }
                         true
                     }
@@ -1354,13 +1295,14 @@ class ReminderMonitorService : Service() {
 
     /**
      * 绿色气泡：白底绿框圆角卡片「滑1次 / 得余额」+ 下方绿色圆角按钮「滑5次得」+ 内嵌小红包图标，右上角 ✕。
-     * 文案走方案 B 原样保留；点整块 = 展开知识卡（现有 expandRedPacket），点 ✕ = 关闭 + 冷却。
+     * 文案走方案 B 原样保留；点整块打开已绑定资料详情，点 ✕ 关闭。
      * [bubbleOverride] 为「直接显示资料」（showContent）时用于替换标题（真实卡片内容）。
      */
     private fun buildGreenBubble(
         packetBitmap: android.graphics.Bitmap,
         bubbleOverride: String? = null,
     ): View {
+        fun dp(value: Int) = floatingDp(value)
         val card = FrameLayout(this)
         // 白底绿框圆角卡片
         val body = LinearLayout(this).apply {
@@ -1377,7 +1319,7 @@ class ReminderMonitorService : Service() {
         }
         body.addView(TextView(this).apply {
             text = titleLine1
-            textSize = 13f
+            textSize = 13f * 0.8f
             gravity = Gravity.CENTER
             setTextColor(0xFF1A1A1A.toInt())
             maxLines = 2
@@ -1387,7 +1329,7 @@ class ReminderMonitorService : Service() {
         }, LinearLayout.LayoutParams(-1, -2))
         body.addView(TextView(this).apply {
             text = "得余额"
-            textSize = 13f
+            textSize = 13f * 0.8f
             gravity = Gravity.CENTER
             setTextColor(0xFF1A1A1A.toInt())
             includeFontPadding = false
@@ -1406,7 +1348,7 @@ class ReminderMonitorService : Service() {
         }, LinearLayout.LayoutParams(dp(12), dp(12)).apply { rightMargin = dp(3) })
         button.addView(TextView(this).apply {
             text = "滑5次得"
-            textSize = 11f
+            textSize = 11f * 0.8f
             setTextColor(0xFFFFFFFF.toInt())
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
@@ -1417,7 +1359,7 @@ class ReminderMonitorService : Service() {
         // 右上角 ✕：关闭并冷却（沿用现有 removeRedPacket：移除 + 计数/下次间隔照旧）
         val close = TextView(this).apply {
             text = "✕"
-            textSize = 11f
+            textSize = 11f * 0.8f
             gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
             includeFontPadding = false
@@ -1441,10 +1383,11 @@ class ReminderMonitorService : Service() {
 
     /**
      * 浅黄胶囊「余额0.11元 >」：浅黄底、橙红字、右侧 > 箭头。
-     * 点胶囊 → 展开知识卡（现有 expandRedPacket 复用 redPacketCardHtml）。
+     * 点胶囊打开已绑定资料的Flutter详情。
      * 数字 0.11 为示例显示，不做真钱账（方案 B）。
      */
     private fun buildPillBubble(maxWidth: Int): View {
+        fun dp(value: Int) = floatingDp(value)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1453,7 +1396,7 @@ class ReminderMonitorService : Service() {
         }
         row.addView(TextView(this).apply {
             text = "余额0.11元"
-            textSize = 13f
+            textSize = 13f * 0.8f
             setTextColor(0xFFFF5722.toInt())
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
@@ -1461,7 +1404,7 @@ class ReminderMonitorService : Service() {
         }, LinearLayout.LayoutParams(-2, -2))
         row.addView(TextView(this).apply {
             text = ">"
-            textSize = 15f
+            textSize = 15f * 0.8f
             setTextColor(0xFFFF5722.toInt())
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
@@ -1476,6 +1419,7 @@ class ReminderMonitorService : Service() {
     }
 
     private fun measureBubbleWidth(view: View, maxWidth: Int): Int {
+        fun dp(value: Int) = floatingDp(value)
         view.measure(
             View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(dp(48), View.MeasureSpec.AT_MOST),
@@ -1488,17 +1432,18 @@ class ReminderMonitorService : Service() {
         ImageView(this).apply {
             setImageBitmap(packetBitmap)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            background = roundedBackground(0xFFFFF4E5.toInt(), dp(99).toFloat())
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            background = roundedBackground(0xFFFFF4E5.toInt(), floatingDp(99).toFloat())
+            setPadding(floatingDp(6), floatingDp(6), floatingDp(6), floatingDp(6))
         }
 
     /**
      * 橙色圆「看02:29 / 得8000」：橙圆 + 浅黄边 + 左上高光 + 右上红点徽标；
      * 内两行：白字「看02:29」+ 米黄底橙字「得8000」。
      * 「看02:29」先做静态显示（假倒计时，不做真倒计时）；右上红点显示一个红点。
-     * 点圆 → 展开知识卡（现有 expandRedPacket）。
+     * 点圆打开已绑定资料的Flutter详情。
      */
     private fun buildOrangeRoundBubble(): View {
+        fun dp(value: Int) = floatingDp(value)
         val circle = FrameLayout(this)
         // 橙色圆底 + 浅黄边
         circle.background = roundedBackground(0xFFFF6A00.toInt(), dp(99).toFloat(), 0xFFFFE08A.toInt())
@@ -1516,7 +1461,7 @@ class ReminderMonitorService : Service() {
         }
         column.addView(TextView(this).apply {
             text = "看02:29"
-            textSize = 11f
+            textSize = 11f * 0.8f
             setTextColor(0xFFFFFFFF.toInt())
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
@@ -1524,7 +1469,7 @@ class ReminderMonitorService : Service() {
         }, LinearLayout.LayoutParams(-2, -2))
         column.addView(TextView(this).apply {
             text = "得8000"
-            textSize = 11f
+            textSize = 11f * 0.8f
             setTextColor(0xFFE85A00.toInt())
             includeFontPadding = false
             typeface = Typeface.DEFAULT_BOLD
@@ -1704,6 +1649,7 @@ class ReminderMonitorService : Service() {
                 items.add(
                     DanmakuItem(
                         text = text,
+                        cardId = card.optInt("id", -1),
                         lane = lanes[index],
                         startDelayMs = startDelay,
                         durationMs = duration,
@@ -1852,6 +1798,14 @@ class ReminderMonitorService : Service() {
                 )
                 canvas.drawRoundRect(rect, radius, radius, bgPaint)
                 canvas.drawText(item.text, x, baseline, textPaint)
+                if (!item.exposed && x < width && x + item.textWidth > 0 && isShown && isAttachedToWindow) {
+                    val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+                    val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+                    if (power.isInteractive && !keyguard.isKeyguardLocked) {
+                        item.exposed = true
+                        post { runCatching { cardDb().recordExposure(item.cardId, "danmaku", item.sessionId) }.onFailure { item.exposed = false } }
+                    }
+                }
             }
         }
     }
@@ -1859,121 +1813,93 @@ class ReminderMonitorService : Service() {
     private fun snapRedPacketToEdge(view: View, params: WindowManager.LayoutParams) {
         val metrics = resources.displayMetrics
         // 气泡宽度（绿色/橙色圆是正方形，胶囊是横向的），半露出屏幕
-        val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
+        val width = redPacketBubbleWidth.coerceAtLeast(1)
         // 收起形态统一「一半露在屏幕外」：左边缘 -width/2，右边缘 widthPixels-width/2
         val targetX = if (params.x + width / 2 < metrics.widthPixels / 2) {
-            -width / 2
+            floatingEdgeX(false, width)
         } else {
-            metrics.widthPixels - width / 2
+            floatingEdgeX(true, width)
         }
-        params.y = params.y.coerceIn(dp(40), metrics.heightPixels - redPacketBubbleHeight.coerceAtLeast(dp(48)) - dp(120))
+        params.y = floatingY(params.y, redPacketBubbleHeight)
+        floatingRightEdge = params.x + width / 2 >= metrics.widthPixels / 2
+        positionFloatingClose(floatingRightEdge)
         redPacketDragAnimator?.cancel()
         redPacketDragAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
             duration = 180
             addUpdateListener { animator ->
+                if (redPacketView !== view) return@addUpdateListener
                 params.x = animator.animatedValue as Int
                 runCatching { windowManager.updateViewLayout(view, params) }
             }
             start()
         }
         view.alpha = 1f
-    }
-
-    /** 悬浮知识卡展示的正文：完整 Markdown（答案区由模板默认遮住）。 */
-    private fun redPacketCardContent(card: JSONObject): String =
-        card.optString("content")
-
-    /**
-     * 悬浮知识卡的 HTML（浅色卡片模板）。
-     *
-     * 悬浮卡不走「还原答案区」：悬浮模式没有这个开关（只给开屏/插屏/全屏），
-     * 固定走「答案区模糊 + 点击切换」，所以 __RESTORE_ANSWER__ 一律烘死为 false。
-     * 模板里所有占位符都必须在这里替换干净，漏一个（比如这次漏掉的 __RESTORE_ANSWER__）
-     * 就会在页面里留下裸标识符，脚本 ReferenceError，知识卡直接空白。
-     */
-    private fun redPacketCardHtml(content: String): String = loadCardTemplate()
-        .replace("__LAYOUT_SCRIPT__", assets.open("content_layout.js").bufferedReader().use { it.readText() })
-        .replace("__AD_STYLE__", JSONObject.quote(""))
-        .replace("__TAG__", JSONObject.quote(""))
-        .replace("__FONT_SIZE__", "15")
-        .replace("__ALIGN_CLASS__", "start")
-        .replace("__ALIGN__", "start")
-        .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(content)))
-        .replace("__HINT__", JSONObject.quote(""))
-        .replace("__RESTORE_ANSWER__", "false")
-
-    /** 「随机一条」：换一张资料重新渲染知识卡。 */
-    private fun refreshRedPacketCard() {
-        val web = redPacketWebView ?: return
-        val ruleId = redPacketRuleId
-        val rule = readRules().firstOrNull { it.optInt("id").toString() == ruleId }
-        val card = (if (rule != null) chooseCard(rule) else randomCard()) ?: return
-        web.loadDataWithBaseURL(
-            null,
-            redPacketCardHtml(redPacketCardContent(card)),
-            "text/html",
-            "UTF-8",
-            null,
-        )
     }
 
     /** 兼容旧状态调用：不再自动缩到屏幕外。 */
     private fun tuckRedPacketAway() {
         val view = redPacketView ?: return
         val params = redPacketParams ?: return
-        if (redPacketExpanded) return
-        redPacketDragAnimator?.cancel()
-        val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
-        redPacketDragAnimator = ValueAnimator.ofInt(params.x, -width / 2).apply {
-            duration = 320
-            addUpdateListener { animator ->
-                params.x = animator.animatedValue as Int
-                runCatching { windowManager.updateViewLayout(view, params) }
-            }
-            start()
-        }
-        view.alpha = 1f
+        snapRedPacketToEdge(view, params)
     }
 
-    /** 展开：圆形红包收起，显示圆角知识卡（直接展示资料）。 */
-    private fun expandRedPacket() {
-        val view = redPacketView ?: return
-        val circle = redPacketCircleView ?: return
-        val cardView = redPacketCardView ?: return
-        val params = redPacketParams ?: return
-        redPacketExpanded = true
-        circle.visibility = View.GONE
-        cardView.visibility = View.VISIBLE
-        view.alpha = 1f
+    private fun floatingDp(value: Int) = (value * resources.displayMetrics.density * 0.8f).toInt().coerceAtLeast(1)
+    private fun floatingSafeRect(): android.graphics.Rect {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val metrics = windowManager.currentWindowMetrics
+            val inset = metrics.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+            return android.graphics.Rect(inset.left, inset.top, metrics.bounds.width() - inset.right, metrics.bounds.height() - inset.bottom)
+        }
         val metrics = resources.displayMetrics
-        params.width = redPacketCardWidth
-        params.height = WindowManager.LayoutParams.WRAP_CONTENT
-        params.x = dp(16).coerceAtMost(metrics.widthPixels - redPacketCardWidth - dp(16))
-        params.y = params.y.coerceIn(dp(60), (metrics.heightPixels - dp(320)).coerceAtLeast(dp(60)))
+        return android.graphics.Rect(0, dp(28), metrics.widthPixels, (metrics.heightPixels - dp(48)).coerceAtLeast(dp(28)))
+    }
+    private fun floatingY(y: Int, height: Int): Int {
+        val safe = floatingSafeRect()
+        return y.coerceIn(safe.top, (safe.bottom - height).coerceAtLeast(safe.top))
+    }
+    private fun floatingEdgeX(right: Boolean, width: Int): Int {
+        val safe = floatingSafeRect()
+        // Keep half-hidden behavior; close is moved into the visible half.
+        return if (right) safe.right - width / 2 else safe.left - width / 2
+    }
+    private fun positionFloatingClose(right: Boolean) {
+        val close = redPacketCloseButton ?: return
+        val layout = close.layoutParams as? FrameLayout.LayoutParams ?: return
+        layout.gravity = Gravity.TOP or (if (right) Gravity.START else Gravity.END)
+        layout.leftMargin = if (right) floatingDp(2) else 0
+        layout.rightMargin = if (right) 0 else floatingDp(2)
+        close.layoutParams = layout
+    }
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val view = redPacketView ?: return
+        val params = redPacketParams ?: return
+        redPacketDragAnimator?.cancel()
+        val right = floatingRightEdge
+        params.x = floatingEdgeX(right, redPacketBubbleWidth)
+        params.y = floatingY(params.y, redPacketBubbleHeight)
+        positionFloatingClose(right)
         runCatching { windowManager.updateViewLayout(view, params) }
-        // 只有展开过才计入间隔与每日次数；不点击就一直在
-        val ruleId = redPacketRuleId
-        if (ruleId != null) {
-            lastRedPacketAt[ruleId] = System.currentTimeMillis()
-            redPacketCount[ruleId] = (redPacketCount[ruleId] ?: 0) + 1
-        }
     }
 
-    /** 收起：回到一半露在屏幕外的半透明圆形红包。 */
-    private fun collapseRedPacket() {
-        val view = redPacketView ?: return
-        val circle = redPacketCircleView ?: return
-        val cardView = redPacketCardView ?: return
-        val params = redPacketParams ?: return
-        redPacketExpanded = false
-        cardView.visibility = View.GONE
-        circle.visibility = View.VISIBLE
-        view.alpha = 1f
-        val width = redPacketBubbleWidth.coerceAtLeast(dp(48))
-        params.width = width
-        params.height = redPacketBubbleHeight.coerceAtLeast(width)
-        params.x = -width / 2
-        runCatching { windowManager.updateViewLayout(view, params) }
+    private fun openFloatingDetail() {
+        if (floatingDetailRequested || floatingCardId < 0) return
+        floatingDetailRequested = true
+        requestKnowledgeDetail(floatingCardId, redPacketRuleId?.toIntOrNull() ?: -1)
+        removeRedPacket()
+    }
+
+    /** Called only by an explicit detail tap, never by timers or preloads. */
+    private fun requestKnowledgeDetail(cardId: Int, ruleId: Int = -1) {
+        if (cardId < 0) return
+        val request = DetailRequests.intent(this, cardId, ruleId)
+        DetailRequests.accept(this, request)
+        // BAL can silently reject a launch. Always offer a user-controlled recovery;
+        // the exact request remains durable until Flutter acknowledges it.
+        Toast.makeText(this, "正在打开知识详情；若未打开，请手动打开广告学习法恢复该资料。", Toast.LENGTH_LONG).show()
+        runCatching { startActivity(request) }.onFailure {
+            Toast.makeText(this, "系统未允许打开，请手动打开广告学习法查看刚才的资料。", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun removeRedPacket() {
@@ -1984,13 +1910,12 @@ class ReminderMonitorService : Service() {
         redPacketDragAnimator = null
         redPacketPackage = ""
         redPacketRuleId = null
-        redPacketCardView = null
         redPacketCircleView = null
         redPacketCloseButton = null
         redPacketBubbleWidth = 0
         redPacketBubbleHeight = 0
         redPacketParams = null
-        redPacketExpanded = false
+        floatingCardId = -1
         val view = redPacketView ?: return
         redPacketView = null
         if (view.isAttachedToWindow) {
@@ -2277,41 +2202,6 @@ class ReminderMonitorService : Service() {
         if (isQuietHours(System.currentTimeMillis())) return false
         val card = chooseCard(rule) ?: return false
         return displayCard(card, rule, mode = "onOpen", adStyle = "splash")
-    }
-
-    /**
-     * 详情页统一入口（通知栏点击 / 插屏广告「立即领取」共用）：
-     * 用原生知识卡展示该规则资料，按记录下的卡片 id 优先显示通知里那一张，否则按规则数据源抽一张。
-     * 统一使用 mode="notification"，关闭策略与 closeReminder 的重置逻辑与通知入口保持一致。
-     */
-    fun showAdCard(ruleId: Int, cardId: Int = -1, restoreAnswerArea: Boolean? = null) {
-        val rules = readRules()
-        val rule = if (ruleId >= 0) rules.firstOrNull { it.optInt("id") == ruleId } else null
-        val now = System.currentTimeMillis()
-        val pinned = if (cardId >= 0) {
-            cardDb().byId(cardId)
-        } else {
-            null
-        }
-        // 通知里记录的那张卡若正处于「已记住」冷却期，则不再展示这张卡（不另抽一张顶替）
-        val card = when {
-            pinned != null -> pinned
-                .takeIf { isCardVisible(it, now) }
-
-            rule != null -> chooseCard(rule, now)
-            else -> cardDb().draw(null, 1, now).firstOrNull()
-        }
-        if (card == null) return
-        val displayRule = rule ?: JSONObject().apply {
-            put("id", -1)
-            put("source", "random")
-        }
-        displayCard(
-            card, displayRule,
-            mode = if (rule != null) "notification" else "",
-            showTopBar = false,
-            restoreAnswerArea = restoreAnswerArea,
-        )
     }
 
     private fun displayCard(
@@ -2612,10 +2502,7 @@ class ReminderMonitorService : Service() {
                 remember.isEnabled = false
                 details.isEnabled = false
                 closeReminder()
-                // Reuse the existing generic detail renderer, pin the captured
-                // card (including remembered cards), never draw another card.
-                displayCard(card, rule, mode = "", showTopBar = false,
-                    restoreAnswerArea = restoreAnswerArea)
+                requestKnowledgeDetail(displayedId)
             }
             // Inside the content panel, in normal flow after the scrolling body:
             // no overlay, screen-bottom toolbar, fixed height or button padding.
@@ -2810,6 +2697,7 @@ class ReminderMonitorService : Service() {
         restoreAnswerArea: Boolean = false,
         webViewClient: android.webkit.WebViewClient? = null,
         adStyle: String = "",
+        exposureType: String = adStyle.ifBlank { "knowledge_overlay" },
     ): WebView {
         val web = WebView(this)
         web.setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -2834,7 +2722,51 @@ class ReminderMonitorService : Service() {
             }
         }, "Huanri")
         // 先设 webViewClient 再渲染，保证首次 loadData 的 onPageFinished 能回调到
-        if (webViewClient != null) web.webViewClient = webViewClient
+        val exposureSession = java.util.UUID.randomUUID().toString()
+        var recorded = false
+        var pageReady = false
+        val screen = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val lock = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        fun opaqueAncestors(): Boolean {
+            var current: View? = web
+            while (current != null) {
+                if (current.alpha <= 0f) return false
+                current = current.parent as? View
+            }
+            return true
+        }
+        fun visible() = web.isAttachedToWindow && web.isShown && web.width > 0 && web.height > 0 &&
+            opaqueAncestors() && screen.isInteractive && !lock.isKeyguardLocked &&
+            web.getGlobalVisibleRect(android.graphics.Rect()) && reminderWebView === web
+        web.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (pageReady && !recorded && visible()) {
+                    // onPageCommitVisible prevents counting a blank preload. A visual
+                    // state callback waits for the committed content to be drawable.
+                    recorded = true
+                    web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            if (!visible()) { recorded = false; return }
+                            runCatching { cardDb().recordExposure(card.optInt("id", -1), exposureType, exposureSession) }
+                                .onFailure { recorded = false }
+                        }
+                    })
+                }
+                return true
+            }
+        })
+        web.webViewClient = object : android.webkit.WebViewClient() {
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                view.evaluateJavascript("(function(){var c=document.getElementById('content');return !!c && (c.innerText.trim().length>0 || !!c.querySelector('img,video,audio'));})()") { value ->
+                    pageReady = value == "true"
+                    view.invalidate()
+                }
+            }
+            override fun onPageFinished(view: WebView, url: String) { webViewClient?.onPageFinished(view, url) }
+            override fun onReceivedError(view: WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                if (request.isForMainFrame) pageReady = false
+            }
+        }
         renderCardWebView(
             web, card,
             showAll = showAll,
@@ -3034,14 +2966,13 @@ class ReminderMonitorService : Service() {
                 if (redPacketView != null) removeRedPacket()
                 redPacketRuleId = rule.optInt("id").toString()
                 val showContent = modeConfigBool(rule, "floating", "showContent", false)
+                val card = chooseCard(rule) ?: return
                 val bubble = if (showContent) {
-                    chooseCard(rule)
-                        ?.let { plainPreview(it.optString("content"), 16) }
-                        ?.takeIf { it.isNotBlank() }
+                    plainPreview(card.optString("content"), 16).takeIf { it.isNotBlank() }
                 } else {
                     null
                 }
-                showRedPacket(redPacketRuleId.orEmpty(), bubble, resolveBubbleStyle(rule))
+                showRedPacket(redPacketRuleId.orEmpty(), bubble, resolveBubbleStyle(rule), card.optInt("id", -1))
             }
             "notification" -> postAdNotification(rule)
             "revive" -> showReviveCard(rule)
@@ -3377,13 +3308,6 @@ class ReminderMonitorService : Service() {
         @Volatile
         private var activeInstance: ReminderMonitorService? = null
 
-        /** 通知点击：让运行中的服务用原生卡展示资料（按规则数据源抽卡）。 */
-        fun showAdCardFromNotification(ruleId: Int, cardId: Int = -1): Boolean {
-            val service = activeInstance ?: return false
-            service.handler.post { service.showAdCard(ruleId, cardId) }
-            return true
-        }
-
         /** 手动测试某个广告模式（绕过免打扰与随机延迟，用界面上当前的配置）。 */
         fun testAdMode(mode: String, configJson: String): Boolean {
             val service = activeInstance ?: return false
@@ -3391,12 +3315,13 @@ class ReminderMonitorService : Service() {
             return true
         }
 
-        /** 立即展开当前悬浮气泡的知识卡（等价点击气泡后的 expandRedPacket），用于测试。 */
-        fun expandFloatingCard(): Boolean {
-            val service = activeInstance ?: return false
-            return service.handler.post {
-                if (service.redPacketView != null && !service.redPacketExpanded) {
-                    service.expandRedPacket()
+        fun detailConsumed(ruleId: Int) {
+            val service = activeInstance ?: return
+            service.handler.post {
+                if (ruleId >= 0) {
+                    val key = ruleId.toString()
+                    service.lastRedPacketAt[key] = System.currentTimeMillis()
+                    service.redPacketCount[key] = (service.redPacketCount[key] ?: 0) + 1
                 }
             }
         }

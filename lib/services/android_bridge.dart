@@ -11,11 +11,22 @@ class InstalledApplication {
 
 class AndroidBridge {
   static const MethodChannel _channel = MethodChannel('cn.huanri.app/android');
+  static Future<Map<Object?, Object?>?> pendingDetail() =>
+      _channel.invokeMapMethod<Object?, Object?>('pendingDetail');
+  static Future<void> acknowledgeDetail(String requestId) => _channel
+      .invokeMethod<void>('acknowledgeDetail', {'requestId': requestId});
+  static Future<void> closeDetail(String requestId) =>
+      _channel.invokeMethod<void>('closeDetail', {'requestId': requestId});
+  static void Function()? onDetailAvailable;
 
   static void registerReviewHandler(
       Future<void> Function(int? cardId) onReviewed,
       {void Function(int ruleId)? onOpenReminder}) {
     _channel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'detailAvailable') {
+        onDetailAvailable?.call();
+        return;
+      }
       if (call.method == 'openReminder') {
         final Object? args = call.arguments;
         int ruleId = -1;
@@ -117,12 +128,6 @@ class AndroidBridge {
         'config': jsonEncode(config),
       },
     );
-    return ok ?? false;
-  }
-
-  /// 立即展开当前悬浮气泡的知识卡（等价点击悬浮气泡后的 expandRedPacket），用于验证点击行为。
-  Future<bool> expandFloatingCard() async {
-    final bool? ok = await _channel.invokeMethod<bool>('expandFloatingCard');
     return ok ?? false;
   }
 

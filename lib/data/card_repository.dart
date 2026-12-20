@@ -8,7 +8,7 @@ import '../domain/models.dart';
 class CardRepository {
   CardRepository(this.db);
   final Database db;
-  static const schemaVersion = 2;
+  static const schemaVersion = 3;
   static const maxPageSize = 60;
   static const cacheByteLimit = 2 * 1024 * 1024;
   final LinkedHashMap<int, StudyCard> _cache = LinkedHashMap();
@@ -31,6 +31,7 @@ class CardRepository {
               for (final sql in _schema) {
                 await db.execute(sql);
               }
+              await _createExposureSchema(db);
             },
             onUpgrade: (db, old, version) async {
               if (old < 2) {
@@ -46,6 +47,7 @@ class CardRepository {
                   await db.execute(sql);
                 }
               }
+              if (old < 3) await _createExposureSchema(db);
             },
             onDowngrade: (db, old, version) async {
               throw StateError('数据库版本 $old 高于当前支持版本 $version');
@@ -66,6 +68,35 @@ class CardRepository {
     'CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)',
     'CREATE TABLE migration_units(name TEXT PRIMARY KEY)',
   ];
+
+  static Future<void> _createExposureSchema(DatabaseExecutor db) async {
+    await db.execute(
+        'CREATE TABLE knowledge_exposures(session_id TEXT PRIMARY KEY, card_id INTEGER NOT NULL, ad_type TEXT NOT NULL, visible_at INTEGER NOT NULL)');
+    await db.execute(
+        'CREATE INDEX exposures_card_time ON knowledge_exposures(card_id,visible_at)');
+    await db.insert(
+        'meta',
+        {
+          'key': 'exposureStartedAt',
+          'value': '${DateTime.now().millisecondsSinceEpoch}'
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  Future<Map<String, Object?>> detailStatistics(int id) async {
+    final exposure = (await db.rawQuery(
+            'SELECT COUNT(*) exposure_count, MIN(visible_at) first_visible_at, MAX(visible_at) last_visible_at FROM knowledge_exposures WHERE card_id=?',
+            [id]))
+        .single;
+    final review =
+        await db.query('review_records', where: 'card_id=?', whereArgs: [id]);
+    return {
+      ...exposure,
+      if (review.isNotEmpty) ...review.single,
+      'started_at': int.tryParse(await meta('exposureStartedAt') ?? '')
+    };
+  }
+
   void invalidate() {
     _cache.clear();
     _cacheBytes = 0;
@@ -294,7 +325,13 @@ class CardRepository {
       for (var start = 0; start < values.length; start += 300) {
         final chunk = values.skip(start).take(300).toList();
         final marks = List.filled(chunk.length, '?').join(',');
-        for (final table in ['favorites', 'notes', 'review_records', 'cards']) {
+        for (final table in [
+          'favorites',
+          'notes',
+          'review_records',
+          'knowledge_exposures',
+          'cards'
+        ]) {
           await txn.delete(table,
               where: '${table == 'cards' ? 'id' : 'card_id'} IN ($marks)',
               whereArgs: chunk);
@@ -313,7 +350,12 @@ class CardRepository {
         'SELECT id FROM cards${clause.isEmpty ? '' : ' WHERE $clause'}';
     final values = args(search: search, tag: tag);
     await db.transaction((txn) async {
-      for (final table in ['favorites', 'notes', 'review_records']) {
+      for (final table in [
+        'favorites',
+        'notes',
+        'review_records',
+        'knowledge_exposures'
+      ]) {
         await txn.rawDelete(
             'DELETE FROM $table WHERE card_id IN ($selection)', values);
       }

@@ -146,6 +146,12 @@ class CardDatabase(private val path: String, private val expectedVersion: Int = 
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
+    fun recordExposure(id: Int, adType: String, sessionId: String, now: Long = System.currentTimeMillis()) {
+        val db = database() ?: return
+        // Unique session is the deduplication boundary, not a callback or hit count.
+        db.execSQL("INSERT OR IGNORE INTO knowledge_exposures(session_id,card_id,ad_type,visible_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM cards WHERE id=?)",
+            arrayOf<Any>(sessionId, id, adType, now, id))
+    }
     override fun close() { connection?.close(); connection = null }
-    companion object { const val SCHEMA_VERSION = 2 }
+    companion object { const val SCHEMA_VERSION = 3 }
 }

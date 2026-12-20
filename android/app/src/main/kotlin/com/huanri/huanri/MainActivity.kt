@@ -109,14 +109,13 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** 通知栏广告被点击：打开 App 并用原生悬浮卡展示该规则配置的学习资料。 */
+    /** Only user-driven exact-ID intents enter the Flutter detail mailbox. */
     private fun dispatchOpenReminder() {
         val intent = pendingOpenReminder ?: return
         if (!intent.getBooleanExtra(ReminderMonitorService.EXTRA_OPEN_REMINDER, false)) return
         pendingOpenReminder = null
-        val ruleId = intent.getIntExtra(ReminderMonitorService.EXTRA_RULE_ID, -1)
-        val cardId = intent.getIntExtra(ReminderMonitorService.EXTRA_CARD_ID, -1)
-        ReminderMonitorService.showAdCardFromNotification(ruleId, cardId)
+        DetailRequests.accept(this, intent)
+        if (::channel.isInitialized) channel.invokeMethod("detailAvailable", null)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -126,6 +125,16 @@ class MainActivity : FlutterActivity() {
         channel.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "pendingDetail" -> result.success(DetailRequests.pending(this))
+                    "closeDetail" -> {
+                        DetailRequests.close(this, call.argument<String>("requestId").orEmpty())
+                        result.success(null)
+                    }
+                    "acknowledgeDetail" -> {
+                        val rule = DetailRequests.acknowledge(this, call.argument<String>("requestId").orEmpty())
+                        if (rule != null) ReminderMonitorService.detailConsumed(rule)
+                        result.success(null)
+                    }
                     "hasUsageAccess" -> result.success(hasUsageAccess())
                     "hasAccessibilityServiceEnabled" -> result.success(hasAccessibilityServiceEnabled())
                     "hasOverlayPermission" -> result.success(Settings.canDrawOverlays(this))
@@ -183,9 +192,6 @@ class MainActivity : FlutterActivity() {
                             runOnUiThread { result.success(issue) }
                         }.start()
                     }
-                    "expandFloatingCard" -> result.success(
-                        ReminderMonitorService.expandFloatingCard()
-                    )
                     "pickAudioFile" -> openAudioPicker(result)
                     "setBootAutoStart" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false

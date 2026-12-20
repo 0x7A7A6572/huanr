@@ -9,6 +9,7 @@ import '../services/media_store.dart';
 import '../services/url_opener.dart';
 
 import 'assistant_page.dart';
+import 'card_detail_page.dart';
 import 'content_pack_page.dart';
 import 'link_import_page.dart';
 import 'markdown_view.dart';
@@ -1095,7 +1096,7 @@ class _CardsPageState extends State<CardsPage> {
               }
             });
           } else {
-            _editCard(context, card);
+            Navigator.push<void>(context, MaterialPageRoute(builder: (_) => CardDetailPage(store: widget.store, cardId: card.id)));
           }
         },
         onLongPress: () => setState(() {
@@ -2322,22 +2323,6 @@ class _RuleFormPageState extends State<RuleFormPage> {
               const Divider(height: 26, color: orcaBorder),
               closeSection,
             ],
-            if (type == TriggerType.floating)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  // 直接展开知识卡（等价悬浮气泡点击后 expandRedPacket），
-                  // 用来和「立即测试」配合验证三挂件的点击行为
-                  onPressed: () => bridge.expandFloatingCard(),
-                  icon: const Icon(Icons.article_outlined, size: 16),
-                  label: const Text('直接看知识卡'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: ink,
-                    visualDensity: VisualDensity.compact,
-                    textStyle: const TextStyle(fontSize: 13),
-                  ),
-                ),
-              ),
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
