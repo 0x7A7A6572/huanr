@@ -125,6 +125,47 @@ class _CardDetailPageState extends State<CardDetailPage> {
   Widget spaced(Widget child) =>
       Padding(padding: const EdgeInsets.only(bottom: 16), child: child);
 
+  /// 正文卡片：和开屏知识区域一致，卡内带一对浅色大引号装饰。引号铺在正文之下，
+  /// 外面包 IgnorePointer，因此不遮挡文字、不影响正文独立滚动与点击。
+  Widget splashBodyCard({required String tag, required Widget child}) {
+    final theme = SplashTheme.forTag(tag);
+    final quoteStyle = TextStyle(
+      fontSize: 72,
+      height: 1,
+      fontWeight: FontWeight.w700,
+      color: theme.brand.withValues(alpha: 0.10),
+    );
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: orcaCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: orcaBorder),
+      ),
+      child: Stack(children: <Widget>[
+        Positioned.fill(
+          child: IgnorePointer(
+            child: Stack(children: <Widget>[
+              Align(
+                alignment: Alignment.topLeft,
+                child: Text('\u201C',
+                    key: const ValueKey('detail-quote-open'),
+                    style: quoteStyle),
+              ),
+              Align(
+                alignment: Alignment.bottomRight,
+                child: Text('\u201D',
+                    key: const ValueKey('detail-quote-close'),
+                    style: quoteStyle),
+              ),
+            ]),
+          ),
+        ),
+        child,
+      ]),
+    );
+  }
+
   Widget infoAction() => IconButton(
       onPressed: explain,
       tooltip: '复习与统计说明',
@@ -320,9 +361,9 @@ class _CardDetailPageState extends State<CardDetailPage> {
                                 spaced(SizedBox(
                                     key: const ValueKey('detail-body-card'),
                                     height: bodyHeight,
-                                    child: section(
-                                        '正文',
-                                        Expanded(
+                                    child: splashBodyCard(
+                                        tag: card!.tag,
+                                        child: SizedBox.expand(
                                             child: Scrollbar(
                                                 child: SingleChildScrollView(
                                                     key: const ValueKey(
@@ -330,8 +371,9 @@ class _CardDetailPageState extends State<CardDetailPage> {
                                                     padding:
                                                         const EdgeInsets.only(
                                                             right: 4),
-                                                    child: MarkdownView(
-                                                        card!.content))))))),
+                                                    child: SplashKnowledgeView(
+                                                        data: card!.content,
+                                                        tag: card!.tag))))))),
                                 spaced(section('复习时间线', reviewProcess(),
                                     action: infoAction())),
                                 spaced(section(

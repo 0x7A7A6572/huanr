@@ -730,3 +730,187 @@ class _MarkdownMediaState extends State<_MarkdownMedia> {
     );
   }
 }
+
+/// 开屏知识区域的标题匹配结果：范围指向未经改写的原文索引，和
+/// android/app/src/main/assets/content_layout.js 的 matchTitle 保持一致。
+class SplashTitleMatch {
+  const SplashTitleMatch({
+    required this.start,
+    required this.end,
+    required this.text,
+  });
+
+  final int start;
+  final int end;
+  final String text;
+}
+
+/// 与 content_layout.js 的 matchTitle 同规则的 Dart 实现：详情页复用开屏知识区
+/// 的标题抽取逻辑，跳过代码块、答案围栏、媒体与列表，不会改写原文。
+SplashTitleMatch? matchSplashTitle(String source) {
+  final List<SplashTitleMatch> lines = <SplashTitleMatch>[];
+  String code = '';
+  bool answer = false;
+  for (final Match m in RegExp(r'[^\n]*(?:\n|$)').allMatches(source)) {
+    final String raw = m.group(0)!;
+    if (raw.isEmpty) continue;
+    final String text = raw.replaceFirst(RegExp(r'\r?\n$'), '');
+    final String t = text.trim();
+    final RegExpMatch? fence = RegExp(r'^\s*(`{3,}|~{3,})').firstMatch(text);
+    if (fence != null) {
+      final String mark = fence.group(1)![0];
+      if (code.isEmpty) {
+        code = mark;
+      } else if (code == mark) {
+        code = '';
+      }
+      continue;
+    }
+    if (code.isNotEmpty) continue;
+    if (RegExp(r'^\s*:::\s*answer\b', caseSensitive: false)
+        .hasMatch(text)) {
+      answer = true;
+      continue;
+    }
+    if (answer) {
+      if (t == ':::') answer = false;
+      continue;
+    }
+    if (t.isNotEmpty) {
+      lines.add(SplashTitleMatch(
+          start: m.start, end: m.start + text.length, text: text));
+    }
+  }
+  for (int i = 0; i < lines.length; i++) {
+    final RegExpMatch? h =
+        RegExp(r'^ {0,3}#{1,6}[ \t]+(.+?)\s*#*\s*$').firstMatch(lines[i].text);
+    if (h != null && h.group(1)!.trim().isNotEmpty) return lines[i];
+    if (i + 1 < lines.length &&
+        RegExp(r'^\r?\n$')
+            .hasMatch(source.substring(lines[i].end, lines[i + 1].start)) &&
+        RegExp(r'^ {0,3}(?:=+|-+)\s*$').hasMatch(lines[i + 1].text) &&
+        !RegExp(r'^[>#|`~*+\-]').hasMatch(lines[i].text.trim())) {
+      return SplashTitleMatch(
+          start: lines[i].start,
+          end: lines[i + 1].end,
+          text: lines[i].text);
+    }
+  }
+  if (lines.isEmpty) return null;
+  final SplashTitleMatch first = lines.first;
+  final String t = first.text.trim();
+  if (source.substring(0, first.start).trim().isNotEmpty ||
+      t.runes.length > 48 ||
+      RegExp(r'^[>#|`~*+\-\[!:@]').hasMatch(t) ||
+      RegExp(r'^\d+[.)、]').hasMatch(t) ||
+      RegExp(r'[。！？!?；;]$').hasMatch(t) ||
+      lines.length < 2) {
+    return null;
+  }
+  if (RegExp(r"^[A-Za-z][A-Za-z '\u2019.\-]{0,39}$").hasMatch(t)) return first;
+  if (t.runes.length <= 28 &&
+      !RegExp(r'[，,。！？!?；;：:]$').hasMatch(t)) {
+    return first;
+  }
+  return null;
+}
+
+/// 开屏知识区域按分类取色，和 content_layout.js 的 theme() 及
+/// reminder_card.html 的 CSS 变量一致（词汇蓝 / 法律红 / 通用绿）。
+class SplashTheme {
+  const SplashTheme({required this.brand, required this.tint});
+
+  final Color brand;
+  final Color tint;
+
+  static const SplashTheme general =
+      SplashTheme(brand: Color(0xFF276C65), tint: Color(0xFFE0EFE9));
+  static const SplashTheme vocabulary =
+      SplashTheme(brand: Color(0xFF275C87), tint: Color(0xFFE0EDF7));
+  static const SplashTheme law =
+      SplashTheme(brand: Color(0xFF7A3B36), tint: Color(0xFFF4E6DF));
+
+  static SplashTheme forTag(String tag) {
+    if (RegExp(r'法律|法规|法典').hasMatch(tag)) return law;
+    if (RegExp(r'英语|词汇|四级|六级|考研').hasMatch(tag)) return vocabulary;
+    return general;
+  }
+}
+
+/// 正文卡片内容：和开屏知识区域一样，先把标题抽出来套用标题样式，
+/// 剩余部分仍走统一的 Markdown 渲染（答案区、媒体、滚动都不受影响）。
+class SplashKnowledgeView extends StatelessWidget {
+  const SplashKnowledgeView({
+    required this.data,
+    this.tag = '',
+    this.fontSize = 15,
+    this.color = ink,
+    super.key,
+  });
+
+  final String data;
+  final String tag;
+  final double fontSize;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final SplashTitleMatch? match = matchSplashTitle(data);
+    if (match == null) {
+      return MarkdownView(data, fontSize: fontSize, color: color);
+    }
+    final String title = match.text
+        .replaceFirst(RegExp(r'^ {0,3}#{1,6}[ \t]+'), '')
+        .replaceFirst(RegExp(r'[ \t]*#*[ \t]*$'), '')
+        .trim();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _SplashTitle(
+          title: title,
+          theme: SplashTheme.forTag(tag),
+          fontSize: fontSize,
+        ),
+        MarkdownView(
+          data.substring(match.end),
+          fontSize: fontSize,
+          color: color,
+        ),
+      ],
+    );
+  }
+}
+
+class _SplashTitle extends StatelessWidget {
+  const _SplashTitle({
+    required this.title,
+    required this.theme,
+    required this.fontSize,
+  });
+
+  final String title;
+  final SplashTheme theme;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(vertical: fontSize * 0.72),
+      margin: EdgeInsets.only(bottom: fontSize * 0.8),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: theme.brand, width: 2)),
+      ),
+      child: Text(
+        title,
+        key: const ValueKey('detail-splash-title'),
+        style: TextStyle(
+          fontSize: fontSize + 12,
+          height: 1.28,
+          fontWeight: FontWeight.w700,
+          color: theme.brand,
+        ),
+      ),
+    );
+  }
+}
