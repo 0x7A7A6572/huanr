@@ -1,7 +1,7 @@
 name: huanri
 description: 广告学习法 —— 把广告抓注意力的手法用在学习上
 publish_to: 'none'
-version: 0.3.3+6
+version: 0.3.5+8
 
 environment:
   sdk: '>=3.3.0 <4.0.0'

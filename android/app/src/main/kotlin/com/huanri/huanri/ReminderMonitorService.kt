@@ -2399,6 +2399,31 @@ class ReminderMonitorService : Service() {
     }
 
     /**
+     * 大引号装饰：开屏与全屏广告共用同一套背景层引号，位置与之前引号背景一致（左上/右下），
+     * 半透明绘制在背景层，不遮挡上层卡片正文。
+     */
+    private fun addQuoteDecor(host: FrameLayout, color: Int = 0x2EFFFFFF.toInt()) {
+        host.addView(TextView(this).apply {
+            text = "\u201C"
+            textSize = 260f
+            setTextColor(color)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(10), dp(30), 0, 0)
+            includeFontPadding = false
+        }, FrameLayout.LayoutParams(-1, -1))
+        host.addView(TextView(this).apply {
+            text = "\u201D"
+            textSize = 260f
+            setTextColor(color)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.BOTTOM or Gravity.END
+            setPadding(0, 0, dp(10), dp(40))
+            includeFontPadding = false
+        }, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /**
      * 开屏默认背景：本地渐变底图 + 大引号装饰 + 轻微遮罩。
      * 不联网、不依赖第三方图片服务；正文面板半透明覆盖其上，保证知识卡文字可读。
      */
@@ -2408,28 +2433,23 @@ class ReminderMonitorService : Service() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = "开屏背景"
         }, FrameLayout.LayoutParams(-1, -1))
-        addView(TextView(this@ReminderMonitorService).apply {
-            text = "\u201C"
-            textSize = 260f
-            setTextColor(0x2EFFFFFF.toInt())
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(10), dp(30), 0, 0)
-            includeFontPadding = false
-        }, FrameLayout.LayoutParams(-1, -1))
-        addView(TextView(this@ReminderMonitorService).apply {
-            text = "\u201D"
-            textSize = 260f
-            setTextColor(0x2EFFFFFF.toInt())
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.BOTTOM or Gravity.END
-            setPadding(0, 0, dp(10), dp(40))
-            includeFontPadding = false
-        }, FrameLayout.LayoutParams(-1, -1))
+        addQuoteDecor(this)
         // 轻微遮罩：压住背景高光，正文与按钮仍由上层半透明白面板承载。
         addView(View(this@ReminderMonitorService).apply {
             setBackgroundColor(0x1F000000)
         }, FrameLayout.LayoutParams(-1, -1))
+        addView(content, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /**
+     * 全屏广告背景层：保持原有浅色背景（0xFFF5F7F6）与布局不变，
+     * 仅在背景层叠加与开屏一致的大引号装饰；浅色底上用深色半透明引号保证可见。
+     */
+    private fun rewardedQuoteBackgroundHost(content: View): View = FrameLayout(this).apply {
+        addView(View(this@ReminderMonitorService).apply {
+            setBackgroundColor(0xFFF5F7F6.toInt())
+        }, FrameLayout.LayoutParams(-1, -1))
+        addQuoteDecor(this, 0x1A000000.toInt())
         addView(content, FrameLayout.LayoutParams(-1, -1))
     }
 
@@ -2451,10 +2471,11 @@ class ReminderMonitorService : Service() {
         }
         val panelColor = 0xFFFFFFFF.toInt()
         val isSplash = adStyle == "splash"
+        val isRewarded = adStyle == "rewarded"
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            // 开屏背景图铺满整屏，卡片容器自身透明；其余模式保持原浅灰底不变。
-            background = if (isSplash) null else roundedBackground(0xFFF5F7F6.toInt(), 0f)
+            // 开屏/全屏广告背景由外层背景宿主承载，卡片容器自身透明；其余模式保持原浅灰底不变。
+            background = if (isSplash || isRewarded) null else roundedBackground(0xFFF5F7F6.toInt(), 0f)
             setPadding(0, dp(6), 0, dp(6))
         }
         applyFullScreenInsets(container)
@@ -2550,7 +2571,9 @@ class ReminderMonitorService : Service() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(22), dp(20), dp(22), dp(18))
+            // 开屏卡片四周统一外边距；其它模式保持原内边距不变。
+            if (isSplash) setPadding(dp(20), dp(20), dp(20), dp(20))
+            else setPadding(dp(22), dp(20), dp(22), dp(18))
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2561,6 +2584,15 @@ class ReminderMonitorService : Service() {
                 if (isSplash) 0xE6FFFFFF.toInt() else panelColor,
                 dp(24).toFloat(),
             )
+            if (isSplash) {
+                // 四角统一裁剪：WebView 顶部与底部操作区都在卡片内，不露出直角。
+                clipToOutline = true
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(24).toFloat())
+                    }
+                }
+            }
         }
         // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片/答案区），原生 TextView 无法渲染富文本
         // 直显模式：内容与答案一次性全部展示；普通模式仍由答案区模糊遮挡、点击查看答案区；
@@ -2717,13 +2749,17 @@ class ReminderMonitorService : Service() {
         }
         reminderActionArea = actionArea
         reminderAccent = accent
-        // 广告底部应用标识，位于滚动正文之外。
+        // 广告底部应用标识，位于滚动正文之外。开屏改为与「跳过」胶囊一致的
+        // 半透明深色背景 + 白字，图标用桌面 ic_launcher（鸟形 logo），不使用旧占位笑脸。
         if (adStyle == "rewarded" || adStyle == "splash") {
             val brandBar = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = roundedBackground(0xFFFFFFFF.toInt(), dp(16).toFloat())
+                background = roundedBackground(
+                    if (isSplash) 0x66000000 else 0xFFFFFFFF.toInt(),
+                    dp(if (isSplash) 18 else 16).toFloat(),
+                )
             }
             val logo = ImageView(this).apply { setImageResource(R.mipmap.ic_launcher) }
             brandBar.addView(logo, LinearLayout.LayoutParams(dp(34), dp(34)))
@@ -2734,7 +2770,7 @@ class ReminderMonitorService : Service() {
             nameBox.addView(TextView(this).apply {
                 text = "广告学习法"
                 textSize = 13f
-                setTextColor(0xFF2D2D2D.toInt())
+                setTextColor(if (isSplash) 0xFFFFFFFF.toInt() else 0xFF2D2D2D.toInt())
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
             })
             brandBar.addView(nameBox, LinearLayout.LayoutParams(0, -2, 1f))
@@ -2746,7 +2782,11 @@ class ReminderMonitorService : Service() {
         }
         reminderCard = card
         reviewEventSession = java.util.UUID.randomUUID().toString()
-        val root = if (isSplash) splashBackgroundHost(container) else container
+        val root = when {
+            isSplash -> splashBackgroundHost(container)
+            isRewarded -> rewardedQuoteBackgroundHost(container)
+            else -> container
+        }
         reminderRootView = root
         return root
     }
