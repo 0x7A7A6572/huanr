@@ -5,6 +5,8 @@ import 'package:huanri/data/card_repository.dart';
 import 'package:huanri/data/huanri_store.dart';
 import 'package:huanri/domain/models.dart';
 import 'package:huanri/presentation/card_detail_page.dart';
+import 'package:huanri/presentation/markdown_view.dart'
+    show SplashTheme, SplashTitleMatch, matchSplashTitle;
 import 'package:huanri/presentation/screens.dart' show CardFormPage;
 
 void main() {
@@ -145,5 +147,78 @@ void main() {
     expect((await tester.runAsync(() => repo.byId(41)))!.content, '改后');
     expect(tester.takeException(), isNull);
     await tester.runAsync(repo.close);
+  });
+  testWidgets('body card uses splash-style title and quotes without 正文 label',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repo = (await tester.runAsync(() => CardRepository.open(
+        inMemoryDatabasePath,
+        factory: databaseFactoryFfi)))!;
+    final store = HuanriStore()
+      ..repository = repo
+      ..loaded = true;
+    await tester.runAsync(() => repo.insertBatch([
+          StudyCard(id: 29, content: '# 民法典\n条文正文', tag: '法律·民法')
+        ]));
+    await tester.pumpWidget(
+        MaterialApp(home: CardDetailPage(store: store, cardId: 29)));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    });
+    await tester.pumpAndSettle();
+    // 顶部「正文」分区标题已去除（统计里的「正文曝光」是独立标签，不算分区标题）。
+    expect(find.text('正文'), findsNothing);
+    // 卡片标题用开屏知识区样式：法律分类的品牌红 + 加粗。
+    final title = tester.widget<Text>(
+        find.byKey(const ValueKey('detail-splash-title')));
+    expect(title.data, '民法典');
+    expect(title.style?.fontWeight, FontWeight.w700);
+    expect(title.style?.color, SplashTheme.law.brand);
+    expect(title.style?.fontSize, 27);
+    // 引号装饰位于正文之下、被 IgnorePointer 包住，不吃点击也不影响滚动。
+    expect(find.byKey(const ValueKey('detail-quote-open')), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail-quote-close')), findsOneWidget);
+    for (final key in const <ValueKey<String>>[
+      ValueKey('detail-quote-open'),
+      ValueKey('detail-quote-close')
+    ]) {
+      final nearest = tester.widget<IgnorePointer>(find
+          .ancestor(
+              of: find.byKey(key), matching: find.byType(IgnorePointer))
+          .first);
+      expect(nearest.ignoring, isTrue);
+    }
+    expect(find.byKey(const ValueKey('detail-body-scroll')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(repo.close);
+  });
+  test('matchSplashTitle mirrors content_layout.js title matching', () {
+    const cases = <List<Object?>>[
+      ['abandon\n\n[əˈbændən] vt.丢弃；放弃，抛弃', 'abandon'],
+      ['前言。\n# 民法典𠮷🙂\n完整正文', '# 民法典𠮷🙂'],
+      ['# 标题\r\n正文', '# 标题'],
+      ['法律\n===\n条文', '法律\n==='],
+      ['没有合适标题的一段正文。', null],
+      ['```\n# 不是标题\n```\n长正文。', null],
+      ['::: answer\n# 隐藏标题\n:::\n正文。', null],
+      ['- 列表\n正文', null],
+      ['![图](https://x)\n正文', null],
+      ['词汇🙂\n说明', '词汇🙂'],
+      ['é\n正文', 'é'],
+      ['xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n正文', null],
+      ['\n\n', null],
+    ];
+    for (final c in cases) {
+      final String source = c[0] as String;
+      final SplashTitleMatch? m = matchSplashTitle(source);
+      final String? got = m == null ? null : source.substring(m.start, m.end);
+      expect(got, c[1], reason: 'title for $source');
+      if (m != null) {
+        expect(source.substring(0, m.start) +
+            source.substring(m.start, m.end) +
+            source.substring(m.end), source);
+      }
+    }
   });
 }
