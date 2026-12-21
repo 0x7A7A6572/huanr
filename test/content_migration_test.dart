@@ -295,4 +295,72 @@ void main() {
     expect(mainActivity, isNot(contains('savePhotoSettings')));
     expect(mainActivity, isNot(contains('invalidateVocabularyPhotos')));
   });
+  test('notification has no close-method config and blur body replaces restore-answer', () {
+    expect(TriggerType.notification.supportsCloseMethod, isFalse);
+    expect(TriggerType.onOpen.supportsCloseMethod, isTrue);
+    final RuleMode notification = RuleMode(type: TriggerType.notification);
+    expect(notification.closeMethod, CloseMethod.manual);
+    expect((notification.toJson()['config'] as Map).containsKey('closeMethod'),
+        isFalse);
+    final RuleMode legacy = RuleMode.fromJson(<String, Object?>{
+      'type': 'notification',
+      'config': <String, Object?>{
+        'closeMethod': 'automatic',
+        'closeSeconds': 15,
+        'restoreAnswerArea': true,
+      },
+    });
+    expect(legacy.config.containsKey('closeMethod'), isFalse);
+    expect(legacy.config.containsKey('closeSeconds'), isFalse);
+    expect(legacy.config.containsKey('restoreAnswerArea'), isFalse);
+    final RuleMode onOpen = RuleMode(type: TriggerType.onOpen);
+    expect(onOpen.blurBody, isFalse);
+    expect(onOpen.config.containsKey('restoreAnswerArea'), isFalse);
+    final RuleMode blurred = RuleMode.fromJson(<String, Object?>{
+      'type': 'onOpen',
+      'config': <String, Object?>{'blurBody': true},
+    });
+    expect(blurred.blurBody, isTrue);
+    expect((blurred.toJson()['config'] as Map)['blurBody'], true);
+    final screens = File('lib/presentation/screens.dart').readAsStringSync();
+    expect(screens, isNot(contains('隐藏答案')));
+    expect(screens, isNot(contains('_insertAnswerBlock')));
+    expect(screens, isNot(contains('还原答案区')));
+    expect(screens, contains('正文模糊处理'));
+    expect(screens, contains('(权限说明)'));
+    expect(screens, isNot(contains('为什么要这些权限')));
+    final guide = File('lib/presentation/permission_guide.dart').readAsStringSync();
+    expect(guide, isNot(contains('广告学习法是从外部安装的')));
+    expect(guide, isNot(contains('补充：权限页里的')));
+    expect(guide, isNot(contains('step1_unlock.jpg')));
+    expect(guide, contains('未登记的应用手机厂商可能会默认限制应用获取权限'));
+  });
+  test('boot auto-start is fully removed while battery whitelist entry stays', () {
+    expect(
+        File('android/app/src/main/kotlin/com/huanri/huanri/BootReceiver.kt')
+            .existsSync(),
+        isFalse);
+    final manifest =
+        File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    expect(manifest, isNot(contains('BOOT_COMPLETED')));
+    expect(manifest, isNot(contains('RECEIVE_BOOT_COMPLETED')));
+    expect(manifest, isNot(contains('QUICKBOOT_POWERON')));
+    expect(manifest, isNot(contains('BootReceiver')));
+    expect(manifest, contains('REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'));
+    final bridge =
+        File('lib/services/android_bridge.dart').readAsStringSync();
+    expect(bridge, isNot(contains('setBootAutoStart')));
+    expect(bridge, isNot(contains('isBootAutoStart')));
+    expect(bridge, contains('openBatterySettings'));
+    final screens = File('lib/presentation/screens.dart').readAsStringSync();
+    expect(screens, isNot(contains('开机自动启动')));
+    expect(screens, isNot(contains('bootAutoStart')));
+    expect(screens, contains('电池优化白名单'));
+    final activity = File(
+            'android/app/src/main/kotlin/com/huanri/huanri/MainActivity.kt')
+        .readAsStringSync();
+    expect(activity, isNot(contains('setBootAutoStart')));
+    expect(activity, isNot(contains('isBootAutoStart')));
+    expect(activity, contains('openBatterySettings'));
+  });
 }

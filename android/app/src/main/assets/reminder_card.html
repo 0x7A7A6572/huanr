@@ -110,6 +110,24 @@
   .answer-block.revealed .answer-body { filter: none; }
   .answer-block.revealed .answer-mask { display: none; }
 
+  /* 正文模糊处理：除标题外的正文整体模糊，点击遮罩才展示（一视同仁）。 */
+  .body-blur { position: relative; }
+  .body-blur-inner {
+    filter: blur(6px);
+    user-select: none;
+    -webkit-user-select: none;
+    transition: filter .18s ease;
+  }
+  .body-blur.revealed .body-blur-inner { filter: none; user-select: auto; -webkit-user-select: auto; }
+  .body-blur-mask {
+    position: absolute;
+    left: 0; right: 0; top: 0; bottom: 0;
+    background: rgba(255, 255, 255, .32);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .body-blur.revealed .body-blur-mask { display: none; }
+
   .hint { color: var(--muted); font-size: 13px; margin-top: 14px; text-align: center; }
 
   body.poster, body.reading { --ink:#17262a; --brand:#276c65; --theme:#e0efe9; }
@@ -285,7 +303,7 @@
         return md(seg.text);
       }).join('');
     }
-    // 还原答案区：不走模糊/遮罩的答案块，直接把答案内容当普通 Markdown 正文渲染
+    // 正文模糊处理：一视同仁，不区分答案区，正文全部按普通 Markdown 渲染后整体模糊
     function renderMarkdownPlainAnswers(text) {
       var segs = splitAnswerBlocks(text);
       return segs.map(function (seg) {
@@ -304,12 +322,24 @@
       }
       return null;
     }
+    function closestBlur(target) {
+      var el = target;
+      while (el && el !== document) {
+        if (el.classList && el.classList.contains('body-blur')) return el;
+        el = el.parentNode;
+      }
+      return null;
+    }
+    function wrapBlur(html) {
+      return '<div class="body-blur"><div class="body-blur-inner">' + html +
+        '</div><div class="body-blur-mask"></div></div>';
+    }
 
     var answerRevealed = false;
-    var restoreAnswerArea = false;
-    window.renderCard = function (text, hint, restoreAnswers) {
-      restoreAnswerArea = !!restoreAnswers;
-      var render = restoreAnswerArea ? renderMarkdownPlainAnswers : renderMarkdownWithAnswers;
+    var blurBody = false;
+    window.renderCard = function (text, hint, blurBodyEnabled) {
+      blurBody = !!blurBodyEnabled;
+      var render = blurBody ? renderMarkdownPlainAnswers : renderMarkdownWithAnswers;
       var style = typeof __AD_STYLE__ === 'undefined' ? '' : __AD_STYLE__;
       var tag = typeof __TAG__ === 'undefined' ? '' : __TAG__;
       var ad = style === 'splash' || style === 'rewarded';
@@ -318,8 +348,14 @@
       var match = ad ? ContentLayout.matchTitle(String(text || '')) : null;
       var html = text && String(text).trim() ? render(text) : '';
       if (match) {
-        html = render(text.slice(0, match.start)) + '<div class="ad-title">' +
-          render(text.slice(match.start,match.end)) + '</div>' + render(text.slice(match.end));
+        var before = render(text.slice(0, match.start));
+        var title = render(text.slice(match.start, match.end));
+        var after = render(text.slice(match.end));
+        // 标题保持清晰，只有标题之外的正文参与模糊。
+        html = before + '<div class="ad-title">' + title + '</div>' +
+          (blurBody ? wrapBlur(after) : after);
+      } else if (blurBody) {
+        html = wrapBlur(html);
       }
       if (ad && tag) html = '<div class="ad-category">' + esc(tag) + '</div>' + html;
       document.getElementById('content').innerHTML = html;
@@ -336,15 +372,19 @@
       for (var i = 0; i < blocks.length; i++) {
         blocks[i].classList.add('revealed');
       }
+      var blurs = document.querySelectorAll('.body-blur');
+      for (var j = 0; j < blurs.length; j++) {
+        blurs[j].classList.add('revealed');
+      }
       answerRevealed = true;
     };
     // 模板占位符兜底：任何一个占位符没被替换（或替换成非法表达式）都不能让整段脚本挂掉，
     // 否则 renderCard 不执行、知识卡直接空白。
-    var CARD_RESTORE_ANSWER_DEFAULT = false;
+    var CARD_BLUR_BODY_DEFAULT = false;
     window.renderCard(
       (typeof __CONTENT__ !== 'undefined' ? __CONTENT__ : ''),
       (typeof __HINT__ !== 'undefined' ? __HINT__ : ''),
-      (typeof __RESTORE_ANSWER__ !== 'undefined' ? !!__RESTORE_ANSWER__ : CARD_RESTORE_ANSWER_DEFAULT)
+      (typeof __BLUR_BODY__ !== 'undefined' ? !!__BLUR_BODY__ : CARD_BLUR_BODY_DEFAULT)
     );
 
     // 点击：答案区切换显示/隐藏；其它区域先揭晓再交给原生处理
@@ -363,7 +403,15 @@
       document.addEventListener('touchend', function (e) {
         lastTouchAt = Date.now();
         if (moved) return;
-        if (restoreAnswerArea) return;
+        if (blurBody) {
+          var blurWrap = closestBlur(e.target);
+          if (blurWrap && !blurWrap.classList.contains('revealed')) {
+            blurWrap.classList.add('revealed');
+            return;
+          }
+          if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
+          return;
+        }
         var block = closestAnswer(e.target);
         if (block) {
           toggleAnswerBlock(block);
@@ -378,7 +426,15 @@
       document.addEventListener('click', function (e) {
         if (Date.now() - lastTouchAt < 600) return;
         if (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return;
-        if (restoreAnswerArea) return;
+        if (blurBody) {
+          var blurWrap = closestBlur(e.target);
+          if (blurWrap && !blurWrap.classList.contains('revealed')) {
+            blurWrap.classList.add('revealed');
+            return;
+          }
+          if (window.Huanri && window.Huanri.onCardTap) window.Huanri.onCardTap();
+          return;
+        }
         var block = closestAnswer(e.target);
         if (block) {
           toggleAnswerBlock(block);

@@ -174,6 +174,8 @@ class ReminderMonitorService : Service() {
     private var reminderRootView: View? = null
     /** 全局广告槽位：同一时刻只允许一个浮层广告持有屏幕，避免多规则同时到期叠窗。 */
     private val adSlotArbiter = AdSlotArbiter()
+    /** 已投放的广告通知 id；任意浮层广告占用槽位时统一收起，保证同一时刻只有一个广告。 */
+    private val activeAdNotificationIds = mutableSetOf<Int>()
     private var reminderWebView: WebView? = null
     private var reminderActionArea: LinearLayout? = null
     private var reminderCard: JSONObject? = null
@@ -356,6 +358,8 @@ class ReminderMonitorService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(monitorTask)
         adSlotArbiter.releaseAll()
+        adSlotArbiter.resetCooldown()
+        clearAdNotifications()
         closeReminder()
         removeRedPacket()
         removeDanmaku()
@@ -432,9 +436,10 @@ class ReminderMonitorService : Service() {
             if (foregroundPackage.isNotBlank()) {
                 handleDurationRules(foregroundPackage, now)
                 handleReviveRules(foregroundPackage, now)
-                handleNotificationRules(foregroundPackage, now)
                 handleFloatingRules(foregroundPackage, now)
                 handleDanmakuRules(foregroundPackage, now)
+                // 通知放最后：上面的浮层广告已经占用槽位时本轮不再投放通知。
+                handleNotificationRules(foregroundPackage, now)
             }
             return
         }
@@ -461,9 +466,10 @@ class ReminderMonitorService : Service() {
         if (foregroundPackage.isNotBlank()) {
             handleDurationRules(foregroundPackage, now)
             handleReviveRules(foregroundPackage, now)
-            handleNotificationRules(foregroundPackage, now)
             handleFloatingRules(foregroundPackage, now)
             handleDanmakuRules(foregroundPackage, now)
+            // 通知放最后：上面的浮层广告已经占用槽位时本轮不再投放通知。
+            handleNotificationRules(foregroundPackage, now)
         }
     }
 
@@ -505,24 +511,23 @@ class ReminderMonitorService : Service() {
      * 插屏广告（使用时长 afterMinutes）。
      * 「直接显示资料」关闭（showContent=false）：只展示虚拟营销图（新人红包图，点击进统一详情页 showAdCard）。
      * 「直接显示资料」开启（showContent=true）：直接复用知识卡弹窗（buildReminderCard，与开屏共用同一套渲染），
-     * 关闭方式 / 还原答案区等配置照常生效。
+     * 关闭方式 / 正文模糊处理等配置照常生效。
      */
     private fun showMidroll(rule: JSONObject): Boolean {
         if (reminderView != null) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         if (!Settings.canDrawOverlays(this)) return false
         val showContent = modeConfigBool(rule, "afterMinutes", "showContent", false)
-        val restoreAnswerArea =
-            modeConfigBool(rule, "afterMinutes", "restoreAnswerArea", false)
-        return if (showContent) showMidrollKnowledge(rule, restoreAnswerArea) else showMidrollPromo(rule, restoreAnswerArea)
+        val blurBody = modeConfigBool(rule, "afterMinutes", "blurBody", false)
+        return if (showContent) showMidrollKnowledge(rule, blurBody) else showMidrollPromo(rule, blurBody)
     }
 
     /**
      * 插屏「直接显示资料」开启：小尺寸居中弹窗（带遮罩，宽约屏宽 86%、高最多 70% 屏高、超出可滚动），
-     * 内容仍复用共享的知识卡渲染组件（createCardWebView / reminder_card.html，答案区与还原答案区逻辑不变），
+     * 内容仍复用共享的知识卡渲染组件（createCardWebView / reminder_card.html，正文模糊处理逻辑不变），
      * 不再用开屏那套全屏知识卡；关闭方式沿用 afterMinutes 的 closePolicy。
      */
-    private fun showMidrollKnowledge(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
+    private fun showMidrollKnowledge(rule: JSONObject, blurBody: Boolean): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
         if (!acquireAdSlot(AdSlotArbiter.Kind.CARD)) return false
@@ -551,6 +556,15 @@ class ReminderMonitorService : Service() {
         val closeRow = LinearLayout(this).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
+        // 关闭方式的倒计时状态显示在「×」左侧，不占用正文面板。
+        val countdownLabel = TextView(this).apply {
+            textSize = 11f
+            setTextColor(accent)
+            visibility = View.GONE
+        }
+        closeRow.addView(countdownLabel, LinearLayout.LayoutParams(-2, -2).apply {
+            marginEnd = dp(6)
+        })
         val closeButton = TextView(this).apply {
             text = "×"
             textSize = 28f
@@ -567,7 +581,7 @@ class ReminderMonitorService : Service() {
             topMargin = dp(8)
         })
         closeButton.setOnClickListener { closeReminder() }
-        // 共享知识卡 WebView：答案区模糊/点击揭示、还原答案区都走既有逻辑
+        // 共享知识卡 WebView：答案区模糊/点击揭示、正文模糊处理都走既有逻辑
         var measured = false
         // 内容按 WebView 实际渲染高度包紧（最小 120dp），超过 70% 屏高时固定高度改为内部滚动
         val heightClient = object : android.webkit.WebViewClient() {
@@ -593,7 +607,7 @@ class ReminderMonitorService : Service() {
             }
         }
         val cardWeb = createCardWebView(
-            card, showAll = false, restoreAnswerArea = restoreAnswerArea,
+            card, showAll = false, blurBody = blurBody,
             webViewClient = heightClient,
             exposureType = "midroll_knowledge",
         )
@@ -628,21 +642,38 @@ class ReminderMonitorService : Service() {
         panel.addView(actionArea, LinearLayout.LayoutParams(-1, -2))
         reminderActionArea = actionArea
         reminderAccent = accent
+        // 插屏「资料直显」的「已记住」与「×」都按关闭方式锁定/解锁，并显示倒计时状态。
         when (policy.method) {
-            CLOSE_AUTO -> startCloseCountdown(
-                policy.seconds,
-                onTick = {},
-                onFinish = { closeReminder() },
-            )
-            CLOSE_COUNTDOWN -> {
+            CLOSE_MANUAL -> Unit
+            CLOSE_AUTO -> {
+                closeButton.isEnabled = false
+                closeButton.alpha = 0.55f
                 primaryButton.isEnabled = false
                 primaryButton.alpha = 0.55f
+                countdownLabel.visibility = View.VISIBLE
+                countdownLabel.text = "${policy.seconds} 秒后自动关闭"
                 startCloseCountdown(
                     policy.seconds,
-                    onTick = {},
+                    onTick = { remaining -> countdownLabel.text = "$remaining 秒后自动关闭" },
+                    onFinish = { closeReminder() },
+                )
+            }
+            CLOSE_COUNTDOWN -> {
+                closeButton.isEnabled = false
+                closeButton.alpha = 0.55f
+                primaryButton.isEnabled = false
+                primaryButton.alpha = 0.55f
+                countdownLabel.visibility = View.VISIBLE
+                countdownLabel.text = "${policy.seconds} 秒后可关闭"
+                startCloseCountdown(
+                    policy.seconds,
+                    onTick = { remaining -> countdownLabel.text = "$remaining 秒后可关闭" },
                     onFinish = {
+                        closeButton.isEnabled = true
+                        closeButton.alpha = 1f
                         primaryButton.isEnabled = true
                         primaryButton.alpha = 1f
+                        countdownLabel.visibility = View.GONE
                     },
                 )
             }
@@ -673,7 +704,7 @@ class ReminderMonitorService : Service() {
     }
 
     /** 插屏营销图不算知识曝光；用户点击后选一次卡进入应用内详情。 */
-    private fun showMidrollPromo(rule: JSONObject, restoreAnswerArea: Boolean): Boolean {
+    private fun showMidrollPromo(rule: JSONObject, blurBody: Boolean): Boolean {
         if (!acquireAdSlot(AdSlotArbiter.Kind.CARD)) return false
         val ruleId = rule.optInt("id")
         val metrics = resources.displayMetrics
@@ -888,6 +919,10 @@ class ReminderMonitorService : Service() {
     }
 
     private fun postAdNotification(rule: JSONObject): Boolean {
+        // 通知广告也遵守全局互斥：已有开屏/悬浮/弹幕广告占用屏幕时本轮不投放。
+        if (adSlotArbiter.isBusy()) return false
+        // 通知与浮层统一受全局最小间隔约束：刚关掉一个广告后不立刻再投通知。
+        if (adSlotArbiter.isWithinCooldown()) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         // 通知展示既有资料正文。
         val contentCard = chooseCard(rule)
@@ -896,13 +931,16 @@ class ReminderMonitorService : Service() {
         return try {
             ensureAdChannel()
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val ruleId = rule.optInt("id")
             val cardId = contentCard?.optInt("id") ?: -1
             if (cardId < 0) return false
+            // 每条通知分配独立 id 与独立 requestCode：FLAG_UPDATE_CURRENT 只更新自己那条
+            // PendingIntent 的 extras，旧通知仍按自己的 cardId 打开对应详情。
+            adNotificationId += 1
+            val notifyId = adNotificationId
             val intent = DetailRequests.intent(this, cardId)
             val pending = PendingIntent.getActivity(
                 this,
-                ruleId + AD_REQUEST_CODE_BASE,
+                AD_REQUEST_CODE_BASE + notifyId,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -947,14 +985,24 @@ class ReminderMonitorService : Service() {
                 "Huanri",
                 "notify title=${title.length} sub=${body.length} body=$body",
             )
-            // 每条通知用独立 id，这样才能像真实 App 一样堆叠，而不是互相覆盖
-            adNotificationId += 1
-            val notifyId = adNotificationId
             manager.notify(notifyId, notification)
+            activeAdNotificationIds.add(notifyId)
+            // 通知投放也开启间隔，避免紧接着弹浮层/弹幕/下一条通知。
+            if (!manualCardPreview) adSlotArbiter.markDismissed()
             true
         } catch (error: Exception) {
             false
         }
+    }
+
+    /** 浮层广告占用屏幕时收起此前投放的通知广告，避免通知与浮层叠在一起。 */
+    private fun clearAdNotifications() {
+        if (activeAdNotificationIds.isEmpty()) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        for (id in activeAdNotificationIds) {
+            runCatching { manager.cancel(id) }
+        }
+        activeAdNotificationIds.clear()
     }
 
     private fun ensureAdChannel() {        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -1753,6 +1801,8 @@ class ReminderMonitorService : Service() {
         plainText(card.optString("content"), includeAnswers = true)
 
     private fun removeDanmaku() {
+        // 弹幕自然结束/关闭也开启全局间隔，避免下一条弹幕或浮层紧接着出现。
+        if (!manualCardPreview) adSlotArbiter.markDismissed()
         adSlotArbiter.release(AdSlotArbiter.Kind.DANMAKU)
         handler.removeCallbacks(danmakuRemoveTask)
         val view = danmakuView
@@ -1931,15 +1981,13 @@ class ReminderMonitorService : Service() {
         if (cardId < 0) return
         val request = DetailRequests.intent(this, cardId, ruleId)
         DetailRequests.accept(this, request)
-        // BAL can silently reject a launch. Always offer a user-controlled recovery;
-        // the exact request remains durable until Flutter acknowledges it.
-        Toast.makeText(this, "正在打开知识详情；若未打开，请手动打开广告学习法恢复该资料。", Toast.LENGTH_LONG).show()
-        runCatching { startActivity(request) }.onFailure {
-            Toast.makeText(this, "系统未允许打开，请手动打开广告学习法查看刚才的资料。", Toast.LENGTH_LONG).show()
-        }
+        // 请求已落盘，直到 Flutter 确认前都有效；不再弹任何提示 Toast。
+        runCatching { startActivity(request) }
     }
 
     private fun removeRedPacket() {
+        // 悬浮气泡关闭（点关闭/点详情/切走应用）开启全局间隔。
+        if (!manualCardPreview) adSlotArbiter.markDismissed()
         adSlotArbiter.release(AdSlotArbiter.Kind.FLOATING)
         handler.removeCallbacks(removeRedPacketTask)
         redPacketTuckTask?.let { handler.removeCallbacks(it) }
@@ -2249,7 +2297,7 @@ class ReminderMonitorService : Service() {
         adStyle: String = "",
         showTopBar: Boolean = true,
         directContent: Boolean = false,
-        restoreAnswerArea: Boolean? = null,
+        blurBody: Boolean? = null,
     ): Boolean {
         if (reminderView != null) return false
         if (!Settings.canDrawOverlays(this)) return false
@@ -2257,11 +2305,10 @@ class ReminderMonitorService : Service() {
         reminderRule = rule
         val policy = closePolicyFor(rule, mode)
         activeClosePolicy = policy
-        // 各模式自己的「还原答案区」开关；未显式传入时按当前 mode 的配置读取
-        val restoreAnswer = restoreAnswerArea
-            ?: modeConfigBool(rule, mode, "restoreAnswerArea", false)
+        // 各模式自己的「正文模糊处理」开关；未显式传入时按当前 mode 的配置读取
+        val blur = blurBody ?: modeConfigBool(rule, mode, "blurBody", false)
         val root = buildReminderCard(
-            card, rule, policy, adStyle, showTopBar, directContent, restoreAnswer,
+            card, rule, policy, adStyle, showTopBar, directContent, blur,
         )
         val scrim = FrameLayout(this).apply { setBackgroundColor(0x33000000) }
         windowManager.addView(scrim, overlayParams(touchable = false))
@@ -2309,10 +2356,13 @@ class ReminderMonitorService : Service() {
     /**
      * 申请全局广告槽位。抢占到低优先级浮层时先移除它，保证同一时刻只有一个浮层广告；
      * 被拒绝的触发不写任何计数/冷却状态，下一次轮询仍按既有门槛参与调度（延后而非丢失）。
+     * 真实投放统一检查全局最小间隔；「立即测试」通过 manualCardPreview 绕过。
      */
     private fun acquireAdSlot(kind: AdSlotArbiter.Kind): Boolean {
-        val result = adSlotArbiter.tryAcquire(kind)
+        val result = adSlotArbiter.tryAcquire(kind, manualCardPreview)
         if (!result.acquired) return false
+        // 浮层广告一旦占用槽位，先收起通知广告，保证同一时刻只显示一个广告。
+        clearAdNotifications()
         when (result.evicted) {
             AdSlotArbiter.Kind.FLOATING -> removeRedPacket()
             AdSlotArbiter.Kind.DANMAKU -> removeDanmaku()
@@ -2440,7 +2490,7 @@ class ReminderMonitorService : Service() {
         adStyle: String = "",
         showTopBar: Boolean = true,
         directContent: Boolean = false,
-        restoreAnswerArea: Boolean = false,
+        blurBody: Boolean = false,
     ): View {
         // 卡片不再区分知识类型，统一按「学习资料」展示。
         val typeLabel = "学习资料"
@@ -2564,9 +2614,9 @@ class ReminderMonitorService : Service() {
         }
         // 正文用 WebView 渲染 Markdown（标题/列表/代码/链接/图片/答案区），原生 TextView 无法渲染富文本
         // 直显模式：内容与答案一次性全部展示；普通模式仍由答案区模糊遮挡、点击查看答案区；
-        // 开启「还原答案区」后答案区也按普通正文直接展示
+        // 开启「正文模糊处理」后，除标题外的正文全部模糊，点击才展示
         val cardWeb = createCardWebView(
-            card, showAll = directContent, restoreAnswerArea = restoreAnswerArea,
+            card, showAll = directContent, blurBody = blurBody,
             adStyle = adStyle,
         )
         panel.addView(cardWeb, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -2794,7 +2844,7 @@ class ReminderMonitorService : Service() {
     private fun createCardWebView(
         card: JSONObject,
         showAll: Boolean = false,
-        restoreAnswerArea: Boolean = false,
+        blurBody: Boolean = false,
         webViewClient: android.webkit.WebViewClient? = null,
         adStyle: String = "",
         exposureType: String = adStyle.ifBlank { "knowledge_overlay" },
@@ -2870,7 +2920,7 @@ class ReminderMonitorService : Service() {
         renderCardWebView(
             web, card,
             showAll = showAll,
-            restoreAnswerArea = restoreAnswerArea,
+            blurBody = blurBody,
             adStyle = adStyle,
         )
         return web
@@ -2880,13 +2930,13 @@ class ReminderMonitorService : Service() {
         web: WebView,
         card: JSONObject,
         showAll: Boolean = false,
-        restoreAnswerArea: Boolean = false,
+        blurBody: Boolean = false,
         adStyle: String = "",
     ) {
         // 卡片统一为一份 Markdown 正文；答案区默认由模板解析并模糊遮住、点击切换；
-        // 开启「还原答案区」后不走答案块逻辑，答案内容按普通正文直接展示。
+        // 开启「正文模糊处理」后不走答案块逻辑，除标题外的正文整体模糊、点击才展示。
         val text = card.optString("content")
-        val cardHasAnswers = hasAnswerBlocks(text) && !restoreAnswerArea
+        val cardHasAnswers = hasAnswerBlocks(text) && !blurBody
         var hint = when {
             adStyle == "splash" || adStyle == "rewarded" -> ""
             showAll -> ""
@@ -2910,7 +2960,7 @@ class ReminderMonitorService : Service() {
             .replace("__ALIGN__", align)
             .replace("__CONTENT__", JSONObject.quote(inlineLocalMedia(text)))
             .replace("__HINT__", JSONObject.quote(hint))
-            .replace("__RESTORE_ANSWER__", restoreAnswerArea.toString())
+            .replace("__BLUR_BODY__", blurBody.toString())
         web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
     }
 
@@ -3175,6 +3225,8 @@ class ReminderMonitorService : Service() {
     }
 
     private fun closeReminder() {
+        // 卡片/插屏/全屏广告关闭（跳过/记住/关闭/详情/自动关闭）开启全局间隔。
+        if (!manualCardPreview) adSlotArbiter.markDismissed()
         adSlotArbiter.release(AdSlotArbiter.Kind.CARD)
         adDisplaySession?.invalidate()
         adDisplaySession = null

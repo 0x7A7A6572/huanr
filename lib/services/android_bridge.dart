@@ -104,18 +104,6 @@ class AndroidBridge {
   Future<String?> pickAudioFile() =>
       _channel.invokeMethod<String>('pickAudioFile');
 
-  /// 开机自动启动监控（原生侧持久化，由 BootReceiver 读取）。
-  Future<void> setBootAutoStart(bool enabled) async {
-    await _channel.invokeMethod<bool>('setBootAutoStart', <String, Object?>{
-      'enabled': enabled,
-    });
-  }
-
-  Future<bool> isBootAutoStart() async {
-    final bool? value = await _channel.invokeMethod<bool>('isBootAutoStart');
-    return value ?? false;
-  }
-
   /// 立即测试某个广告模式（floating / notification / revive / onOpen / afterMinutes），
   /// 用界面上当前的配置覆盖规则配置，绕过免打扰与随机延迟。
   Future<bool> testAdMode(String mode, Map<String, Object?> config) async {

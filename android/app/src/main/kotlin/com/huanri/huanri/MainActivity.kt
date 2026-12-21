@@ -193,20 +193,6 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                     "pickAudioFile" -> openAudioPicker(result)
-                    "setBootAutoStart" -> {
-                        val enabled = call.argument<Boolean>("enabled") ?: false
-                        getSharedPreferences(
-                            ReminderMonitorService.PREFERENCES_NAME,
-                            MODE_PRIVATE,
-                        ).edit().putBoolean(BootReceiver.KEY_BOOT_START, enabled).apply()
-                        result.success(true)
-                    }
-                    "isBootAutoStart" -> result.success(
-                        getSharedPreferences(
-                            ReminderMonitorService.PREFERENCES_NAME,
-                            MODE_PRIVATE,
-                        ).getBoolean(BootReceiver.KEY_BOOT_START, false)
-                    )
                     "openUsageSettings" -> openUsageSettings(result)
                     "openAccessibilitySettings" -> openAccessibilitySettings(result)
                     "openOverlaySettings" -> openOverlaySettings(result)

@@ -30,9 +30,9 @@ const vm = require('node:vm');
 const template = fs.readFileSync('android/app/src/main/assets/reminder_card.html','utf8');
 const matcher = fs.readFileSync('android/app/src/main/assets/content_layout.js','utf8');
 for(const style of ['splash','rewarded','afterMinutes','']) {
-  for(const restore of [false,true]) {
+  for(const blur of [false,true]) {
     const source='abandon\n\n[əˈbændən] vt.丢弃；放弃，抛弃\n\n::: answer\n隐藏🙂\n:::\n\n尾部𠮷';
-    const replacements={__LAYOUT_SCRIPT__:matcher,__AD_STYLE__:JSON.stringify(style),__TAG__:JSON.stringify(''),__FONT_SIZE__:'20',__ALIGN_CLASS__:'start',__ALIGN__:'start',__CONTENT__:JSON.stringify(source),__ANSWER__:'""',__HINT__:'""',__RESTORE_ANSWER__:String(restore)};
+    const replacements={__LAYOUT_SCRIPT__:matcher,__AD_STYLE__:JSON.stringify(style),__TAG__:JSON.stringify(''),__FONT_SIZE__:'20',__ALIGN_CLASS__:'start',__ALIGN__:'start',__CONTENT__:JSON.stringify(source),__ANSWER__:'""',__HINT__:'""',__BLUR_BODY__:String(blur)};
     let html=template;
     for(const [key,value] of Object.entries(replacements)) html=html.split(key).join(value);
     const nodes={content:{innerHTML:''}};
@@ -46,10 +46,15 @@ for(const style of ['splash','rewarded','afterMinutes','']) {
       assert.equal(rendered.split(value).length-1,1, `${style}: duplicate or missing ${value}`);
     }
     assert.equal(rendered.includes('ad-title'),style==='splash'||style==='rewarded');
-    assert.equal(rendered.includes('answer-mask'),!restore);
+    assert.equal(rendered.includes('answer-mask'),!blur);
+    assert.equal(rendered.includes('body-blur'),blur);
+    assert.equal(rendered.includes('body-blur-mask'),blur);
+    if (blur && (style==='splash'||style==='rewarded')) {
+      assert.ok(rendered.indexOf('body-blur') > rendered.indexOf('ad-title'), 'title stays unblurred before body');
+    }
   }
 }
-console.log('Exact Android HTML script: splash/rewarded/midroll/floating, restore answers on/off passed');
+console.log('Exact Android HTML script: splash/rewarded/midroll/floating, blur body on/off passed');
 // Native actions are siblings of WebView, not HTML overlays. Assert the actual
 // three-path layout wiring separately rather than claiming browser geometry.
 const native=fs.readFileSync('android/app/src/main/kotlin/com/huanri/huanri/ReminderMonitorService.kt','utf8');
@@ -62,7 +67,8 @@ assert.ok(native.includes('panel.addView(tools, LinearLayout.LayoutParams(-1, -2
 assert.ok(!native.includes('container.addView(tools'));
 const midroll=native.slice(native.indexOf('val actionArea = LinearLayout(this)'),native.indexOf('overlay.addView(panel'));
 assert.ok(midroll.includes('lightweightAction("✓ 已记住"'));
-assert.ok(!midroll.includes('closeButton'));
+// 关闭按钮仍在独立的顶部行，不进入底部动作区；关闭方式只锁定它的可用状态。
+assert.ok(!midroll.includes('actionArea.addView(closeButton'));
 assert.ok(midroll.includes('completeReview(rememberCard = true)'));
 const closeRow=native.slice(native.indexOf('val closeRow = LinearLayout(this)'),native.indexOf('// 共享知识卡 WebView'));
 assert.ok(closeRow.includes('text = "×"'));
@@ -133,3 +139,54 @@ assert.ok(notificationHandler.includes('return'));
 const afterPost=notificationHandler.slice(notificationHandler.indexOf('lastAdNotificationAt[ruleId] = now'));
 assert.ok(afterPost.indexOf('return') >= 0 && afterPost.indexOf('return') < 500);
 console.log('Global ad slot arbiter: single overlay owner, priority eviction, all entry/cleanup wiring passed');
+// 本轮反馈：通知广告也参与互斥；每条通知按自己 cardId 打开详情。
+assert.ok(native.includes('if (adSlotArbiter.isBusy()) return false'));
+assert.ok(native.includes('AD_REQUEST_CODE_BASE + notifyId'));
+assert.ok(native.includes('activeAdNotificationIds.add(notifyId)'));
+assert.ok(native.includes('private fun clearAdNotifications()'));
+assert.ok(native.includes('clearAdNotifications()'));
+// 进详情页不再弹提示 Toast；插屏直显的关闭方式锁定「已记住」与「×」并显示倒计时。
+assert.ok(!native.includes('正在打开知识详情'));
+assert.ok(!native.includes('系统未允许打开'));
+const midrollPolicy=native.slice(native.indexOf('val closeRow = LinearLayout(this)'),native.indexOf('overlay.addView(panel'));
+assert.ok(midrollPolicy.includes('countdownLabel.visibility = View.VISIBLE'));
+assert.ok(midrollPolicy.includes('closeButton.isEnabled = false'));
+assert.ok(midrollPolicy.includes('primaryButton.isEnabled = false'));
+assert.ok(midrollPolicy.includes('closeButton.isEnabled = true'));
+assert.ok(midrollPolicy.includes('primaryButton.isEnabled = true'));
+// 正文模糊处理替换还原答案区，占位符残留必须清理干净。
+assert.ok(native.includes('__BLUR_BODY__'));
+assert.ok(!native.includes('__RESTORE_ANSWER__'));
+assert.ok(!native.includes('restoreAnswerArea'));
+const html=fs.readFileSync('android/app/src/main/assets/reminder_card.html','utf8');
+assert.ok(html.includes('__BLUR_BODY__'));
+assert.ok(html.includes('body-blur-mask'));
+assert.ok(!html.includes('__RESTORE_ANSWER__'));
+assert.ok(!html.includes('restoreAnswerArea'));
+console.log('Feedback fixes: notification mutex/per-card intent, no detail Toast, midroll close policy, blur-body wiring passed');
+// 澄清第 3 条：全局最小广告间隔（关闭后 60 秒内不再弹下一个），所有模式统一门禁。
+assert.ok(arbiter.includes('DEFAULT_MIN_AD_INTERVAL_MS = 60_000L'));
+assert.ok(arbiter.includes('synchronized void markDismissed()'));
+assert.ok(arbiter.includes('synchronized boolean isWithinCooldown(long nowMs)'));
+assert.ok(arbiter.includes('nextAdAllowedAtMs = nowMs + minAdIntervalMs'));
+assert.ok(arbiter.includes('if (!bypassCooldown && nowMs < nextAdAllowedAtMs)'));
+assert.ok(native.includes('adSlotArbiter.tryAcquire(kind, manualCardPreview)'));
+assert.ok(native.includes('if (adSlotArbiter.isWithinCooldown()) return false'));
+// 卡片/悬浮/弹幕/通知四条关闭或投放路径都必须记录间隔起点。
+assert.ok((native.match(/adSlotArbiter\.markDismissed\(\)/g) || []).length >= 4);
+assert.ok(native.includes('adSlotArbiter.resetCooldown()'));
+console.log('Global ad interval wiring: 60s cooldown on every close path, preview bypass passed');
+// 开机自启整体移除：接收器、Manifest 注册/权限、原生桥接都清掉；电池白名单入口保留。
+assert.ok(!fs.existsSync('android/app/src/main/kotlin/com/huanri/huanri/BootReceiver.kt'));
+const manifest = fs.readFileSync('android/app/src/main/AndroidManifest.xml','utf8');
+assert.ok(!manifest.includes('RECEIVE_BOOT_COMPLETED'));
+assert.ok(!manifest.includes('BOOT_COMPLETED'));
+assert.ok(!manifest.includes('QUICKBOOT_POWERON'));
+assert.ok(!manifest.includes('BootReceiver'));
+assert.ok(manifest.includes('REQUEST_IGNORE_BATTERY_OPTIMIZATIONS'));
+const mainActivity = fs.readFileSync('android/app/src/main/kotlin/com/huanri/huanri/MainActivity.kt','utf8');
+assert.ok(!mainActivity.includes('setBootAutoStart'));
+assert.ok(!mainActivity.includes('isBootAutoStart'));
+assert.ok(!mainActivity.includes('BootReceiver'));
+assert.ok(mainActivity.includes('openBatterySettings'));
+console.log('Boot auto-start removed: receiver, manifest, bridge gone; battery whitelist entry kept');

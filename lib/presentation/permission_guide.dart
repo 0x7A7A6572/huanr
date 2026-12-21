@@ -379,18 +379,10 @@ class _PermissionGuideCarouselState extends State<_PermissionGuideCarousel> {
                   fontSize: 19, fontWeight: FontWeight.w600, color: ink)),
           const SizedBox(height: 6),
           const Text(
-            '广告学习法是从外部安装的，手机先把敏感开关锁住了。'
-            '设置 → 应用 → 广告学习法 → 右上角 ⋮ → '
-            '「允许受限设置 / 允许应用获取权限」。'
-            '不同品牌叫法不一样，有的叫「解除所有授权限制」。',
+            '未登记的应用手机厂商可能会默认限制应用获取权限，'
+            '需要先在应用权限 → 右上角 → 「允许应用获取权限」。',
             style: TextStyle(fontSize: 12, color: muted, height: 1.5),
           ),
-          const SizedBox(height: 10),
-          _screenshot(
-            'assets/permission_guide/step1_unlock.jpg',
-            '① 被锁住的样子：开关是灰的、点不动',
-          ),
-          const SizedBox(height: 8),
           _screenshot(
             'assets/permission_guide/step2_permissions.jpg',
             '② 应用详情页右上角「⋮」→ 允许应用获取权限',
@@ -402,16 +394,10 @@ class _PermissionGuideCarouselState extends State<_PermissionGuideCarousel> {
               minimumSize: const Size(0, 34),
               padding: const EdgeInsets.symmetric(horizontal: 12),
             ),
-            child: const Text('去应用详情',
-                style: TextStyle(fontSize: 12)),
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            '补充：权限页里的「短信、附近设备」等是系统全量清单，'
-            '广告学习法没申请也不使用，不用打开。',
-            style: TextStyle(fontSize: 11, color: muted, height: 1.4),
-          ),
-        ],
+        child: const Text('去应用详情',
+            style: TextStyle(fontSize: 12)),
+      ),
+    ],
       ),
     );
   }

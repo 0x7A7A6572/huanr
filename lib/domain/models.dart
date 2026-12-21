@@ -152,10 +152,11 @@ extension TriggerTypeMeta on TriggerType {
   bool get supportsCloseMethod => switch (this) {
         TriggerType.onOpen ||
         TriggerType.afterMinutes ||
-        TriggerType.notification ||
         TriggerType.revive =>
           true,
-        TriggerType.floating || TriggerType.danmaku => false,
+        TriggerType.notification ||
+        TriggerType.floating ||
+        TriggerType.danmaku => false,
       };
 
   /// 该模式默认配置。
@@ -165,13 +166,13 @@ extension TriggerTypeMeta on TriggerType {
   Map<String, Object?> get defaultConfig => switch (this) {
         TriggerType.onOpen => <String, Object?>{
             'cooldownSeconds': 60,
-            'restoreAnswerArea': false,
+            'blurBody': false,
           },
         TriggerType.afterMinutes => <String, Object?>{
             'minutes': 30,
             'cooldownSeconds': 1800,
             'usageStyle': 'cumulative',
-            'restoreAnswerArea': false,
+            'blurBody': false,
           },
         TriggerType.notification => <String, Object?>{
             'delayMinSeconds': 60,
@@ -191,7 +192,7 @@ extension TriggerTypeMeta on TriggerType {
             'minutes': 60,
             'cooldownSeconds': 1800,
             'usageStyle': 'continuous',
-            'restoreAnswerArea': false,
+            'blurBody': false,
           },
         TriggerType.danmaku => <String, Object?>{
             'delayMinSeconds': 30,
@@ -254,8 +255,8 @@ class RuleMode {
   int get cooldownSeconds => intOf('cooldownSeconds', 60);
   int get minutes => intOf('minutes', 30);
 
-  /// 是否把答案区还原为普通正文直接展示（仅开屏/插屏/全屏模式提供）。
-  bool get restoreAnswerArea => config['restoreAnswerArea'] == true;
+  /// 是否开启正文模糊处理：除标题外的正文全部模糊，点击才展示（一视同仁）。
+  bool get blurBody => config['blurBody'] == true;
 
   /// 该模式的关闭方式；旧数据由 [StudyRule.fromJson] 迁移补齐。
   CloseMethod get closeMethod {
@@ -331,13 +332,18 @@ class RuleMode {
       orElse: () => TriggerType.onOpen,
     );
     final Object? rawConfig = json['config'];
-    return RuleMode(
-      type: type,
-      config: rawConfig is Map
-          ? rawConfig.map((Object? key, Object? value) =>
-              MapEntry<String, Object?>('$key', value))
-          : null,
-    );
+    final Map<String, Object?> config = rawConfig is Map
+        ? rawConfig.map((Object? key, Object? value) =>
+            MapEntry<String, Object?>('$key', value))
+        : <String, Object?>{};
+    // 清理已移除的「还原答案区」配置残留；旧数据里的答案区不再是独立开关。
+    config.remove('restoreAnswerArea');
+    // 通知模式不需要关闭方式，读取时一并按通知处理。
+    if (!type.supportsCloseMethod) {
+      config.remove('closeMethod');
+      config.remove('closeSeconds');
+    }
+    return RuleMode(type: type, config: config);
   }
 }
 
@@ -626,8 +632,10 @@ class StudyRule {
             method = CloseMethod.countdownManual.name;
             secs = lockSeconds;
           }
+        case TriggerType.notification:
+          // 通知不需要关闭方式，不写入任何关闭配置。
+          return mode;
         case TriggerType.afterMinutes ||
-              TriggerType.notification ||
               TriggerType.floating ||
               TriggerType.danmaku:
           method = legacyClose == 'automatic'

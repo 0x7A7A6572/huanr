@@ -109,6 +109,8 @@ public class AdSlotArbiterRegression {
 
     private static void concurrentMixedModes() throws Exception {
         final AdSlotArbiter arbiter = new AdSlotArbiter();
+        // 混合模式会有优先级抢占，线程本地的 owner 计数会把「被抢占者」误算成仍在显示；
+        // 单持有者不变量由同槽位并发测试与 monitorUsagePollSequence 的确定性序列验证。
         final Kind[] kinds = {Kind.CARD, Kind.FLOATING, Kind.DANMAKU};
         final int threads = 9;
         final int rounds = 200;
@@ -147,12 +149,93 @@ public class AdSlotArbiterRegression {
         check(arbiter.acquireCount() == successes.get(), "mixed-mode acquisitions recorded once");
         check(arbiter.active() == Kind.NONE, "mixed-mode slot released at end");
         System.out.println("Concurrent mixed-mode expiry: " + threads + " rules x " + rounds
-                + " polls, " + successes.get() + " acquisitions, single owner invariant passed");
+                + " polls, " + successes.get() + " acquisitions, no failure and clean release passed");
+    }
+
+    /** 按 monitorUsage 的真实处理顺序模拟同一次轮询多规则/多模式同时到期。 */
+    private static void monitorUsagePollSequence() {
+        final AdSlotArbiter arbiter = new AdSlotArbiter();
+        final int polls = 3000;
+        int maxVisible = 0;
+        int overlayPolls = 0;
+        int notificationPolls = 0;
+        for (int poll = 0; poll < polls; poll++) {
+            int visible = 0;
+            // 顺序与 monitorUsage 一致：时长 → 复活 → 悬浮 → 弹幕 → 通知。
+            if (poll % 3 != 0) {
+                if (arbiter.tryAcquire(Kind.CARD).acquired) visible++;
+                if (arbiter.tryAcquire(Kind.CARD).acquired) visible++;
+                if (arbiter.tryAcquire(Kind.FLOATING).acquired) visible++;
+                if (arbiter.tryAcquire(Kind.DANMAKU).acquired) visible++;
+                check(arbiter.active() != Kind.NONE || visible == 0, "overlay owns the slot when shown");
+            }
+            if (visible > 0) {
+                overlayPolls++;
+                // 浮层占槽时通知被 isBusy 门禁挡住，不再叠出第二条广告。
+                check(arbiter.isBusy(), "notification gated while overlay active");
+            } else {
+                // 没有浮层时最多投放一条通知。
+                notificationPolls++;
+                visible = 1;
+            }
+            maxVisible = Math.max(maxVisible, visible);
+            if (arbiter.active() != Kind.NONE) arbiter.release(arbiter.active());
+            check(!arbiter.isBusy(), "poll ends with slot released");
+        }
+        check(maxVisible == 1, "at most one ad per poll, got " + maxVisible);
+        check(overlayPolls > 0 && notificationPolls > 0, "overlay and notification paths exercised");
+        check(arbiter.acquireCount() == overlayPolls, "one acquisition per overlay poll");
+        System.out.println("monitorUsage poll sequence: " + polls + " polls, " + overlayPolls
+                + " overlay polls, " + notificationPolls + " notification polls, max visible=1 passed");
+    }
+
+    /** 老板澄清第 3 条：关掉一个广告后不能立刻弹下一个，全局最小间隔覆盖所有模式。 */
+    private static void globalMinimumInterval() {
+        check(AdSlotArbiter.DEFAULT_MIN_AD_INTERVAL_MS == 60_000L, "default interval is 60 seconds");
+        final AdSlotArbiter arbiter = new AdSlotArbiter();
+        final long t0 = 1_000_000L;
+        check(arbiter.tryAcquire(Kind.CARD, t0, false).acquired, "first ad allowed");
+        arbiter.release(Kind.CARD);
+
+        // 用户关闭（跳过/记住/关闭/详情/自动关闭统一入口）→ 记录 lastDismissedAt / nextAdAllowedAt。
+        arbiter.markDismissed(t0 + 1_000L);
+        check(arbiter.lastDismissedAtMs() == t0 + 1_000L, "dismiss time recorded");
+        check(arbiter.nextAdAllowedAtMs() == t0 + 1_000L + 60_000L, "next allowed time recorded");
+        check(arbiter.isWithinCooldown(t0 + 2_000L), "cooldown active right after dismiss");
+
+        // 间隔内所有模式（含通知）都被挡住，且没有广告持有槽位。
+        final long immediate = t0 + 2_000L;
+        check(!arbiter.tryAcquire(Kind.CARD, immediate, false).acquired, "card rejected right after close");
+        check(!arbiter.tryAcquire(Kind.FLOATING, immediate, false).acquired, "floating rejected right after close");
+        check(!arbiter.tryAcquire(Kind.DANMAKU, immediate, false).acquired, "danmaku rejected right after close");
+        check(arbiter.active() == Kind.NONE, "no owner during interval");
+        check(arbiter.acquireCount() == 1L, "rejected triggers do not consume a slot");
+
+        // 边界：间隔结束前 1ms 仍拒绝，到点放行。
+        check(!arbiter.tryAcquire(Kind.CARD, t0 + 61_000L - 1, false).acquired, "rejected just before interval end");
+        check(arbiter.tryAcquire(Kind.FLOATING, t0 + 61_000L, false).acquired, "allowed at interval end");
+        arbiter.release(Kind.FLOATING);
+
+        // 多规则顺序触发：第一条规则关闭后另一条规则立刻到期也被拦，间隔后放行。
+        arbiter.markDismissed(t0 + 61_000L);
+        check(!arbiter.tryAcquire(Kind.CARD, t0 + 62_000L, false).acquired, "second rule blocked right after first close");
+        check(arbiter.tryAcquire(Kind.CARD, t0 + 122_000L, false).acquired, "second rule allowed after interval");
+        arbiter.release(Kind.CARD);
+
+        // 立即测试/预览可绕过间隔。
+        arbiter.markDismissed(t0 + 122_000L);
+        check(arbiter.tryAcquire(Kind.DANMAKU, t0 + 123_000L, true).acquired, "preview bypasses interval");
+        arbiter.release(Kind.DANMAKU);
+        arbiter.resetCooldown();
+        check(!arbiter.isWithinCooldown(t0 + 123_000L), "reset clears cooldown");
+        System.out.println("Global minimum ad interval: 60s default, dismiss recording, all modes gated, preview bypass passed");
     }
 
     public static void main(String[] args) throws Exception {
         exclusivityAndPriority();
         concurrentMultiRuleExpiry();
         concurrentMixedModes();
+        monitorUsagePollSequence();
+        globalMinimumInterval();
     }
 }

@@ -228,13 +228,13 @@ class _AssistantPageState extends State<AssistantPage> {
           'function': <String, Object?>{
             'name': 'add_card',
             'description':
-                '向资料库新增一条学习资料。content 是 Markdown 正文；可用 ::: answer ... ::: 围栏主动插入隐藏答案区。所有资料必须带 tag 分类标签。',
+                '向资料库新增一条学习资料。content 是 Markdown 正文；不再手动插入隐藏答案区。所有资料必须带 tag 分类标签。',
             'parameters': <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{
                 'content': <String, Object?>{
                   'type': 'string',
-                  'description': '正文内容（Markdown；可主动用 ::: answer ... ::: 围栏插入隐藏答案区）',
+                  'description': '正文内容（Markdown；不要手动插入隐藏答案区）',
                 },
                 'tag': <String, Object?>{
                   'type': 'string',
@@ -669,7 +669,7 @@ class _AssistantPageState extends State<AssistantPage> {
         '你可以调用 web_search 工具联网搜索最新信息（新闻、版本动态、技术资料、出处等）；问题涉及时效性时就先搜索，并在回答里附上来源链接，不要凭记忆编造最新事实。',
         '需要细读某个网页时，用 fetch_url 读取它的正文；用户给出链接时先读再答。',
         '资料内容支持 Markdown 与媒体：图片写作 ![描述](图片地址)；视频写作 @[video](视频地址)；音频写作 @[audio](音频地址)。用户想加入图片、视频或音频资料时，直接在 content 里使用这些语法（本地媒体用 huanri-media://文件名 引用）。注意：@[video] 只能放「直接的视频文件地址」（以 .mp4/.m3u8/.webm 结尾）或本地视频；B站、抖音、视频号这类「视频网页链接」不是视频文件，放进去播不了，只能作为普通文字链接或普通资料展示。',
-        '用户的资料库是学习资料的集合，每条资料有唯一 id、Markdown 正文 content（可用 ::: answer ... ::: 围栏写隐藏答案，默认隐藏、可多个）和一个标签（tag，即分类）。',
+        '用户的资料库是学习资料的集合，每条资料有唯一 id、Markdown 正文 content 和一个标签（tag，即分类）；不再通过手动添加答案区来隐藏内容。',
         '你拥有资料库的完整管理能力：',
         '- 查：list_library 看统计；search_library 按关键词/标签检索；get_card 按 id 看全文',
         '- 增：add_card 单条新增；batch_add_cards 批量新增（≤50 条/次）',

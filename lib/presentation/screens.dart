@@ -1504,7 +1504,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
   bool overlayAccess = false;
   bool notificationAccess = false;
   bool batteryExemption = false;
-  bool bootAutoStart = false;
 
   @override
   void initState() {
@@ -1531,7 +1530,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       bridge.hasOverlayPermission(),
       bridge.hasNotificationPermission(),
       bridge.isIgnoringBatteryOptimizations(),
-      bridge.isBootAutoStart(),
     ]);
     if (!mounted) return;
     setState(() {
@@ -1540,7 +1538,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
       overlayAccess = values[2];
       notificationAccess = values[3];
       batteryExemption = values[4];
-      bootAutoStart = values[5];
     });
   }
 
@@ -1739,25 +1736,6 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
               ]),
             ),
             const SizedBox(height: 24),
-            const SectionTitle('启动'),
-            const SizedBox(height: 8),
-            Card(
-              child: SwitchListTile(
-                value: bootAutoStart,
-                onChanged: (bool value) async {
-                  await bridge.setBootAutoStart(value);
-                  if (mounted) setState(() => bootAutoStart = value);
-                },
-                title: const Text('开机自动启动',
-                    style: TextStyle(
-                        fontSize: 14, fontWeight: FontWeight.w500, color: ink)),
-                subtitle: const Text('重启手机后自动恢复监控服务，无需再手动开启',
-                    style: TextStyle(fontSize: 12, color: muted)),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
-              ),
-            ),
-            const SizedBox(height: 24),
             const SectionTitle('权限状态'),
             const SizedBox(height: 8),
             Card(
@@ -1765,10 +1743,8 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                 ListTile(
                     leading:
                         const Icon(Icons.tune_rounded, color: muted, size: 20),
-                    title: const Text('为什么要这些权限 / 开启步骤',
+                    title: const Text('(权限说明)',
                         style: TextStyle(fontSize: 14, color: ink)),
-                    subtitle: const Text('外部安装的应用要先「允许受限设置」，按步骤来',
-                        style: TextStyle(fontSize: 12, color: muted)),
                     trailing: const Icon(Icons.chevron_right_rounded,
                         color: muted, size: 18),
                     onTap: () async {
@@ -2487,23 +2463,23 @@ class _RuleFormPageState extends State<RuleFormPage> {
           if (type == TriggerType.onOpen ||
               type == TriggerType.afterMinutes) ...[
             const SizedBox(height: 4),
-            _buildRestoreAnswerSwitch(type, mode),
+            _buildBlurBodySwitch(type, mode),
           ],
         ]);
   }
 
-  /// 「还原答案区」开关（仅开屏/插屏/全屏模式）：
-  /// 关闭时答案区默认模糊遮住、点击切换；开启后答案区按普通正文直接展示。
-  Widget _buildRestoreAnswerSwitch(TriggerType type, RuleMode mode) {
+  /// 「正文模糊处理」开关（仅开屏/插屏/全屏模式）：
+  /// 开启后匹配到除标题之外的正文全部模糊显示，点击模糊才展示（一视同仁）。
+  Widget _buildBlurBodySwitch(TriggerType type, RuleMode mode) {
     return SwitchListTile(
       contentPadding: EdgeInsets.zero,
       dense: true,
-      value: mode.restoreAnswerArea,
+      value: mode.blurBody,
       onChanged: (bool value) =>
-          _updateMode(type, <String, Object?>{'restoreAnswerArea': value}),
-      title: const Text('还原答案区', style: TextStyle(fontSize: 13, color: ink)),
+          _updateMode(type, <String, Object?>{'blurBody': value}),
+      title: const Text('正文模糊处理', style: TextStyle(fontSize: 13, color: ink)),
       subtitle: const Text(
-        '关闭时答案区默认模糊遮住、点击查看；开启后答案区按普通正文直接展示，不模糊、无遮罩、无切换',
+        '开启后除标题外的正文全部模糊，点击模糊处才展示；不区分答案区，一视同仁',
         style: TextStyle(fontSize: 12, color: muted),
       ),
     );
@@ -2572,7 +2548,7 @@ class _RuleFormPageState extends State<RuleFormPage> {
           const SizedBox(height: 10),
           _usageStylePicker(TriggerType.revive, mode),
           const SizedBox(height: 4),
-          _buildRestoreAnswerSwitch(TriggerType.revive, mode),
+          _buildBlurBodySwitch(TriggerType.revive, mode),
         ]);
   }
 
@@ -3439,7 +3415,7 @@ class CardFormPage extends StatefulWidget {
 }
 
 /// 资料编辑页：小米笔记风格的标题行 + 连续单栏正文 + 底部工具栏。
-/// 正文始终是 Markdown 源文，答案区用 `::: answer ... :::` 围栏插入。
+/// 正文始终是 Markdown 源文；不再通过工具栏手动添加答案区。
 class _CardFormPageState extends State<CardFormPage> {
   late final TextEditingController contentController;
   late final FocusNode contentFocusNode;
@@ -3601,14 +3577,6 @@ class _CardFormPageState extends State<CardFormPage> {
 
   void _insertDivider() {
     _insertBlock('---');
-  }
-
-  void _insertAnswerBlock() {
-    _insertBlock(
-      '$answerFenceOpen\n\n$answerFenceClose',
-      caretStart: answerFenceOpen.length + 1,
-      caretEnd: answerFenceOpen.length + 1,
-    );
   }
 
   Future<void> _openFormatSheet() async {
@@ -3782,7 +3750,7 @@ class _CardFormPageState extends State<CardFormPage> {
     return OrcaInput(
       controller: contentController,
       focusNode: contentFocusNode,
-      hintText: '开始写资料…\n支持 Markdown；点底部「隐藏答案」插入默认隐藏的答案',
+      hintText: '开始写资料…\n支持 Markdown；可插入图片、清单、分割线与媒体',
       minLines: 14,
       maxLines: null,
       keyboardType: TextInputType.multiline,
@@ -3852,8 +3820,6 @@ class _CardFormPageState extends State<CardFormPage> {
               _toolButton(Icons.checklist_rounded, '清单', _insertTask),
               _toolButton(Icons.text_fields_rounded, '格式', _openFormatSheet),
               _toolButton(Icons.horizontal_rule_rounded, '分割线', _insertDivider),
-              _toolButton(
-                  Icons.visibility_off_outlined, '隐藏答案', _insertAnswerBlock),
               _toolButton(Icons.videocam_outlined, '视频', _pickVideo),
               _toolButton(Icons.audiotrack_rounded, '音频', _pickAudio),
             ],
