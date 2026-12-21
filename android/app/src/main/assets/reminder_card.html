@@ -343,7 +343,8 @@
       var render = blurBody ? renderMarkdownPlainAnswers : renderMarkdownWithAnswers;
       var style = typeof __AD_STYLE__ === 'undefined' ? '' : __AD_STYLE__;
       var tag = typeof __TAG__ === 'undefined' ? '' : __TAG__;
-      var ad = style === 'splash' || style === 'rewarded';
+      // 插屏直显（interstitial）与开屏/全屏同款标题匹配：标题清晰、仅正文模糊。
+      var ad = style === 'splash' || style === 'rewarded' || style === 'interstitial';
       document.body.className = style === 'splash' ? 'poster' : style === 'rewarded' ? 'reading' : '';
       document.body.setAttribute('data-theme', ContentLayout.theme(tag));
       var match = ad ? ContentLayout.matchTitle(String(text || '')) : null;

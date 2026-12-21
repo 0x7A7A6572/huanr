@@ -609,6 +609,9 @@ class ReminderMonitorService : Service() {
         val cardWeb = createCardWebView(
             card, showAll = false, blurBody = blurBody,
             webViewClient = heightClient,
+            // 插屏直显与开屏/全屏同款标题匹配：标题用 .ad-title 清晰展示，
+            // 只有标题之外的正文参与模糊，点击才展示。
+            adStyle = "interstitial",
             exposureType = "midroll_knowledge",
         )
         reminderWebView = cardWeb
@@ -918,11 +921,16 @@ class ReminderMonitorService : Service() {
         }
     }
 
-    private fun postAdNotification(rule: JSONObject): Boolean {
-        // 通知广告也遵守全局互斥：已有开屏/悬浮/弹幕广告占用屏幕时本轮不投放。
-        if (adSlotArbiter.isBusy()) return false
-        // 通知与浮层统一受全局最小间隔约束：刚关掉一个广告后不立刻再投通知。
-        if (adSlotArbiter.isWithinCooldown()) return false
+    /**
+     * 投放通知广告。bypassGates 只给「立即测试」用：与真实触发共用同一渲染路径，
+     * 但绕过全局互斥与最小间隔，保证测试入口一定能看到通知。
+     */
+    private fun postAdNotification(rule: JSONObject, bypassGates: Boolean = false): Boolean {
+        // 通知不与屏幕上的浮层叠投。以实际浮层视图为准，而不是 arbiter 的持有状态：
+        // 槽位残留/未释放时不能把无浮层状态下的正常通知也拦掉。
+        if (!bypassGates && hasVisibleAdOverlay()) return false
+        // 全局 60 秒最小间隔只约束「上一个广告关闭后」的时间，不影响无广告状态下的正常投放。
+        if (!bypassGates && adSlotArbiter.isWithinCooldown()) return false
         if (isQuietHours(System.currentTimeMillis())) return false
         // 通知展示既有资料正文。
         val contentCard = chooseCard(rule)
@@ -987,13 +995,17 @@ class ReminderMonitorService : Service() {
             )
             manager.notify(notifyId, notification)
             activeAdNotificationIds.add(notifyId)
-            // 通知投放也开启间隔，避免紧接着弹浮层/弹幕/下一条通知。
-            if (!manualCardPreview) adSlotArbiter.markDismissed()
+            // 通知投放不是「广告关闭」，不启动全局最小间隔；否则第一条通知发出后
+            // 会把后续通知全部挡住 60 秒，无浮层状态下看起来像通知完全不出现。
             true
         } catch (error: Exception) {
             false
         }
     }
+
+    /** 屏幕上是否真的有浮层广告：通知门禁以实际视图为准，避免槽位残留误拦。 */
+    private fun hasVisibleAdOverlay(): Boolean =
+        reminderView != null || redPacketView != null || danmakuView != null
 
     /** 浮层广告占用屏幕时收起此前投放的通知广告，避免通知与浮层叠在一起。 */
     private fun clearAdNotifications() {
@@ -3164,7 +3176,8 @@ class ReminderMonitorService : Service() {
                 }
                 showRedPacket(redPacketRuleId.orEmpty(), bubble, resolveBubbleStyle(rule), card.optInt("id", -1))
             }
-            "notification" -> postAdNotification(rule)
+            // 立即测试绕过全局间隔与互斥，直接展示通知（与真实触发共用渲染路径）。
+            "notification" -> postAdNotification(rule, bypassGates = true)
             "revive" -> showReviveCard(rule)
             "onOpen" -> {
                 val card = chooseCard(rule) ?: return

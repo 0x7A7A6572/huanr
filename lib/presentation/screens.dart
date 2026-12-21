@@ -1743,7 +1743,7 @@ class _ProfilePageState extends State<ProfilePage> with WidgetsBindingObserver {
                 ListTile(
                     leading:
                         const Icon(Icons.tune_rounded, color: muted, size: 20),
-                    title: const Text('(权限说明)',
+                    title: const Text('权限说明',
                         style: TextStyle(fontSize: 14, color: ink)),
                     trailing: const Icon(Icons.chevron_right_rounded,
                         color: muted, size: 18),

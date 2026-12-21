@@ -192,6 +192,41 @@ public class AdSlotArbiterRegression {
                 + " overlay polls, " + notificationPolls + " notification polls, max visible=1 passed");
     }
 
+    /** 本轮反馈：无浮层时通知正常投出、关闭后 60 秒内被拦、立即测试绕过间隔与互斥。 */
+    private static void notificationGatingRegression() {
+        final AdSlotArbiter arbiter = new AdSlotArbiter();
+        final long t0 = 5_000_000L;
+
+        // 无浮层、无关闭记录：正常通知不被拦。
+        check(!arbiter.isBusy(), "no overlay owner in idle state");
+        check(!arbiter.isWithinCooldown(t0), "no cooldown in idle state");
+        check(notificationAllowed(arbiter, t0, false), "notification delivered with no overlay");
+
+        // 上一个广告关闭后 60 秒内通知被拦，到点后放行。
+        arbiter.markDismissed(t0);
+        check(!notificationAllowed(arbiter, t0 + 1_000L, false), "notification blocked right after close");
+        check(!notificationAllowed(arbiter, t0 + 59_999L, false), "notification blocked just before interval end");
+        check(notificationAllowed(arbiter, t0 + 60_000L, false), "notification allowed at interval end");
+
+        // 浮层占槽时通知被互斥挡住；立即测试绕过互斥与间隔。
+        check(arbiter.tryAcquire(Kind.FLOATING, t0 + 60_000L, false).acquired, "overlay acquires slot");
+        check(!notificationAllowed(arbiter, t0 + 60_000L, false), "notification gated while overlay active");
+        check(notificationAllowed(arbiter, t0 + 60_000L, true), "preview bypasses mutex");
+        arbiter.markDismissed(t0 + 60_000L);
+        check(notificationAllowed(arbiter, t0 + 61_000L, true), "preview bypasses interval");
+        arbiter.release(Kind.FLOATING);
+        arbiter.resetCooldown();
+        check(notificationAllowed(arbiter, t0 + 61_000L, false), "idle again after release and reset");
+        System.out.println("Notification gating: idle delivery, 60s cooldown after close, overlay mutex and preview bypass passed");
+    }
+
+    /** 与 postAdNotification 的门禁等价：bypass 时跳过互斥与间隔；真实 Kotlin 以可见浮层视图判断互斥。 */
+    private static boolean notificationAllowed(AdSlotArbiter arbiter, long now, boolean bypassGates) {
+        if (!bypassGates && arbiter.isBusy()) return false;
+        if (!bypassGates && arbiter.isWithinCooldown(now)) return false;
+        return true;
+    }
+
     /** 老板澄清第 3 条：关掉一个广告后不能立刻弹下一个，全局最小间隔覆盖所有模式。 */
     private static void globalMinimumInterval() {
         check(AdSlotArbiter.DEFAULT_MIN_AD_INTERVAL_MS == 60_000L, "default interval is 60 seconds");
@@ -240,5 +275,6 @@ public class AdSlotArbiterRegression {
         concurrentMixedModes();
         monitorUsagePollSequence();
         globalMinimumInterval();
+        notificationGatingRegression();
     }
 }

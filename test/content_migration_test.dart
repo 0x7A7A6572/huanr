@@ -327,7 +327,7 @@ void main() {
     expect(screens, isNot(contains('_insertAnswerBlock')));
     expect(screens, isNot(contains('还原答案区')));
     expect(screens, contains('正文模糊处理'));
-    expect(screens, contains('(权限说明)'));
+    expect(screens, contains('权限说明'));
     expect(screens, isNot(contains('为什么要这些权限')));
     final guide = File('lib/presentation/permission_guide.dart').readAsStringSync();
     expect(guide, isNot(contains('广告学习法是从外部安装的')));
