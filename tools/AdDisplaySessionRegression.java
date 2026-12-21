@@ -16,6 +16,10 @@ public class AdDisplaySessionRegression {
             check(detail.claim(73)); // captures exact id before opening detail
             detail.invalidate(); // close old timer before new display
             check(!detail.claim(73));
+            AdDisplaySession reopened = new AdDisplaySession(73);
+            check(reopened.claim(73)); // splash closed then shown again can own its card
+            reopened.invalidate();
+            check(!reopened.claim(73));
             check(!new AdDisplaySession(-1).claim(-1));
             System.out.println(screen + ": id pinning, double tap, timer/destroy and detail ownership passed");
         }

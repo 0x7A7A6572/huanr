@@ -104,15 +104,37 @@ for (const removed of [
 assert.ok(!native.includes('VocabularyPhotos'));
 assert.ok(!native.includes('Pexels'));
 assert.ok(!native.includes('Photo by $author on Pexels'));
-// 开屏默认背景：本地渐变 + 引号装饰 + 轻微遮罩，正文面板半透明仍可读。
+// 开屏与全屏广告：背景层恢复大引号装饰（左上/右下），卡片半透明且四角裁剪。
 assert.ok(fs.existsSync('android/app/src/main/res/drawable/splash_quote_background.xml'));
 assert.ok(native.includes('setImageResource(R.drawable.splash_quote_background)'));
 assert.ok(native.includes('text = "\\u201C"'));
 assert.ok(native.includes('text = "\\u201D"'));
+assert.ok(native.includes('private fun addQuoteDecor(host: FrameLayout, color: Int = 0x2EFFFFFF.toInt())'));
+assert.ok(native.includes('addQuoteDecor(this)'));
 assert.ok(native.includes('0xE6FFFFFF.toInt()'));
+assert.ok(native.includes('clipToOutline = true'));
+assert.ok(native.includes('outline.setRoundRect'));
 assert.ok(native.includes('splashBackgroundHost(container)'));
 assert.ok(native.includes('reminderView !== reminderRootView'));
-console.log('Forward review event dedupe, photo-feature removal and local quote splash background wiring passed');
+// 全屏广告：浅色背景本身不变，仅在背景层叠加同款引号装饰。
+assert.ok(native.includes('private fun rewardedQuoteBackgroundHost(content: View): View = FrameLayout(this).apply'));
+assert.ok(native.includes('setBackgroundColor(0xFFF5F7F6.toInt())'));
+assert.ok(native.includes('addQuoteDecor(this, 0x1A000000.toInt())'));
+assert.ok(native.includes('isRewarded -> rewardedQuoteBackgroundHost(container)'));
+assert.ok(native.includes('background = if (isSplash || isRewarded) null else roundedBackground(0xFFF5F7F6.toInt(), 0f)'));
+// 底部应用标识：开屏用与「跳过」一致的 0x66000000 半透明胶囊 + 白字 + 当前应用鸟形 logo。
+assert.ok(native.includes('if (isSplash) 0x66000000'));
+assert.ok(native.includes('setTextColor(if (isSplash) 0xFFFFFFFF.toInt()'));
+assert.ok(native.includes('setImageResource(R.mipmap.ic_launcher)'));
+// 开屏 HTML：去掉标题下横线与右上角/右下角装饰，正文透明与底部操作区成为一体。
+const posterCss = template.slice(template.indexOf('body.poster'), template.indexOf('</style>'));
+assert.ok(!posterCss.includes('#wrap:before'));
+assert.ok(!posterCss.includes('#wrap:after'));
+assert.ok(posterCss.includes('body.poster .ad-title { border-bottom: 0; }'));
+assert.ok(posterCss.includes('body.poster #wrap { min-height:100%; background:transparent; }'));
+// 全屏(rewarded)标题装饰保持不变，其它广告模式不受影响。
+assert.ok(template.includes('.ad-title { position:relative; color:var(--brand); padding:24px 0; margin:0 0 22px; border-bottom:2px solid var(--brand); }'));
+console.log('Splash redesign: quote decor on splash & rewarded backgrounds, four-corner clipped card, unified body actions, translucent app badge passed');
 // 全局广告互斥：所有浮层入口与清理路径都必须经过同一个 AdSlotArbiter。
 assert.ok(fs.existsSync('android/app/src/main/java/com/huanri/huanri/AdSlotArbiter.java'));
 assert.ok(fs.existsSync('tools/AdSlotArbiterRegression.java'));

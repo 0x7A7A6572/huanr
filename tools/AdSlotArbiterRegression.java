@@ -47,6 +47,9 @@ public class AdSlotArbiterRegression {
         check(!arbiter.tryAcquire(Kind.DANMAKU).acquired, "no stacking after preemption");
         arbiter.releaseAll();
         check(arbiter.active() == Kind.NONE && arbiter.acquireCount() == 4L, "releaseAll clears slot");
+        AdSlotArbiter.Result reopened = arbiter.tryAcquire(Kind.CARD);
+        check(reopened.acquired && arbiter.active() == Kind.CARD, "splash card re-acquires after releaseAll");
+        arbiter.release(Kind.CARD);
         System.out.println("Exclusivity, priority eviction, deferred retry and wrong-kind release passed");
     }
 
